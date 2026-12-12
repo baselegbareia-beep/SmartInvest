@@ -56,7 +56,7 @@ export function pageCard(page: PageVM, scope: CardScope, local: LocalState, on: 
             <div class="fold__inner">${paragraphs(page.more, 'page__text page__text--more')}</div>
           </div>
           <button class="link" type="button" aria-expanded=${open ? 'true' : 'false'} aria-controls=${foldId} data-scope=${scope}
-            data-read-id=${readId} @click=${on.toggleCard}>${open ? 'Show less' : 'Read more'}</button>`}
+            data-card=${readId} @click=${on.toggleCard}>${open ? 'Show less' : 'Read more'}</button>`}
   </article>`;
 }
 

@@ -1,0 +1,75 @@
+import { html, nothing } from 'lit-html';
+import type { TemplateResult } from 'lit-html';
+import type { AppState, DebugAction, DebugVM, ToastVM } from '../../app/state';
+import { clockStamp, compactProps } from '../lib/format';
+import { streakPopover } from './chrome';
+import type { Handlers, LocalState } from './context';
+import { closeIcon } from './icons';
+import { sheetView } from './sheet';
+
+function toastView(toast: ToastVM | null, on: Handlers): TemplateResult | typeof nothing {
+  if (toast === null) return nothing;
+  return html`<div class="toast" data-toast=${toast.id}>
+    <p class="toast__text">${toast.text}</p>
+    ${toast.action === null
+      ? nothing
+      : html`<button class="toast__action" type="button" data-intent="toast_action" @click=${on.simple}>${toast.action.label}</button>`}
+    ${toast.durationMs === 0
+      ? html`<button class="iconbtn toast__close" type="button" aria-label="Dismiss" data-intent="toast_dismiss" @click=${on.simple}>${closeIcon()}</button>`
+      : nothing}
+  </div>`;
+}
+
+const DEBUG_ACTIONS: ReadonlyArray<{ action: DebugAction; label: string }> = [
+  { action: 'day_minus', label: 'Day -1' },
+  { action: 'day_plus', label: 'Day +1' },
+  { action: 'day_reset', label: 'Day reset' },
+  { action: 'solve', label: 'Solve' },
+  { action: 'unlock_all', label: 'Unlock all' },
+  { action: 'reset_save', label: 'Reset save' },
+  { action: 'toggle', label: 'Toggle' },
+];
+
+const DEBUG_EVENTS_SHOWN = 30;
+
+function debugView(debug: DebugVM | null, local: LocalState, on: Handlers): TemplateResult | typeof nothing {
+  if (debug === null) return nothing;
+  const fps = Math.round(debug.fps);
+  if (!local.debugOpen) {
+    return html`<aside class="debug" aria-label="Debug">
+      <button class="debug__toggle" type="button" aria-expanded="false" data-debug-toggle @click=${on.debugToggle}>debug · ${fps} fps</button>
+    </aside>`;
+  }
+  const events = debug.events.slice(-DEBUG_EVENTS_SHOWN).reverse();
+  return html`<aside class="debug is-open" aria-label="Debug">
+    <button class="debug__toggle" type="button" aria-expanded="true" data-debug-toggle @click=${on.debugToggle}>debug · ${fps} fps · hide</button>
+    <dl class="debug__facts">
+      <dt>night</dt><dd>${debug.night}</dd>
+      <dt>day offset</dt><dd>${debug.dayOffset}</dd>
+      <dt>level</dt><dd>${debug.level}</dd>
+      <dt>grade</dt><dd>${debug.grade}</dd>
+      <dt>variants</dt><dd>${debug.variants}</dd>
+      <dt>sinks</dt><dd>${debug.sinks}</dd>
+    </dl>
+    <div class="debug__actions">
+      ${DEBUG_ACTIONS.map(
+        (item) => html`<button type="button" data-debug=${item.action} @click=${on.debugAction}>${item.label}</button>`,
+      )}
+    </div>
+    <ol class="debug__events">
+      ${events.map((event) => html`<li><span>${clockStamp(event.at)}</span> <b>${event.name}</b> ${compactProps(event.props)}</li>`)}
+    </ol>
+  </aside>`;
+}
+
+/**
+ * Everything that floats over the column: the streak popover, the toast, the sheet and the debug
+ * panel. The toast region is always present so that screen readers announce what appears in it;
+ * while a sheet is open the toast moves to the top, clear of the sheet's buttons.
+ */
+export function layerView(state: AppState, sheet: AppState['sheet'], local: LocalState, on: Handlers): TemplateResult {
+  return html`${streakPopover(state, local)}
+    ${sheetView(sheet, local, on)}
+    <div class="toasts ${sheet !== null && !local.sheetLeaving ? 'toasts--top' : ''}" aria-live="polite">${toastView(state.toast, on)}</div>
+    ${debugView(state.debug, local, on)}`;
+}

@@ -48,6 +48,7 @@ const MAX_CELL = 65_535;
 const MAX_LEVEL_ID_LENGTH = 120;
 const MAX_AB_ENTRIES = 64;
 const MAX_AB_TEXT_LENGTH = 64;
+const MAX_REPAIRS_REPORTED = 40;
 const FTUE_BOARDS = 3;
 
 const DEFAULT_SETTINGS: Settings = {
@@ -162,20 +163,27 @@ function keyAsInt(key: string, min: number, max: number): number | undefined {
 class Fields {
   private readonly source: Record<string, unknown> | null;
 
+  /** `quiet`: the object is known to be absent and that was already noted further up. */
   constructor(
     source: unknown,
     private readonly path: string,
     private readonly repairs: string[],
+    quiet = false,
   ) {
     this.source = isRecord(source) ? source : null;
-    if (!this.source) repairs.push(path);
+    if (!this.source && !quiet) repairs.push(path);
+  }
+
+  /** True when the stored object exists; false means every field is a fallback. */
+  get present(): boolean {
+    return this.source !== null;
   }
 
   take<T>(key: string, parse: Parser<T>, fallback: T): T {
     if (!this.source) return fallback;
     const parsed = parse(this.source[key]);
     if (parsed !== undefined) return parsed;
-    this.repairs.push(this.pathOf(key));
+    this.note(key);
     return fallback;
   }
 
@@ -184,17 +192,15 @@ class Fields {
   }
 
   child(key: string): Fields {
-    if (!this.source) return new Fields({}, this.pathOf(key), []);
-    return new Fields(this.source[key], this.pathOf(key), this.repairs);
+    return new Fields(this.raw(key), this.pathOf(key), this.repairs, !this.source);
+  }
+
+  note(key: string): void {
+    this.repairs.push(this.pathOf(key));
   }
 
   pathOf(key: string): string {
     return this.path ? `${this.path}.${key}` : key;
-  }
-
-  /** True when the stored object exists; false means every field is a fallback. */
-  get present(): boolean {
-    return this.source !== null;
   }
 }
 
@@ -274,19 +280,34 @@ function parseResults(value: unknown, path: string, repairs: string[]): Record<s
   return results;
 }
 
+/**
+ * Two things the rules guarantee are restored here as well: the best is never below the current
+ * count, and a streak is never both running and waiting to be mended.
+ */
 function parseStreak(fields: Fields, fallback: StreakState): StreakState {
+  if (!fields.present) return fallback;
   const current = fields.take('current', asCount, fallback.current);
-  const storedBest = fields.take('best', asCount, current);
-  if (storedBest < current && fields.present) fields.take('best', () => undefined, 0);
-  const brokenFields = fields.raw('broken') === null || !fields.present ? null : fields.child('broken');
-  const previous = brokenFields ? brokenFields.take('previous', asInt(1, Number.MAX_SAFE_INTEGER), 0) : 0;
-  const noticedOnNight = brokenFields ? brokenFields.take('noticedOnNight', asNight, 0) : 0;
+  let best = fields.take('best', asCount, current);
+  if (best < current) {
+    best = current;
+    fields.note('best');
+  }
+  let broken: StreakState['broken'] = null;
+  if (fields.raw('broken') !== null) {
+    const stored = fields.child('broken');
+    const previous = stored.take('previous', asInt(1, Number.MAX_SAFE_INTEGER), 0);
+    const noticedOnNight = stored.take('noticedOnNight', asNight, 0);
+    if (previous > 0 && noticedOnNight > 0) {
+      if (current === 0) broken = { previous, noticedOnNight };
+      else fields.note('broken');
+    }
+  }
   return {
     current,
-    best: Math.max(storedBest, current),
+    best,
     lastNight: fields.take('lastNight', orNull(asNight), fallback.lastNight),
     freezes: fields.take('freezes', asInt(0, MAX_FREEZES), fallback.freezes),
-    broken: previous > 0 && noticedOnNight > 0 ? { previous, noticedOnNight } : null,
+    broken,
   };
 }
 
@@ -305,8 +326,9 @@ function parseList<T>(value: unknown, parse: Parser<T>, path: string, repairs: s
   return kept;
 }
 
+/** Without repeats, first occurrences in order. */
 function unique<T>(values: readonly T[]): T[] {
-  return values.filter((value, index) => values.indexOf(value) === index);
+  return [...new Set(values)];
 }
 
 function sameList(a: readonly unknown[], b: readonly unknown[]): boolean {
@@ -509,7 +531,7 @@ export interface ParsedSave {
   repaired: boolean;
   /** True when the stored save was written by a newer version of the game and was left alone. */
   future: boolean;
-  /** Dotted paths of what was repaired, e.g. 'settings.reminders.hour'; '$' when the whole text was unreadable. */
+  /** Dotted paths of what was repaired, e.g. 'settings.reminders.hour' (the first 40); '$' when the whole text was unreadable. */
   repairs: string[];
 }
 
@@ -544,7 +566,7 @@ export function parseSave(raw: string | null, nowMs: number, random: () => numbe
   for (let from = version ?? SAVE_VERSION; from < SAVE_VERSION; from++) current = SAVE_MIGRATIONS[from]!(current);
 
   const save = validate(current, defaults, repairs);
-  return { save, fresh: false, repaired: repairs.length > 0, future: false, repairs: unique(repairs) };
+  return { save, fresh: false, repaired: repairs.length > 0, future: false, repairs: unique(repairs).slice(0, MAX_REPAIRS_REPORTED) };
 }
 
 // --- The store ------------------------------------------------------------------------------------
@@ -596,11 +618,20 @@ export function createSaveStore(
   let dirty = false;
   let timerPending = false;
 
+  // KeyValueStore promises not to throw; these guards make sure saving can never interrupt play anyway.
   const put = (name: string, text: string): boolean => {
     try {
       return store.set(name, text);
     } catch {
       return false;
+    }
+  };
+
+  const drop = (name: string): void => {
+    try {
+      store.remove(name);
+    } catch {
+      // A store that cannot remove has nothing of ours worth keeping; play goes on.
     }
   };
 
@@ -646,11 +677,7 @@ export function createSaveStore(
       const live = data as unknown as Record<string, unknown>;
       for (const name of Object.keys(live)) delete live[name];
       Object.assign(data, blank);
-      try {
-        store.remove(futureKey);
-      } catch {
-        writeFailed = true;
-      }
+      drop(futureKey);
       write();
     },
   };
