@@ -1,0 +1,496 @@
+/**
+ * The geography of Skerry Wick, as pure data: coast, hills, skerries, the path from the quay to
+ * the tower, and one spot for every house along it.
+ *
+ * The island is authored once in a fixed design space (DESIGN_W x DESIGN_H units, y down) and then
+ * placed in the stage by one uniform scale and an offset, so it is the same island on every device
+ * and at every size. Nothing here uses Math.random: the coastline's wobble and the houses' small
+ * differences come from a seeded generator, and the only non-arithmetic operation is Math.sqrt
+ * (exactly rounded on every engine).
+ */
+
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+export interface HouseSpot {
+  /** Centre of the house, stage pixels. */
+  x: number;
+  y: number;
+  /** Width of the house, stage pixels. Its height is about the same. */
+  size: number;
+  /** Distance along the path (stage pixels from the quay) where this house stands. Rises with the house number. */
+  station: number;
+  /** Which of the three house shapes to draw. */
+  variant: 0 | 1 | 2;
+  /** Mirrors the chimney and window, so that neighbours differ. */
+  flip: boolean;
+}
+
+export interface IslandLayout {
+  /** Stage size this layout was fitted to, pixels. */
+  width: number;
+  height: number;
+  /** Pixels per design unit. */
+  unit: number;
+  /** The coastline: a closed polygon (the last point joins the first). */
+  coast: Pt[];
+  /** Closed contours of higher ground, lowest first. All inside the coast. */
+  hills: Pt[][];
+  /** Small rocks off the shore, each a closed polygon. */
+  skerries: Pt[][];
+  /** The path from the quay (first point) to the tower (last point). */
+  path: Pt[];
+  /** Distance along the path at each of its points; pathLen[0] is 0. */
+  pathLen: number[];
+  /** House n is houses[n - 1]: number 1 nearest the quay, the last nearest the tower. */
+  houses: HouseSpot[];
+  /** The quay: a straight pier from the shore out into the bay. */
+  quay: { from: Pt; to: Pt; width: number };
+  /** The tower: centre of its base, and its height (it rises towards smaller y). */
+  tower: { x: number; y: number; height: number };
+}
+
+export const DESIGN_W = 360;
+export const DESIGN_H = 400;
+
+/** Changing the seed changes the coastline's wobble and the houses' details, nothing else. */
+const SEED = 0x5ce771;
+
+const HOUSE_SIZE = 18;
+const TOWER_HEIGHT = 44;
+const QUAY_WIDTH = 9;
+
+/** Coast control points, clockwise from the northern headland. The notch at the bottom is the harbour bay. */
+const COAST: readonly number[] = [
+  226, 22, 262, 36, 294, 68, 316, 110, 334, 156, 342, 204, 331, 236, 337, 268, 327, 308, 301, 344,
+  265, 368, 229, 381, 199, 377, 184, 357, 177, 335, 156, 326, 135, 335, 128, 357, 112, 376, 82, 374,
+  52, 352, 30, 316, 20, 270, 22, 224, 36, 180, 58, 142, 88, 110, 124, 86, 160, 64, 190, 36,
+];
+
+/** The way up: from the head of the bay, west round the low ground, east below the ridge, and back and forth to the tower. */
+const PATH: readonly number[] = [
+  156, 327, 153, 306, 124, 300, 90, 318, 60, 306, 50, 274, 70, 250, 114, 246, 162, 256, 208, 276,
+  250, 304, 288, 312, 310, 288, 306, 254, 280, 230, 236, 220, 188, 212, 140, 204, 96, 196, 66, 176,
+  68, 148, 96, 132, 140, 140, 188, 150, 236, 146, 268, 132, 278, 108, 258, 88, 230, 88, 204, 98,
+  180, 92, 188, 74, 220, 66,
+];
+
+const HILLS: readonly (readonly number[])[] = [
+  [112, 108, 158, 80, 204, 48, 248, 50, 286, 88, 304, 136, 300, 176, 252, 196, 196, 186, 140, 172, 100, 150],
+  [176, 84, 214, 54, 250, 62, 272, 96, 270, 132, 232, 148, 192, 136, 168, 112],
+  [76, 226, 130, 214, 190, 226, 232, 252, 226, 286, 176, 296, 116, 282, 78, 262],
+];
+
+/** Skerries: centre x, centre y, radius. They sit in the corners of the chart, clear of the island. */
+const SKERRIES: readonly number[] = [44, 58, 11, 76, 34, 6, 322, 40, 8, 336, 364, 9, 22, 376, 6];
+
+/** Eight directions round a circle, so that a skerry needs no trigonometry. */
+const RING: readonly number[] = [1, 0, 0.7071, 0.7071, 0, 1, -0.7071, 0.7071, -1, 0, -0.7071, -0.7071, 0, -1, 0.7071, -0.7071];
+
+/** Houses stand in clusters of these sizes, in order from the quay; the pattern repeats if there are more houses. */
+const CLUSTERS: readonly number[] = [3, 4, 3, 4, 4, 3, 4, 3];
+
+interface HouseDesign {
+  x: number;
+  y: number;
+  size: number;
+  station: number;
+  variant: 0 | 1 | 2;
+  flip: boolean;
+}
+
+interface IslandDesign {
+  coast: Pt[];
+  hills: Pt[][];
+  skerries: Pt[][];
+  path: Pt[];
+  pathLen: number[];
+  houses: HouseDesign[];
+  quay: { from: Pt; to: Pt; width: number };
+  tower: { x: number; y: number; height: number };
+}
+
+/** A small seeded generator (mulberry32): the same sequence on every engine. Returns values in [0, 1). */
+export function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function toPoints(flat: readonly number[]): Pt[] {
+  const points: Pt[] = [];
+  for (let i = 0; i + 1 < flat.length; i += 2) points.push({ x: flat[i]!, y: flat[i + 1]! });
+  return points;
+}
+
+function catmullRom(p0: Pt, p1: Pt, p2: Pt, p3: Pt, t: number): Pt {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const blend = (a: number, b: number, c: number, d: number): number =>
+    0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (3 * b - a - 3 * c + d) * t3);
+  return { x: blend(p0.x, p1.x, p2.x, p3.x), y: blend(p0.y, p1.y, p2.y, p3.y) };
+}
+
+/** A smooth closed curve through the control points, `steps` points per control point. */
+function smoothClosed(control: Pt[], steps: number): Pt[] {
+  const n = control.length;
+  const out: Pt[] = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = control[(i + n - 1) % n]!;
+    const p1 = control[i]!;
+    const p2 = control[(i + 1) % n]!;
+    const p3 = control[(i + 2) % n]!;
+    for (let k = 0; k < steps; k++) out.push(catmullRom(p0, p1, p2, p3, k / steps));
+  }
+  return out;
+}
+
+/** A smooth open curve through the control points, ending exactly on the last one. */
+function smoothOpen(control: Pt[], steps: number): Pt[] {
+  const n = control.length;
+  const out: Pt[] = [];
+  for (let i = 0; i + 1 < n; i++) {
+    const p0 = control[Math.max(0, i - 1)]!;
+    const p1 = control[i]!;
+    const p2 = control[i + 1]!;
+    const p3 = control[Math.min(n - 1, i + 2)]!;
+    for (let k = 0; k < steps; k++) out.push(catmullRom(p0, p1, p2, p3, k / steps));
+  }
+  out.push({ ...control[n - 1]! });
+  return out;
+}
+
+/** Twice the signed area: positive when the polygon runs clockwise on screen (y down). */
+function signedArea2(poly: Pt[]): number {
+  let sum = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]!;
+    const b = poly[(i + 1) % poly.length]!;
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return sum;
+}
+
+/**
+ * Pushes every point of a closed curve in or out along its normal by smooth periodic noise, so
+ * that a drawn-with-a-ruler outline becomes a coastline. Two octaves: bays and headlands, then
+ * small rocks.
+ */
+function roughen(poly: Pt[], random: () => number, amplitude: number): Pt[] {
+  const n = poly.length;
+  const octave = (lattice: number): ((u: number) => number) => {
+    const values: number[] = [];
+    for (let i = 0; i < lattice; i++) values.push(random() * 2 - 1);
+    return (u) => {
+      const f = u * lattice;
+      const i = Math.floor(f);
+      const t = f - i;
+      const s = t * t * (3 - 2 * t);
+      const a = values[i % lattice]!;
+      const b = values[(i + 1) % lattice]!;
+      return a + (b - a) * s;
+    };
+  };
+  const broad = octave(11);
+  const fine = octave(37);
+  const outward = signedArea2(poly) > 0 ? 1 : -1;
+  return poly.map((p, i) => {
+    const before = poly[(i + n - 1) % n]!;
+    const after = poly[(i + 1) % n]!;
+    const tx = after.x - before.x;
+    const ty = after.y - before.y;
+    const length = Math.sqrt(tx * tx + ty * ty) || 1;
+    const u = i / n;
+    const push = outward * amplitude * (broad(u) + 0.45 * fine(u));
+    return { x: p.x + (ty / length) * push, y: p.y - (tx / length) * push };
+  });
+}
+
+function cumulativeLengths(line: Pt[]): number[] {
+  const out: number[] = [0];
+  for (let i = 1; i < line.length; i++) {
+    const dx = line[i]!.x - line[i - 1]!.x;
+    const dy = line[i]!.y - line[i - 1]!.y;
+    out.push(out[i - 1]! + Math.sqrt(dx * dx + dy * dy));
+  }
+  return out;
+}
+
+/** The point at `distance` along a polyline (clamped to its ends) and the unit direction of travel there. */
+export function pointAlong(line: Pt[], lengths: number[], distance: number): { x: number; y: number; dx: number; dy: number } {
+  const last = line.length - 1;
+  const d = Math.min(Math.max(distance, 0), lengths[last]!);
+  let i = 1;
+  while (i < last && lengths[i]! < d) i++;
+  const a = line[i - 1]!;
+  const b = line[i]!;
+  const span = lengths[i]! - lengths[i - 1]!;
+  const t = span > 0 ? (d - lengths[i - 1]!) / span : 0;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length = Math.sqrt(dx * dx + dy * dy) || 1;
+  return { x: a.x + dx * t, y: a.y + dy * t, dx: dx / length, dy: dy / length };
+}
+
+/** The stretch of a polyline between two distances along it, as a polyline of its own. */
+export function sliceAlong(line: Pt[], lengths: number[], from: number, to: number): Pt[] {
+  const total = lengths[lengths.length - 1]!;
+  const start = Math.min(Math.max(from, 0), total);
+  const end = Math.min(Math.max(to, 0), total);
+  if (end <= start) return [];
+  const first = pointAlong(line, lengths, start);
+  const out: Pt[] = [{ x: first.x, y: first.y }];
+  for (let i = 0; i < line.length; i++) {
+    if (lengths[i]! > start && lengths[i]! < end) out.push({ x: line[i]!.x, y: line[i]!.y });
+  }
+  const final = pointAlong(line, lengths, end);
+  out.push({ x: final.x, y: final.y });
+  return out;
+}
+
+/** Even-odd test. Points exactly on an edge may fall either way. */
+export function pointInPolygon(p: Pt, poly: Pt[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i]!;
+    const b = poly[j]!;
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+/** Shortest distance from a point to a polyline; `closed` adds the segment from the last point back to the first. */
+export function distanceToLine(p: Pt, line: Pt[], closed: boolean): number {
+  let best = Infinity;
+  const count = closed ? line.length : line.length - 1;
+  for (let i = 0; i < count; i++) {
+    const a = line[i]!;
+    const b = line[(i + 1) % line.length]!;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lengthSq = dx * dx + dy * dy;
+    const t = lengthSq > 0 ? Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq)) : 0;
+    const ex = a.x + dx * t - p.x;
+    const ey = a.y + dy * t - p.y;
+    const dSq = ex * ex + ey * ey;
+    if (dSq < best) best = dSq;
+  }
+  return Math.sqrt(best);
+}
+
+function skerry(cx: number, cy: number, radius: number, random: () => number): Pt[] {
+  const control: Pt[] = [];
+  for (let i = 0; i < 8; i++) {
+    const r = radius * (0.7 + 0.5 * random());
+    control.push({ x: cx + RING[i * 2]! * r * 1.25, y: cy + RING[i * 2 + 1]! * r * 0.8 });
+  }
+  return smoothClosed(control, 3);
+}
+
+/** How many houses stand in each cluster, in order, for `total` houses. */
+export function clusterSizes(total: number): number[] {
+  const sizes: number[] = [];
+  let left = Math.max(0, Math.floor(total));
+  for (let i = 0; left > 0; i++) {
+    const size = Math.min(left, CLUSTERS[i % CLUSTERS.length]!);
+    sizes.push(size);
+    left -= size;
+  }
+  return sizes;
+}
+
+/**
+ * Where along the path each house stands: a house-width or so apart inside a cluster, and the
+ * rest of the way shared out as the walks between clusters.
+ */
+function stationsFor(total: number, pathLength: number, houseSize: number): number[] {
+  const sizes = clusterSizes(total);
+  const startMargin = 26;
+  const endMargin = 34;
+  const usable = pathLength - startMargin - endMargin;
+  const insideSteps = total - sizes.length;
+  const walks = sizes.length - 1;
+  // Never let a walk between clusters be shorter than twice the step inside one.
+  const step = Math.min(houseSize * 1.12, usable / Math.max(1, insideSteps + 2 * walks));
+  const walk = walks > 0 ? (usable - insideSteps * step) / walks : 0;
+  const stations: number[] = [];
+  let at = walks > 0 ? startMargin : startMargin + (usable - insideSteps * step) / 2;
+  for (const size of sizes) {
+    for (let j = 0; j < size; j++) {
+      stations.push(at);
+      at += j < size - 1 ? step : walk;
+    }
+  }
+  return stations;
+}
+
+/**
+ * Stands each house beside the path at its station. Houses alternate sides within a cluster; a
+ * spot is taken only if it is clear of the coast, the path, the tower, the quay and every house
+ * already placed. If the preferred spot is not clear, nearby ones are tried in a fixed order.
+ */
+function placeHouses(design: Omit<IslandDesign, 'houses'>, total: number, random: () => number): HouseDesign[] {
+  const { coast, path, pathLen, tower, quay } = design;
+  const pathLength = pathLen[pathLen.length - 1]!;
+  const crowd = Math.min(1, Math.sqrt(28 / Math.max(total, 1)));
+  const baseSize = HOUSE_SIZE * crowd;
+  const stations = stationsFor(total, pathLength, baseSize);
+  const sizes = clusterSizes(total);
+  const houses: HouseDesign[] = [];
+
+  /** Clearance in design units; negative when the spot breaks a rule. */
+  const slack = (p: Pt, size: number): number => {
+    if (!pointInPolygon(p, coast)) return -distanceToLine(p, coast, true) - 1;
+    let worst = distanceToLine(p, coast, true) - (size * 0.5 + 6);
+    worst = Math.min(worst, distanceToLine(p, path, false) - (size * 0.5 + 4));
+    worst = Math.min(worst, distanceToLine(p, [quay.from, quay.to], false) - (size * 0.5 + 8));
+    const towerBody = [
+      { x: tower.x, y: tower.y + 4 },
+      { x: tower.x, y: tower.y - tower.height },
+    ];
+    worst = Math.min(worst, distanceToLine(p, towerBody, false) - (size * 0.5 + 12));
+    for (const other of houses) {
+      const dx = other.x - p.x;
+      const dy = other.y - p.y;
+      worst = Math.min(worst, Math.sqrt(dx * dx + dy * dy) - (size + other.size) * 0.72);
+    }
+    return worst;
+  };
+
+  let index = 0;
+  for (const clusterSize of sizes) {
+    let side = random() < 0.5 ? 1 : -1;
+    for (let j = 0; j < clusterSize; j++, index++) {
+      const size = baseSize * (0.94 + 0.14 * random());
+      const offset = size * (0.92 + 0.22 * random());
+      const variantRoll = random();
+      const flip = random() < 0.5;
+      const station = stations[index]!;
+      let best: { p: Pt; station: number; slack: number } | null = null;
+      search: for (const trySide of [side, -side]) {
+        for (const shift of [0, 4, -4, 7, -7]) {
+          for (const reach of [0, 3, 6, -2, 10]) {
+            const at = pointAlong(path, pathLen, station + shift * crowd);
+            const away = offset + reach * crowd;
+            const p = { x: at.x - at.dy * away * trySide, y: at.y + at.dx * away * trySide };
+            const s = slack(p, size);
+            if (best === null || s > best.slack) best = { p, station: station + shift * crowd, slack: s };
+            if (s >= 0) {
+              best = { p, station: station + shift * crowd, slack: s };
+              break search;
+            }
+          }
+        }
+      }
+      houses.push({
+        x: best!.p.x,
+        y: best!.p.y,
+        size,
+        station: best!.station,
+        variant: variantRoll < 0.45 ? 0 : variantRoll < 0.8 ? 1 : 2,
+        flip,
+      });
+      side = -side;
+    }
+  }
+  return houses;
+}
+
+const designs = new Map<number, IslandDesign>();
+
+function designFor(total: number): IslandDesign {
+  const cached = designs.get(total);
+  if (cached) return cached;
+  const random = seededRandom(SEED);
+  const coast = roughen(smoothClosed(toPoints(COAST), 6), random, 3.2);
+  const hills = HILLS.map((hill) => smoothClosed(toPoints(hill), 5));
+  const skerries: Pt[][] = [];
+  for (let i = 0; i + 2 < SKERRIES.length; i += 3) {
+    skerries.push(skerry(SKERRIES[i]!, SKERRIES[i + 1]!, SKERRIES[i + 2]!, random));
+  }
+  const path = smoothOpen(toPoints(PATH), 10);
+  const pathLen = cumulativeLengths(path);
+  const start = path[0]!;
+  const end = path[path.length - 1]!;
+  const base: Omit<IslandDesign, 'houses'> = {
+    coast,
+    hills,
+    skerries,
+    path,
+    pathLen,
+    quay: { from: { x: start.x, y: start.y - 2 }, to: { x: start.x - 1, y: start.y + 36 }, width: QUAY_WIDTH },
+    tower: { x: end.x + 4, y: end.y - 3, height: TOWER_HEIGHT },
+  };
+  const design: IslandDesign = { ...base, houses: placeHouses(base, total, random) };
+  designs.set(total, design);
+  return design;
+}
+
+/**
+ * The island fitted to a stage of `width` x `height` pixels, with `total` houses. The whole
+ * design box stays visible and centred; the box carries its own margin of open sea.
+ */
+export function computeIslandLayout(width: number, height: number, total: number): IslandLayout {
+  const design = designFor(Math.max(0, Math.floor(total)));
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  const unit = Math.min(w / DESIGN_W, h / DESIGN_H);
+  const ox = (w - DESIGN_W * unit) / 2;
+  const oy = (h - DESIGN_H * unit) / 2;
+  const place = (p: Pt): Pt => ({ x: ox + p.x * unit, y: oy + p.y * unit });
+  return {
+    width: w,
+    height: h,
+    unit,
+    coast: design.coast.map(place),
+    hills: design.hills.map((hill) => hill.map(place)),
+    skerries: design.skerries.map((rock) => rock.map(place)),
+    path: design.path.map(place),
+    pathLen: design.pathLen.map((d) => d * unit),
+    houses: design.houses.map((house) => ({
+      ...place(house),
+      size: house.size * unit,
+      station: house.station * unit,
+      variant: house.variant,
+      flip: house.flip,
+    })),
+    quay: { from: place(design.quay.from), to: place(design.quay.to), width: design.quay.width * unit },
+    tower: { ...place(design.tower), height: design.tower.height * unit },
+  };
+}
+
+/**
+ * The house nearest to (x, y) whose centre lies within `radius` pixels: its 1-based number, or
+ * null. Ties go to the lower number.
+ */
+export function pickHouse(layout: IslandLayout, x: number, y: number, radius: number): number | null {
+  let best: number | null = null;
+  let bestSq = radius * radius;
+  layout.houses.forEach((house, i) => {
+    const dx = house.x - x;
+    const dy = house.y - y;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestSq || (dSq === bestSq && best === null)) {
+      best = i + 1;
+      bestSq = dSq;
+    }
+  });
+  return best;
+}
+
+/**
+ * How far along the path the line of light reaches: to the last lit house, or all the way to the
+ * tower once the tower is lit. Zero while nothing is lit.
+ */
+export function litPathLength(layout: IslandLayout, lit: number, towerLit: boolean): number {
+  if (towerLit) return layout.pathLen[layout.pathLen.length - 1]!;
+  const count = Math.min(Math.max(Math.floor(lit), 0), layout.houses.length);
+  return count > 0 ? layout.houses[count - 1]!.station : 0;
+}

@@ -1,0 +1,42 @@
+{
+  "name": "keepers-light",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Keeper's Light - a daily one-line lantern puzzle with an endless Night Watch and an episodic mystery. Phaser 4 + TypeScript + Vite PWA.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:crazygames": "tsc --noEmit && vite build --mode crazygames",
+    "build:artifact": "tsc --noEmit && vite build --mode artifact",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "gen:dailies": "tsx scripts/gen-dailies.ts",
+    "gen:pack": "tsx scripts/gen-pack.ts",
+    "size": "node scripts/check-size.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/figtree": "5.3.1",
+    "@fontsource-variable/fraunces": "5.3.2",
+    "gameanalytics": "5.1.0",
+    "lit-html": "^3.3.3",
+    "phaser": "4.2.1",
+    "posthog-js": "1.458.9"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vite-plugin-pwa": "2.0.0",
+    "vitest": "5.1.2",
+    "workbox-build": "^7.4.1",
+    "workbox-core": "^7.4.1",
+    "workbox-precaching": "^7.4.1",
+    "workbox-window": "^7.4.1"
+  }
+}

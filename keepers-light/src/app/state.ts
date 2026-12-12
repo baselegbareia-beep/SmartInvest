@@ -1,0 +1,338 @@
+import type { Mechanic } from '../config/game';
+import type { Stars } from '../contracts/save';
+import type { ReminderCapability } from '../contracts/services';
+import type { LoggedEvent } from '../contracts/events';
+
+/**
+ * The contract between the app (src/app: decides what happens) and the DOM interface (src/ui:
+ * shows it). The app owns one AppState object and replaces it on every change; the interface
+ * renders whatever state it is given and reports what the player did as Intents. The interface
+ * holds no game logic and never reads save data or services directly.
+ *
+ * All text in these view models is final, player-facing English produced by the app from
+ * src/content. The interface adds no wording of its own beyond fixed labels of its own controls.
+ */
+
+export type TabId = 'tonight' | 'watch' | 'journal' | 'island' | 'more';
+
+// --- Header -------------------------------------------------------------------------------------
+
+export interface StreakChipVM {
+  nights: number;
+  /** True when there is no live streak (never started, or resting after a break). Drawn hollow. */
+  cold: boolean;
+  /** Full sentence for the popover, e.g. "2 streak freezes ready. Best: 12 nights." */
+  detail: string;
+}
+
+export interface HeaderVM {
+  /** Under the title: "Night 6 · Saturday", "First night", "Night Watch · watch 4", "A friend's challenge". */
+  subtitle: string;
+  /** Null hides the chip (first night, or the no-streak experiment arm). */
+  streak: StreakChipVM | null;
+}
+
+// --- Play screen (Tonight and Night Watch share it) -----------------------------------------------
+
+export type ControlId =
+  | 'undo'
+  | 'restart'
+  | 'hint'
+  | 'share_result'
+  | 'go_watch'
+  | 'go_tonight'
+  | 'next_watch'
+  | 'challenge_friend'
+  | 'skip_watch';
+
+export interface ControlVM {
+  id: ControlId;
+  label: string;
+  style: 'plain' | 'primary' | 'quiet';
+  /** Pulse gently to draw the eye (the undo button when the line is stuck). */
+  glow: boolean;
+  disabled: boolean;
+}
+
+export interface HudVM {
+  lit: number;
+  lanterns: number;
+  covered: number;
+  total: number;
+}
+
+export interface PlayVM {
+  /** Null hides the counters (the first two boards show nothing but the board). */
+  hud: HudVM | null;
+  /** One calm line under the board. `notice` is a refused-move explanation and is announced to screen readers. */
+  caption: { text: string; tone: 'calm' | 'notice' };
+  /** Buttons in the thumb zone, left to right. May be empty. */
+  controls: ControlVM[];
+  /** When set, the board is replaced by this message (Night Watch locked until tonight's puzzle is lit). */
+  locked: { title: string; body: string; action: ControlVM } | null;
+  /** Shown when tonight's puzzle is already lit. `nextAtMs` is the real time of the next puzzle (00:00 UTC). */
+  done: { text: string; nextAtMs: number } | null;
+  /**
+   * A finished Night Watch or challenge board: stars and one line ("Clean line. Watch 4 kept.").
+   * Shown in place of the caption, with no sheet, so the next board is one tap away.
+   */
+  result: { stars: Stars; text: string } | null;
+}
+
+// --- Journal ------------------------------------------------------------------------------------
+
+export interface PageVM {
+  /** 0 = prologue. */
+  n: number;
+  label: string;
+  short: string;
+  more: string;
+  /** Unlocked in this session and not opened yet. */
+  fresh: boolean;
+}
+
+export interface DiscoveryVM {
+  id: Mechanic;
+  title: string;
+  /** In the keeper's voice. */
+  text: string;
+  /** The rule, stated plainly in one sentence. */
+  rule: string;
+}
+
+export interface SeasonVM {
+  lit: number;
+  total: number;
+  /** 0..1 width of the bar. Starts at 0.1 with nothing lit (the head start), 1 when complete. */
+  fill: number;
+  label: string;
+}
+
+export interface JournalVM {
+  chapter: string;
+  season: SeasonVM;
+  /** Unlocked pages, oldest first, prologue included once the first night is done. */
+  pages: PageVM[];
+  /** One line about the next page, or null when the chapter is complete or the story is hidden. */
+  teaser: string | null;
+  /** Shown when all pages are unlocked. */
+  completeNote: string | null;
+  discoveries: DiscoveryVM[];
+  /** Shown instead of pages before the first night is finished, or in the lantern-only experiment arm. */
+  emptyNote: string | null;
+}
+
+// --- Island -------------------------------------------------------------------------------------
+
+export interface IslandVM {
+  name: string;
+  season: SeasonVM;
+  caption: string;
+  /** Details of the tapped house, or null. */
+  selected: { house: number; title: string; detail: string; page: number | null } | null;
+}
+
+// --- More: collection, stats, settings ------------------------------------------------------------
+
+export interface GlassVM {
+  id: string;
+  name: string;
+  /** CSS colour. */
+  color: string;
+  owned: boolean;
+  equipped: boolean;
+  hint: string;
+}
+
+export interface StatVM {
+  label: string;
+  value: string;
+  /** The personal best gets a quiet highlight. */
+  highlight: boolean;
+}
+
+export type SettingKey = 'sound' | 'ambience' | 'haptics' | 'contrast' | 'text_size' | 'reduce_motion' | 'analytics';
+
+export interface ToggleVM {
+  key: SettingKey;
+  label: string;
+  help: string;
+  on: boolean;
+}
+
+export interface ReminderVM {
+  capability: ReminderCapability;
+  enabled: boolean;
+  /** 'HH:MM', 24-hour local time. */
+  time: string;
+  /** Plain statement of what the player gets here, e.g. that web reminders are best effort. */
+  note: string;
+}
+
+export interface MoreVM {
+  glasses: GlassVM[];
+  collectionNote: string;
+  stats: StatVM[];
+  toggles: ToggleVM[];
+  /** Null where reminders cannot be offered at all. */
+  reminder: ReminderVM | null;
+  canInstall: boolean;
+  /** False when the browser refused storage: progress lasts for this visit only. */
+  progressIsSaved: boolean;
+  howToPlay: string[];
+  privacy: string[];
+  credits: string[];
+  version: string;
+}
+
+// --- Sheets (one at a time, over the board) -------------------------------------------------------
+
+export type Sheet =
+  /** End of the first-night boards: the first journal page and "One more night?" / "Continue tomorrow". */
+  | { kind: 'prologue'; title: string; page: PageVM; primary: string; secondary: string }
+  /** Tonight's puzzle is lit: the done-for-today screen. */
+  | {
+      kind: 'daily_done';
+      title: string;
+      stars: Stars;
+      /** "1 try · clean line" */
+      summary: string;
+      /** Null in the no-streak arm. */
+      streakLine: string | null;
+      houseLine: string;
+      season: SeasonVM;
+      /** Null in the lantern-only arm or when the chapter has no more pages. */
+      page: PageVM | null;
+      /** Lines such as "New lamp glass: Harbour green." */
+      unlocks: string[];
+      chapterComplete: string | null;
+      shareLabel: string;
+      /** False where Night Watch should not be offered here. */
+      watchLabel: string | null;
+      doneLabel: string;
+      /** "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 5 h 12 min." */
+      closing: string;
+    }
+  | { kind: 'challenge_intro'; title: string; body: string; primary: string }
+  | { kind: 'challenge_done'; title: string; stars: Stars; summary: string; shareLabel: string; watchLabel: string; closeLabel: string }
+  /** First meeting with a mechanic. */
+  | { kind: 'discovery'; discovery: DiscoveryVM; primary: string }
+  /** The streak outlasted the freezes: mend it by playing, or start fresh. No timer. */
+  | { kind: 'streak_repair'; title: string; body: string; mendLabel: string; freshLabel: string }
+  /** The reminder offer, only after three daily puzzles. */
+  | { kind: 'reminder_prompt'; title: string; body: string; capability: ReminderCapability; defaultTime: string; note: string; acceptLabel: string; declineLabel: string }
+  /** The monthly one-question check-in. */
+  | { kind: 'survey'; question: string; yes: string; unsure: string; no: string; skip: string }
+  /** Copying was refused: show the text to copy by hand. */
+  | { kind: 'share_fallback'; title: string; body: string; text: string; closeLabel: string };
+
+/**
+ * What the player chose on a sheet. `primary` is always the filled button. Per sheet kind:
+ *
+ *   prologue         primary = `primary` (One more night)      secondary = `secondary` (Continue tomorrow)
+ *   daily_done       primary = doneLabel (Done for today)      secondary = shareLabel      tertiary = watchLabel
+ *   challenge_intro  primary = `primary`
+ *   challenge_done   primary = closeLabel                      secondary = shareLabel      tertiary = watchLabel
+ *   discovery        primary = `primary`
+ *   streak_repair    primary = mendLabel                       secondary = freshLabel
+ *   reminder_prompt  primary = acceptLabel, with value 'HH:MM' secondary = declineLabel
+ *   survey           primary with value 'yes' | 'unsure' | 'no' (three equal buttons); `skip` is dismiss
+ *   share_fallback   primary = closeLabel
+ *
+ * `dismiss` (Escape, a tap on the scrim, the close mark) is always possible; the app decides what
+ * it means for each sheet (usually the gentlest choice).
+ */
+export type SheetAction = 'primary' | 'secondary' | 'tertiary' | 'dismiss';
+
+// --- Toast and debug --------------------------------------------------------------------------------
+
+export interface ToastVM {
+  /** Changes for every new toast, so the same text can be shown twice. */
+  id: number;
+  text: string;
+  /** Optional button, e.g. "Reload" for an update. */
+  action: { label: string } | null;
+  /** 0 = stays until dismissed. */
+  durationMs: number;
+}
+
+export interface DebugVM {
+  night: number;
+  dayOffset: number;
+  level: string;
+  grade: string;
+  variants: string;
+  sinks: string;
+  fps: number;
+  events: LoggedEvent[];
+}
+
+// --- The whole state --------------------------------------------------------------------------------
+
+export interface AppState {
+  /** False until the first board is on screen. */
+  ready: boolean;
+  /**
+   * True during the first-night boards: the tab bar is hidden so that nothing competes with the
+   * board. Absent or false everywhere else.
+   */
+  bare?: boolean;
+  tab: TabId;
+  header: HeaderVM;
+  play: PlayVM;
+  journal: JournalVM;
+  island: IslandVM;
+  more: MoreVM;
+  sheet: Sheet | null;
+  toast: ToastVM | null;
+  /** Applied to <body> as classes by the interface. */
+  look: { highContrast: boolean; largeText: boolean; reduceMotion: boolean; glassCss: string };
+  /** Tabs that show a small "new" dot (a fresh journal page, a newly lit house). */
+  badges: TabId[];
+  /** Null unless the game was opened in debug mode. */
+  debug: DebugVM | null;
+}
+
+// --- What the player did ------------------------------------------------------------------------------
+
+export type DebugAction = 'day_plus' | 'day_minus' | 'day_reset' | 'solve' | 'reset_save' | 'unlock_all' | 'toggle';
+
+export type Intent =
+  | { type: 'tab'; tab: TabId }
+  | { type: 'control'; id: ControlId }
+  | { type: 'sheet'; action: SheetAction; /** reminder time 'HH:MM', or the survey answer */ value?: string }
+  /** A journal page (or discovery card) left the screen after being visible for `readMs`. */
+  | { type: 'page_read'; id: string; readMs: number; expanded: boolean; source: 'reward' | 'journal' | 'discovery' }
+  | { type: 'setting'; key: SettingKey; on: boolean }
+  | { type: 'reminder_toggle'; on: boolean }
+  | { type: 'reminder_time'; time: string }
+  | { type: 'reminder_calendar' }
+  | { type: 'equip_glass'; id: string }
+  | { type: 'streak_chip' }
+  | { type: 'house'; house: number | null }
+  | { type: 'share_game' }
+  | { type: 'install' }
+  | { type: 'erase_progress' }
+  | { type: 'toast_action' }
+  | { type: 'toast_dismiss' }
+  | { type: 'debug'; action: DebugAction };
+
+export type Dispatch = (intent: Intent) => void;
+
+export interface AppStore {
+  getState(): AppState;
+  /** Calls `listener` after every state change. Returns an unsubscribe function. */
+  subscribe(listener: (state: AppState, previous: AppState) => void): () => void;
+}
+
+/**
+ * Implemented in src/ui/index.ts.
+ * `stage` is the element the Phaser canvas mounts into; the interface sizes and shows or hides it
+ * (visible on the Tonight, Night Watch and Island tabs).
+ */
+export interface Ui {
+  readonly stage: HTMLElement;
+  destroy(): void;
+}
+
+export type CreateUi = (root: HTMLElement, store: AppStore, dispatch: Dispatch) => Ui;

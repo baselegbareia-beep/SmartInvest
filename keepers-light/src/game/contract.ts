@@ -1,0 +1,122 @@
+import type { Mechanic } from '../config/game';
+import type { Haptics, Sfx } from '../contracts/services';
+import type { Refusal } from '../core/rules';
+import type { LevelRun, UndoSource } from '../core/run';
+import type { Dir, Hint } from '../core/types';
+
+/**
+ * The boundary between the app and the Phaser canvas. The app never touches Phaser objects and
+ * the scenes never touch save data, analytics or DOM UI: they talk only through this interface.
+ *
+ * Division of labour:
+ *  - The view owns pointer and arrow-key input on the board, asks the LevelRun whether each step is
+ *    legal, applies it, and plays the matching animation, sound and haptic at that instant.
+ *  - The app owns everything around the board: which level is loaded, the buttons, captions,
+ *    sheets, progress, events. It listens to the view's events and reads the shared LevelRun.
+ *  - The app also owns time: it calls run.tick(). The view never does.
+ *  - Undo, restart and hint shortcuts (Z, Backspace, R, H) belong to the app, which calls undo(),
+ *    restart() and showHint(). Arrow keys and WASD on the board belong to the view.
+ */
+
+export interface BoardLook {
+  /** Lamp-glass colour of the line and lit lanterns, 0xRRGGBB. */
+  glass: number;
+  highContrast: boolean;
+  reduceMotion: boolean;
+  /** 'minimal' drops particles, shake, slow motion and the warm wash; steps and lanterns still respond. */
+  juice: 'full' | 'minimal';
+}
+
+export interface BoardOptions {
+  /** Level and line. May arrive part-drawn (restored) or complete (review). The view mutates it on input. */
+  run: LevelRun;
+  look: BoardLook;
+  /** Night Watch: this lantern carries rare glass and is drawn as a star in `color`. */
+  rare: { cell: number; color: number } | null;
+  /**
+   * First-night boards: a ghost fingertip traces the reference solution after `afterIdleMs`
+   * without input (0 = straight away) and hides as soon as the player moves.
+   */
+  ghost: { afterIdleMs: number } | null;
+  /** 'first': show instantly (nothing delays the first board). 'next': the previous board glides out and this one in. 'restore': appear with the saved line already drawn. */
+  entrance: 'first' | 'next' | 'restore';
+  /** A finished board shown for looking back: everything lit, input off, no celebration. */
+  review: boolean;
+  /** Mechanics the player is meeting for the first time here: their tiles pulse gently until the first move. */
+  spotlight: Mechanic[];
+}
+
+export interface IslandModel {
+  /** Houses lit so far in this chapter, 0..total. Houses light in a fixed order. */
+  lit: number;
+  total: number;
+  glass: number;
+  /** The house lit a moment ago: it gets a short lighting animation. Null for a plain visit. */
+  justLit: number | null;
+  /** True once the chapter is complete. */
+  towerLit: boolean;
+  highContrast: boolean;
+  reduceMotion: boolean;
+}
+
+export interface GameViewEvents {
+  /** The canvas is ready to show a board. */
+  ready: void;
+  /** The player's first successful step on the current board. */
+  first_move: void;
+  /** A step was applied to the run. */
+  step: { cell: number; length: number; lanternOrdinal: number | null; rareLit: boolean };
+  /** One or more tiles were taken off the line by the player (drag back, tap on the line, button, key). */
+  undo: { length: number; removed: number; source: UndoSource | 'restart' };
+  /** A step was refused. `must` is the direction a mirror or bridge under the head demands. */
+  refused: { reason: Refusal; cell: number; must: Dir | null };
+  /** The head has no legal move (true), or that is no longer so (false). */
+  stuck: { stuck: boolean };
+  /** The last tile was covered. Fired once, immediately. */
+  complete: void;
+  /** The win beat (slow motion, burst, warm wash) has finished. Open sheets now, not earlier. */
+  celebrated: void;
+  /** A house on the island map was tapped (1-based), or the background (null). */
+  house: { house: number | null };
+}
+
+export interface GameView {
+  on<K extends keyof GameViewEvents>(event: K, handler: (payload: GameViewEvents[K]) => void): () => void;
+
+  /** Which scene the canvas shows. 'none' stops all rendering work (other tabs, page hidden). */
+  show(scene: 'board' | 'island' | 'none'): void;
+
+  /** Replace the board. Must be ready for input in well under 300 ms. */
+  loadBoard(options: BoardOptions): void;
+
+  /** Undo one tile, as if the player had asked for it with a button or key. False if nothing to undo. */
+  undo(source: 'button' | 'key'): boolean;
+  /** Send the line back to the keeper. False if it was already there. */
+  restart(): boolean;
+  /** Show a hint on the board for a few seconds. */
+  showHint(hint: Hint): void;
+
+  setLook(look: BoardLook): void;
+  /** Turn board input off while a sheet is open. */
+  setInputEnabled(enabled: boolean): void;
+
+  setIsland(model: IslandModel): void;
+
+  /**
+   * Centre of a tile of the current board in client (viewport) coordinates, or null when no board
+   * is shown. Used by the end-to-end tests to drag like a player.
+   */
+  cellCenter(cell: number): { x: number; y: number } | null;
+  /** Frames per second actually rendered, smoothed. For the debug panel. */
+  fps(): number;
+
+  destroy(): void;
+}
+
+export interface GameViewDeps {
+  sfx: Sfx;
+  haptics: Haptics;
+}
+
+/** Implemented in ./index.ts. `parent` is the #stage element; the canvas fills it and follows its size. */
+export type CreateGameView = (parent: HTMLElement, deps: GameViewDeps) => GameView;
