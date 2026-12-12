@@ -89,13 +89,14 @@ function boot(): void {
     if (event.persisted && document.visibilityState === 'visible') app.pageVisible();
   });
 
-  // Browsers keep audio suspended until the player has done something.
-  const gestures = ['pointerdown', 'touchend', 'keydown'] as const;
-  const unlock = (): void => {
-    for (const name of gestures) window.removeEventListener(name, unlock, true);
-    services.sfx.unlock();
-  };
-  for (const name of gestures) window.addEventListener(name, unlock, { capture: true, passive: true });
+  // Browsers keep audio suspended until the player has done something, and they differ on what
+  // counts: a mouse button going down does, a touch only when the finger lifts. They may also take
+  // audio away again (a phone call, the lock screen). So every gesture asks, for the life of the
+  // page; asking is cheap when audio is already running.
+  const unlock = (): void => services.sfx.unlock();
+  for (const name of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'] as const) {
+    window.addEventListener(name, unlock, { capture: true, passive: true });
+  }
 
   window.addEventListener('keydown', (event) => {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || typingIn(event.target)) return;

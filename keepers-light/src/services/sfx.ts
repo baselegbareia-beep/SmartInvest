@@ -14,6 +14,11 @@ const ROOT_HZ = 392; // G4
 
 const semitones = (n: number): number => Math.pow(2, n / 12);
 
+/** How long a chime that could not play yet is worth playing late. */
+const KEEP_MISSED_MS = 1200;
+
+const clock = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
 interface Graph {
   ctx: AudioContext;
   master: GainNode;
@@ -32,6 +37,8 @@ export function createSfx(): Sfx {
   let ambience = true;
   let muted = false;
   let lastStepAt = 0;
+  /** The last chime asked for while the browser still held audio back, and when it was asked. */
+  let missed: { at: number; play: (g: Graph) => void } | null = null;
 
   function build(): Graph | null {
     if (graph || failed) return graph;
@@ -159,6 +166,27 @@ export function createSfx(): Sfx {
     return g;
   }
 
+  /**
+   * Plays a chime now, or keeps it for a moment when audio is still locked. A touch counts as a
+   * gesture only when the finger lifts, so a first board drawn in one stroke is finished before
+   * the browser allows any sound: its chime rings as the finger comes up instead of never.
+   */
+  function chime(play: (g: Graph) => void): void {
+    const g = live();
+    if (g) play(g);
+    else if (sound && !muted && !failed) missed = { at: clock(), play };
+  }
+
+  /** Audio has just been allowed to run. */
+  function onRunning(): void {
+    updateAmbience();
+    const late = missed;
+    missed = null;
+    if (!late || clock() - late.at > KEEP_MISSED_MS) return;
+    const g = live();
+    if (g) late.play(g);
+  }
+
   function tone(
     g: Graph,
     freq: number,
@@ -226,7 +254,7 @@ export function createSfx(): Sfx {
     if (!graph) return;
     try {
       if (document.hidden) void graph.ctx.suspend();
-      else void graph.ctx.resume().then(updateAmbience, () => undefined);
+      else void graph.ctx.resume().then(onRunning, () => undefined);
     } catch {
       /* ignore */
     }
@@ -239,11 +267,10 @@ export function createSfx(): Sfx {
       const g = build();
       if (!g) return;
       try {
-        if (g.ctx.state === 'suspended' && !document.hidden) {
-          void g.ctx.resume().then(updateAmbience, () => undefined);
-        } else {
-          updateAmbience();
-        }
+        // Called on every gesture, because browsers differ on which one counts (a touch only when
+        // the finger lifts) and may take audio away again: iOS reports 'interrupted' after a call.
+        if (g.ctx.state === 'running') updateAmbience();
+        else if (g.ctx.state !== 'closed' && !document.hidden) void g.ctx.resume().then(onRunning, () => undefined);
       } catch {
         /* ignore */
       }
@@ -268,16 +295,12 @@ export function createSfx(): Sfx {
     },
 
     lantern(n): void {
-      const g = live();
-      if (!g) return;
       const index = Math.max(0, Math.min(PENTATONIC.length - 1, n - 1));
-      bell(g, ROOT_HZ * semitones(PENTATONIC[index]!), 0.12);
+      chime((g) => bell(g, ROOT_HZ * semitones(PENTATONIC[index]!), 0.12));
     },
 
     rareLantern(): void {
-      const g = live();
-      if (!g) return;
-      [12, 16, 19, 24].forEach((s, i) => bell(g, ROOT_HZ * semitones(s), 0.085, i * 0.07, 0.7));
+      chime((g) => [12, 16, 19, 24].forEach((s, i) => bell(g, ROOT_HZ * semitones(s), 0.085, i * 0.07, 0.7)));
     },
 
     mirror(): void {
@@ -328,12 +351,12 @@ export function createSfx(): Sfx {
     },
 
     win(stars): void {
-      const g = live();
-      if (!g) return;
       const notes = stars >= 3 ? [0, 4, 7, 12, 16, 19, 24] : stars === 2 ? [0, 4, 7, 12, 16] : [0, 7, 12];
-      notes.forEach((s, i) => bell(g, ROOT_HZ * semitones(s), 0.085, i * 0.085, 1.3));
-      // A soft low note underneath, so the ending feels like arriving rather than sparkling.
-      tone(g, ROOT_HZ / 2, 1.6, 0.06, { attack: 0.05, bus: g.chimeBus });
+      chime((g) => {
+        notes.forEach((s, i) => bell(g, ROOT_HZ * semitones(s), 0.085, i * 0.085, 1.3));
+        // A soft low note underneath, so the ending feels like arriving rather than sparkling.
+        tone(g, ROOT_HZ / 2, 1.6, 0.06, { attack: 0.05, bus: g.chimeBus });
+      });
     },
 
     ui(kind): void {

@@ -11,7 +11,12 @@ export function createHaptics(): Haptics {
   function buzz(pattern: number | number[]): void {
     if (!enabled) return;
     try {
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(pattern);
+      if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
+      // Browsers refuse to vibrate, and say so in the console, until the player has completed a
+      // first gesture (for a touch: lifted the finger once). Where that can be known, wait for it.
+      const activation = (navigator as Navigator & { userActivation?: { hasBeenActive: boolean } }).userActivation;
+      if (activation && !activation.hasBeenActive) return;
+      navigator.vibrate(pattern);
     } catch {
       /* blocked in this frame: no feedback, no problem */
     }
