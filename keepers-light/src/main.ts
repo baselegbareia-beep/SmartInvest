@@ -1,0 +1,125 @@
+import { createBrowserPort, createTimers } from './app/browserPort';
+import { countSession, createApp } from './app/controller';
+import type { App, Shortcut, TestApi } from './app/ports';
+import { BOOT } from './content/strings';
+import { computeHint } from './core/hint';
+import { createLevelSource } from './core/levelSource';
+import { createGameView } from './game';
+import { createSaveStore } from './meta/save';
+import { createClock, createServices, createStore } from './services';
+import { createUi } from './ui';
+
+/**
+ * The entry point: builds every part once, hands them to the controller, and connects the page
+ * (visibility, errors, the first gesture, the keyboard) to it. Nothing here waits for the
+ * network, for a permission or for a worker: the first board must never be held up.
+ */
+
+declare global {
+  interface Window {
+    /** The test hook (DESIGN.md section 10). Present only in development, debug mode or with `?e2e=1`. */
+    __kl?: TestApi;
+  }
+}
+
+const SHORTCUTS: Readonly<Record<string, Shortcut>> = { z: 'undo', backspace: 'undo', r: 'restart', h: 'hint' };
+
+/** True while the keys belong to a text field, a time field or a list, not to the board. */
+function typingIn(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+}
+
+function messageOf(reason: unknown): string {
+  if (reason instanceof Error) return reason.message;
+  return typeof reason === 'string' ? reason : 'Unhandled rejection';
+}
+
+/** The game could not start at all (no canvas, a script blocked): say so instead of showing an empty night. */
+function showFailure(): void {
+  if (document.getElementById('kl-failed')) return;
+  const note = document.createElement('p');
+  note.id = 'kl-failed';
+  note.setAttribute('role', 'alert');
+  note.textContent = BOOT.failed;
+  note.style.cssText = 'position:fixed;inset:0;margin:0;padding:2rem 1.25rem;display:grid;place-items:center;text-align:center;font:1rem/1.5 system-ui,sans-serif;z-index:1000';
+  document.body.appendChild(note);
+}
+
+function boot(): App {
+  const root = document.getElementById('app') ?? document.body.appendChild(document.createElement('div'));
+
+  const store = createStore();
+  const clock = createClock(store);
+  const saves = createSaveStore(store, clock.now, Math.random);
+  const session = countSession(saves, clock.now());
+  const { services, assignments } = createServices({
+    store,
+    clock,
+    playerId: saves.data.playerId,
+    session: session.session,
+    sticky: saves.data.ab,
+    analyticsEnabled: saves.data.settings.analytics,
+  });
+  const levels = createLevelSource();
+  const app = createApp({
+    services,
+    saves,
+    levels,
+    computeHint,
+    port: createBrowserPort(),
+    timers: createTimers(),
+    session,
+    assignments,
+  });
+
+  const launch = services.platform.launchParams();
+  if (import.meta.env.DEV || launch.debug || launch.e2e) window.__kl = app.testApi();
+
+  // Listening before the interface and the canvas are built: an error while they start is reported too.
+  window.addEventListener('error', (event) => app.reportError(event.message || 'Script error', 'window.onerror'));
+  window.addEventListener('unhandledrejection', (event) => app.reportError(messageOf(event.reason), 'unhandledrejection'));
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') app.pageHidden();
+    else app.pageVisible();
+  });
+  // Some browsers close a page without ever calling it hidden, and bring one back without calling it visible.
+  window.addEventListener('pagehide', () => app.pageHidden());
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && document.visibilityState === 'visible') app.pageVisible();
+  });
+
+  // Browsers keep audio suspended until the player has done something.
+  const gestures = ['pointerdown', 'touchend', 'keydown'] as const;
+  const unlock = (): void => {
+    for (const name of gestures) window.removeEventListener(name, unlock, true);
+    services.sfx.unlock();
+  };
+  for (const name of gestures) window.addEventListener(name, unlock, { capture: true, passive: true });
+
+  window.addEventListener('keydown', (event) => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || typingIn(event.target)) return;
+    if (launch.debug && event.key === '`') {
+      app.dispatch({ type: 'debug', action: 'toggle' });
+      return;
+    }
+    const shortcut = SHORTCUTS[event.key.toLowerCase()];
+    if (!shortcut || app.getState().sheet !== null) return;
+    // Held keys repeat: fine for stepping back, never for a restart or a hint.
+    if (event.repeat && shortcut !== 'undo') return;
+    if (event.key === 'Backspace') event.preventDefault();
+    app.shortcut(shortcut);
+  });
+
+  const ui = createUi(root, app, app.dispatch);
+  const view = createGameView(ui.stage, { sfx: services.sfx, haptics: services.haptics });
+  app.start(view);
+  return app;
+}
+
+try {
+  boot();
+} catch (error) {
+  showFailure();
+  throw error;
+}

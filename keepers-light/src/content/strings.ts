@@ -322,6 +322,12 @@ export const MORE = {
   version: `Version ${GAME.version}`,
 };
 
+// --- When the game cannot start ------------------------------------------------------------------------
+
+export const BOOT = {
+  failed: `${GAME.title} could not start in this browser. Reloading the page may help; your progress is not affected.`,
+};
+
 // --- Debug panel (never shown in normal play) ----------------------------------------------------------
 
 export const DEBUG = {

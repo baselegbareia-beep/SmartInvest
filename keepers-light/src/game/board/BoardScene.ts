@@ -320,6 +320,7 @@ export class BoardScene extends Phaser.Scene {
     }
     this.endGlide();
     this.placed = true;
+    this.stroke?.relocate();
     if (this.layer && this.layout && sameScale(this.layout, layout)) {
       // Same tiles, another place: move the board and keep every animation going.
       this.layout = layout;
@@ -631,6 +632,10 @@ export class BoardScene extends Phaser.Scene {
     this.clearSwell();
     if (this.celebration !== null) window.clearTimeout(this.celebration);
     this.celebration = null;
+    this.beat?.remove();
+    this.beat = null;
+    this.hintTimer?.remove();
+    this.hintTimer = null;
     this.cues.length = 0;
     this.stroke?.cancel();
     this.stroke = null;

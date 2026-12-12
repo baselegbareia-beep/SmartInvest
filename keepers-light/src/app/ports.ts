@@ -32,6 +32,8 @@ export interface BrowserPort {
   prefersReducedMotion(): boolean;
   /** True when a service worker controls the page: this visit was served from the cache. */
   servedByWorker(): boolean;
+  /** True when the game runs as an installed app (its own window, no browser bars). */
+  runsInstalled(): boolean;
 }
 
 /** Timers and a stopwatch, so tests can run a session without waiting. */
@@ -51,8 +53,10 @@ export interface AppDeps {
   computeHint: ComputeHint;
   port: BrowserPort;
   timers: Timers;
-  /** This session, as counted by noteSessionStart before the services were created. */
+  /** This session, as counted by countSession before the services were created. */
   session: { session: number; daysSinceInstall: number };
+  /** Experiment assignments from createServices. The controller keeps them in the save, also after an erase. */
+  assignments: Readonly<Record<string, string>>;
 }
 
 /** The hook the end-to-end tests drive the game through (DESIGN.md section 10). */

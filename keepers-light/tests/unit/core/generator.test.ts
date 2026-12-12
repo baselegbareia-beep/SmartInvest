@@ -2,9 +2,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Mechanic } from '../../../src/config/game';
 import type { WatchKey } from '../../../src/contracts/levels';
 import { packLevel } from '../../../src/core/codec';
-import { gradeLevel, tierOf } from '../../../src/core/difficulty';
+import { gradeLevel, PLAYOUTS, tierOf, TIERS } from '../../../src/core/difficulty';
 import { generateCandidate, generateLevel, mechanicMatters, withoutMechanic } from '../../../src/core/generator';
-import { dailyRecipe, dailySeed, landTarget, mechanicsFromMask, watchRecipe, watchSeed, type Recipe } from '../../../src/core/recipes';
+import { dailyRecipe, dailySeed, landTarget, MAX_CASUAL_WINS, mechanicsFromMask, watchRecipe, watchSeed, type Recipe } from '../../../src/core/recipes';
 import { axisOf, isSolution, mechanicsOf, mirrorFor } from '../../../src/core/rules';
 import { solve } from '../../../src/core/solver';
 import type { Dir, Level } from '../../../src/core/types';
@@ -181,6 +181,12 @@ describe('generated boards', () => {
     expect(exact / made.length).toBeGreaterThanOrEqual(0.9);
   });
 
+  it('none is a corridor: every recipe carries the cap, and the walker lights no board more than nine times in ten', () => {
+    for (const { recipe, label } of made) expect(recipe.maxWins, label).toBe(MAX_CASUAL_WINS);
+    const corridors = made.filter(({ level }) => level.grade.casualWins > MAX_CASUAL_WINS).map(({ label, level }) => `${label}: ${level.grade.casualWins}`);
+    expect(corridors).toEqual([]);
+  });
+
   it('strict recipes (the debut nights) get exactly what they ask for, and the new mechanic matters', () => {
     const debuts: [number, Mechanic][] = [
       [8, 'mirror'],
@@ -279,6 +285,7 @@ describe('determinism', () => {
 
 const PINNED_DAILIES: Record<number, number> = {
   1: 586922843,
+  2: 3276333731,
   5: 2184983474,
   8: 3221548627,
   15: 4073673257,
@@ -286,6 +293,7 @@ const PINNED_DAILIES: Record<number, number> = {
   35: 4080309346,
   77: 1620807303,
   140: 108154808,
+  386: 1236393923,
   399: 3769046877,
   400: 2410206980,
   401: 1342535762,
@@ -299,7 +307,7 @@ const PINNED_WATCH: [WatchKey, number][] = [
   [{ seedBase: 0xcafef00d, index: 45, mechanics: ['mirror', 'fog', 'bridge'], curve: 'saw' }, 64011813],
   [{ seedBase: 20261207, index: 30, mechanics: ['fog'], curve: 'linear' }, 3652392645],
   [{ seedBase: 0xffffffff, index: 1000, mechanics: ['mirror', 'fog', 'bridge'], curve: 'linear' }, 2023046933],
-  [{ seedBase: 7, index: 123456, mechanics: ['bridge'], curve: 'saw' }, 416052067],
+  [{ seedBase: 7, index: 123456, mechanics: ['bridge'], curve: 'saw' }, 3798346399],
 ];
 
 describe('when a recipe cannot be met', () => {
@@ -345,6 +353,147 @@ describe('when a recipe cannot be met', () => {
 
   it('rejects a shape that does not fit the box', () => {
     expect(() => generateLevel({ ...base, w: 4, h: 4, shape: ['....', '....'] }, 1, 'bad')).toThrow(/shape/);
+  });
+});
+
+/** One attempt of a recipe, with everything generateLevel ranks boards by. */
+interface Judged {
+  level: Level;
+  /** 1 when a strict recipe's requirements are not met. */
+  broken: number;
+  /** 1 when the walker wins more often than the recipe's maxWins. */
+  corridor: number;
+  /** Steps from the board's tier to the nearest wanted tier. */
+  miss: number;
+  /** Position of the tier among the wanted tiers; their number when it is not one of them. */
+  rank: number;
+  /** Mechanics on the board that mechanicMatters does not show to matter. */
+  idle: number;
+}
+
+/** Every attempt of a recipe that yields a board, judged from the public pieces alone, in attempt order. */
+function judgedAttempts(recipe: Recipe, seed: number, id: string): Judged[] {
+  const judged: Judged[] = [];
+  for (let attempt = 0; attempt < recipe.attempts; attempt++) {
+    const level = generateCandidate(recipe, seed, attempt, id);
+    if (!level) continue;
+    const tier = TIERS.indexOf(level.grade.tier);
+    const miss = Math.min(...recipe.tiers.map((want) => Math.abs(TIERS.indexOf(want) - tier)));
+    const idle = mechanicsOf(level).filter((mechanic) => !mechanicMatters(level, mechanic)).length;
+    const exact =
+      level.lanterns.length === recipe.lanterns && level.mirrors.length === recipe.mirrors && level.bridges.length === recipe.bridges && level.fog.length === recipe.fog;
+    judged.push({
+      level,
+      broken: recipe.strict && (!exact || idle > 0) ? 1 : 0,
+      corridor: recipe.maxWins !== undefined && level.grade.casualWins > recipe.maxWins ? 1 : 0,
+      miss,
+      rank: miss === 0 ? recipe.tiers.indexOf(level.grade.tier) : recipe.tiers.length,
+      idle,
+    });
+  }
+  return judged;
+}
+
+/** The documented order when attempts run out: strict recipe met, not a corridor, tier distance, tier preference, idle mechanics, earlier attempt. */
+function bestOf(judged: readonly Judged[]): Judged {
+  const key = (j: Judged): number[] => [j.broken, j.corridor, j.miss, j.rank, j.idle];
+  return judged.reduce((best, next) => {
+    const a = key(next);
+    const b = key(best);
+    const at = a.findIndex((value, i) => value !== b[i]);
+    return at >= 0 && a[at]! < b[at]! ? next : best;
+  });
+}
+
+describe('the cap on the walker (Recipe.maxWins)', () => {
+  /**
+   * A small, mostly forced island: 11 tiles in a 4x4 box, base rules. About half of its attempts
+   * are corridors the walker lights 200 times out of 200. Only 'gentle' is wanted, so a board in
+   * the wanted tier is accepted the moment it turns up and the outcome can be stated exactly.
+   */
+  const open: Recipe = { w: 4, h: 4, coverage: 70, lanterns: 2, mirrors: 0, bridges: 0, fog: 0, tiers: ['gentle'], attempts: 4 };
+  const snug: Recipe = { ...open, maxWins: MAX_CASUAL_WINS };
+  const SEEDS = Array.from({ length: 80 }, (_, i) => i + 1);
+
+  it('is nine playouts in ten', () => {
+    expect(MAX_CASUAL_WINS * 10).toBe(PLAYOUTS * 9);
+  });
+
+  it('without the cap the recipe hands out corridors: a third of its boards or more', () => {
+    const corridors = SEEDS.filter((seed) => generateLevel(open, seed, 'open').grade.casualWins > MAX_CASUAL_WINS);
+    expect(corridors.length).toBeGreaterThanOrEqual(SEEDS.length / 3);
+    // Absent means no limit at all: a corridor in the most wanted tier is taken at once, as before.
+    for (const seed of corridors) {
+      const firstGentle = judgedAttempts(open, seed, 'open').find((j) => j.miss === 0)!;
+      expect(generateLevel(open, seed, 'open'), `seed ${seed}`).toEqual(firstGentle.level);
+      expect(firstGentle.level.grade.casualWins, `seed ${seed}`).toBeGreaterThan(MAX_CASUAL_WINS);
+    }
+  });
+
+  it('with the cap a corridor is returned only when every attempt produced one', () => {
+    let passedOver = 0;
+    let preferredToWantedTier = 0;
+    for (const seed of SEEDS) {
+      const judged = judgedAttempts(snug, seed, 'snug');
+      const level = generateLevel(snug, seed, 'snug');
+      const playable = judged.filter((j) => j.corridor === 0);
+      expect(level.grade.casualWins > MAX_CASUAL_WINS, `seed ${seed}`).toBe(playable.length === 0);
+      // Exactly which board: the first one under the cap in the wanted tier, else the best of all attempts.
+      const expected = playable.find((j) => j.miss === 0) ?? bestOf(judged);
+      expect(level, `seed ${seed}`).toEqual(expected.level);
+
+      if (playable.length > 0 && judged[0]!.corridor === 1) passedOver++;
+      // A corridor is 'gentle', the wanted tier; a board under the cap in an unwanted tier still goes before it.
+      if (playable.length > 0 && expected.miss > 0 && judged.some((j) => j.corridor === 1)) preferredToWantedTier++;
+    }
+    expect(passedOver).toBeGreaterThanOrEqual(20);
+    expect(preferredToWantedTier).toBeGreaterThanOrEqual(10);
+  });
+
+  it('as a last resort, when every attempt is a corridor, the earliest one is kept and is still a sound board', () => {
+    const cornered = SEEDS.filter((seed) => judgedAttempts(snug, seed, 'snug').every((j) => j.corridor === 1));
+    expect(cornered.length).toBeGreaterThanOrEqual(2);
+    for (const seed of cornered) {
+      const level = generateLevel(snug, seed, 'snug');
+      expect(level, `seed ${seed}`).toEqual(judgedAttempts(snug, seed, 'snug')[0]!.level);
+      expect(level.grade.casualWins, `seed ${seed}`).toBeGreaterThan(MAX_CASUAL_WINS);
+      expect(isSolution(level, level.solution), `seed ${seed}`).toBe(true);
+      expect(solve({ ...level, solution: [level.start] }, { maxSolutions: 1 }).first, `seed ${seed}`).not.toBeNull();
+    }
+
+    // A one-tile-wide strip is the purest corridor: no attempt can be anything else.
+    const strip = generateLevel({ ...snug, w: 6, h: 1, coverage: 100, attempts: 5 }, 4, 'strip');
+    expect(strip.land).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(strip.grade.casualWins).toBe(PLAYOUTS);
+    expect(isSolution(strip, strip.solution)).toBe(true);
+  });
+
+  it('a strict recipe comes first: a corridor that meets it is kept over boards under the cap that do not', () => {
+    // 11 tiles and one bridge that must matter. Most attempts are corridors or carry an idle bridge.
+    const strict: Recipe = { ...snug, bridges: 1, tiers: ['gentle', 'easy'], attempts: 6, strict: true };
+    let corridorKept = 0;
+    let corridorRefused = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const judged = judgedAttempts(strict, seed, 'strict');
+      const level = generateLevel(strict, seed, 'strict');
+      const sound = judged.filter((j) => j.broken === 0 && j.corridor === 0);
+      if (sound.length > 0) {
+        // Something meets the recipe under the cap: whichever stage accepts it, the answer is one of those boards.
+        expect(sound.map((j) => j.level), `seed ${seed}`).toContainEqual(level);
+        if (judged.some((j) => j.broken === 0 && j.corridor === 1)) corridorRefused++;
+        continue;
+      }
+      // Nothing can be accepted early, so all attempts run and the documented order decides.
+      const expected = bestOf(judged);
+      expect(level, `seed ${seed}`).toEqual(expected.level);
+      if (expected.broken === 0 && expected.corridor === 1 && judged.some((j) => j.corridor === 0)) corridorKept++;
+    }
+    expect(corridorKept).toBeGreaterThanOrEqual(2);
+    expect(corridorRefused).toBeGreaterThanOrEqual(2);
+  });
+
+  it('is deterministic with the cap: the same recipe and seed give the same board twice', () => {
+    for (const seed of SEEDS.filter((s) => s % 8 === 0)) expect(generateLevel(snug, seed, 'snug')).toEqual(generateLevel(snug, seed, 'snug'));
   });
 });
 

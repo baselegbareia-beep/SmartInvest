@@ -18,10 +18,14 @@ export function burstShare(points: number, alive: number): number {
   return Math.max(0, Math.min(BURST_EACH, Math.floor((MAX_PARTICLES - alive) / points)));
 }
 
-/** A fast swipe adds several tiles in one pointer sample: their sounds are spread out by this much each. */
-export const STAGGER_MS = 28;
+/**
+ * A fast swipe adds several tiles in one pointer sample: their sounds and haptic ticks are spread
+ * out by this much each, so they are heard and felt as a run and not as one click. Longer than the
+ * 35 ms within which the haptics service drops a repeated tick.
+ */
+export const STAGGER_MS = 40;
 /** No sound trails its step by more than this. */
-export const STAGGER_MAX_MS = 150;
+export const STAGGER_MAX_MS = 160;
 
 /**
  * When to play the feedback of a step. `now` is the clock the cues run on, `batch` the step's place

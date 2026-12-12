@@ -558,3 +558,40 @@ describe('the end of the board', () => {
     expect(run.undos).toBe(0);
   });
 });
+
+describe('the board moving under the finger', () => {
+  // The app may resize the stage during a stroke (a caption appears on the first move). The canvas
+  // then starts somewhere else on the page, so the same resting finger reports another position.
+  it('reads the next sample where it lands after relocate()', () => {
+    const run = runOf(openLevel());
+    const { sink, heard } = recorder();
+    const stroke = new StrokeController(run, sink);
+    const before = gridLayout(4, 4);
+    const after: BoardLayout = { ...before, y: before.y - 60 };
+    // The finger rests low on the keeper's tile; the canvas then moves up by 60 pixels.
+    stroke.press(before, 50, 80);
+    stroke.relocate();
+    stroke.move(after, 50, 20);
+    expect(run.line.path).toEqual([0]);
+    expect(run.undos).toBe(0);
+    expect(heard).toEqual([]);
+    // From there the stroke carries on as usual.
+    stroke.move(after, 150, 20);
+    expect(run.line.path).toEqual([0, 1]);
+  });
+
+  it('would otherwise step onto a tile the finger never touched, and pay for it with an undo', () => {
+    const run = runOf(openLevel());
+    const stroke = new StrokeController(run, recorder().sink);
+    const before = gridLayout(4, 4);
+    const after: BoardLayout = { ...before, y: before.y - 60 };
+    stroke.press(before, 50, 80);
+    stroke.move(after, 50, 20);
+    // Without relocate() the path from the stale position crosses the tile below and comes back:
+    // a step and a counted undo that the player never made. The scene prevents this by calling
+    // relocate() whenever it lays the board out again.
+    expect(run.line.path).toEqual([0]);
+    expect(run.moves).toBe(1);
+    expect(run.undos).toBe(1);
+  });
+});

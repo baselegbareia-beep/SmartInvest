@@ -145,6 +145,8 @@ interface Slot {
   outcome: DailyOutcome | null;
   /** Toasts held back until the celebration ends. */
   notes: string[];
+  /** A lamp glass was won on this board. */
+  glassWon: boolean;
   /** The "a new night has begun, this one still counts" toast was shown for this board. */
   toldOfNewNight: boolean;
 }
@@ -247,7 +249,9 @@ export function createApp(deps: AppDeps): App {
   let portalMuted = false;
   let ftueFirstMoveSent = false;
 
-  const debugMode = platform.launchParams().debug;
+  /** As the game was opened: the address changes once a challenge link has been read. */
+  const launch = platform.launchParams();
+  const debugMode = launch.debug;
   let debugShown = debugMode;
   let debug: DebugVM | null = null;
 
@@ -484,10 +488,15 @@ export function createApp(deps: AppDeps): App {
 
   // --- Sheets ----------------------------------------------------------------------------------------
 
+  /** The board takes input only when nothing is over it and it is the board the tab is about. */
+  function syncInput(): void {
+    view?.setInputEnabled(sheets.length === 0 && !(tab === 'watch' && watchPending !== null));
+  }
+
   function openSheet(sheet: Sheet, act: OpenSheet['act']): void {
     sheets.push({ sheet, act });
     sfx.ui('open');
-    view?.setInputEnabled(false);
+    syncInput();
     publish();
   }
 
@@ -498,8 +507,8 @@ export function createApp(deps: AppDeps): App {
   function closeSheet(next?: () => void): void {
     if (sheets.pop()) sfx.ui('close');
     next?.();
+    syncInput();
     if (sheets.length === 0) {
-      view?.setInputEnabled(true);
       if (nightCheckDue) checkNight();
       offerRepair();
     }
@@ -527,6 +536,7 @@ export function createApp(deps: AppDeps): App {
       result: null,
       outcome: null,
       notes: [],
+      glassWon: false,
       toldOfNewNight: false,
     };
   }
@@ -554,7 +564,7 @@ export function createApp(deps: AppDeps): App {
       review: slot.review,
       spotlight: slot.spotlight,
     });
-    view.setInputEnabled(sheets.length === 0);
+    syncInput();
   }
 
   /** Put a tab's board on screen. The first time, the notes that belong before it come with it. */
@@ -664,7 +674,7 @@ export function createApp(deps: AppDeps): App {
           if (pendingChallenge) beginChallenge('next');
           // Tonight's puzzle is normally still dark on a first night; if it is not, the watch is the next island.
           else if (tonightLit) goTab('watch', 'ftue');
-          else goTab('tonight');
+          else loadTonight('next');
         });
       } else {
         firstNightCaption = true;
@@ -763,6 +773,7 @@ export function createApp(deps: AppDeps): App {
       weekday: weekdayOfNight(slot.night),
     });
     for (const id of outcome.glasses) track('cosmetic_unlock', { id, source: 'milestone' });
+    slot.glassWon = outcome.glasses.length > 0;
     if (outcome.freezesUsed > 0) announceFreeze(outcome.freezesUsed, outcome.streakAfter);
     platform.happytime();
     platform.gameplayStop();
@@ -858,6 +869,8 @@ export function createApp(deps: AppDeps): App {
     watchSlot = null;
     watchPending = mode;
     watchSlow = false;
+    // The board still in the canvas is no longer the one this tab is about.
+    syncInput();
     const cancelCaption = timers.after(() => {
       if (ticket !== watchTicket || watchPending === null) return;
       watchSlow = true;
@@ -869,6 +882,7 @@ export function createApp(deps: AppDeps): App {
       watchPending = null;
       watchSlow = false;
       use(level);
+      syncInput();
       publish();
     });
   }
@@ -876,9 +890,7 @@ export function createApp(deps: AppDeps): App {
   function loadOwnWatch(entrance: Entrance): void {
     const { key, snapshot } = ownWatch();
     requestWatch(key, 'watch', (level) => {
-      let run = new LevelRun(level, snapshot);
-      if (run.complete) run = new LevelRun(level);
-      const slot = newSlot('watch', level, run, `watch-${key.index + 1}`);
+      const slot = newSlot('watch', level, new LevelRun(level, snapshot), `watch-${key.index + 1}`);
       slot.key = key;
       slot.spotlight = undiscovered(save, mechanicsOf(level));
       slot.rare = rareLanternFor(save, key, level.lanterns, tunables.watch);
@@ -890,6 +902,7 @@ export function createApp(deps: AppDeps): App {
 
   function enterWatch(source: NightWatchSource): void {
     if (pendingChallenge) {
+      view?.show('none');
       beginChallenge('restore');
       return;
     }
@@ -898,21 +911,21 @@ export function createApp(deps: AppDeps): App {
       present(watchSlot, 'restore');
       return;
     }
-    if (watchPending) return;
-    if (watchLocked()) {
-      view?.show('none');
-      return;
-    }
+    // Until the board arrives (or while the watch is closed) the canvas rests: the scene of the tab just left is not this tab's.
+    view?.show('none');
+    if (watchPending || watchLocked()) return;
     track('night_watch_start', { source, level: save.watch.level + 1 });
     loadOwnWatch('restore');
   }
 
+  /** On to the player's own next board: after a lit one, a skipped one, or a friend's. */
   function nextWatch(): void {
     watchSlot = null;
     if (watchLocked()) {
       view?.show('none');
       return;
     }
+    track('night_watch_start', { source: 'next', level: save.watch.level + 1 });
     loadOwnWatch('next');
   }
 
@@ -945,6 +958,7 @@ export function createApp(deps: AppDeps): App {
     if (outcome.glassUnlocked !== null) {
       track('cosmetic_unlock', { id: outcome.glassUnlocked, source: 'rare_lantern' });
       platform.happytime();
+      slot.glassWon = true;
       slot.notes.push(TOASTS.rareGlass(glassById(outcome.glassUnlocked).name));
     }
     if (outcome.streakMended !== null) {
@@ -967,7 +981,8 @@ export function createApp(deps: AppDeps): App {
     const key = levels.parseWatchCode(code);
     if (key === null) {
       port.clearChallengeLink();
-      toast(TOASTS.challengeUnreadable);
+      // On a first night nothing but the board is shown, and by its end the link is old news.
+      if (!bare) toast(TOASTS.challengeUnreadable);
       return false;
     }
     pendingChallenge = { key, code: levels.watchCode(key) };
@@ -1081,6 +1096,7 @@ export function createApp(deps: AppDeps): App {
   function celebrate(slot: Slot): void {
     if (slot.phase !== 'lit') return;
     slot.phase = 'done';
+    if (slot.glassWon) sfx.ui('unlock');
     for (const note of slot.notes.splice(0)) toast(note);
     if (slot.mode === 'ftue') {
       if (slot.board < FTUE_BOARDS) startFtue(slot.board + 1, 'next');
@@ -1637,22 +1653,21 @@ export function createApp(deps: AppDeps): App {
 
   /** Choose and show the first screen. `onShown` runs once its board is in the canvas. */
   function firstScreen(entrance: Entrance, onShown: () => void): void {
+    bare = !save.ftue.done && tunables.ftue.enabled && save.ftue.boardsDone < FTUE_BOARDS;
     readChallengeLink();
+    if (bare) {
+      tab = 'tonight';
+      playTab = 'tonight';
+      startFtue(save.ftue.boardsDone + 1, entrance);
+      onShown();
+      return;
+    }
     if (!save.ftue.done) {
-      if (tunables.ftue.enabled && save.ftue.boardsDone < FTUE_BOARDS) {
-        bare = true;
-        tab = 'tonight';
-        playTab = 'tonight';
-        startFtue(save.ftue.boardsDone + 1, entrance);
-        onShown();
-        return;
-      }
       saves.update((s) => {
         s.ftue.done = true;
         s.ftue.skipped = !tunables.ftue.enabled;
       });
     }
-    bare = false;
     if (pendingChallenge) {
       beginChallenge(entrance, onShown);
       return;
@@ -1668,7 +1683,7 @@ export function createApp(deps: AppDeps): App {
       session_n: session.n,
       days_since_install: session.daysSinceInstall,
       platform: platform.id,
-      installed: platform.launchParams().source === 'installed',
+      installed: port.runsInstalled(),
       source,
     });
     for (const [key, variant] of Object.entries(config.variants)) track('experiment_exposure', { key, variant });
@@ -1678,13 +1693,14 @@ export function createApp(deps: AppDeps): App {
   function markReady(): void {
     if (ready) return;
     ready = true;
-    const launch = platform.launchParams();
     platform.loadingStop();
     track('load_time', { ms: Math.round(timers.now()), cached: port.servedByWorker() });
     sendSessionStart(launch.source);
     if (launch.fromNotification) track('notif_open', { day: currentNight });
     for (const run of readyQueue.splice(0)) run();
     if (saves.loaded.future) toast(TOASTS.newerSave);
+    // Only now: the remote file matters to the next session, the first board to this one.
+    void config.refresh();
     lastTickAt = timers.now();
     active();
     invalidate();
@@ -1707,9 +1723,13 @@ export function createApp(deps: AppDeps): App {
     saves.update((s) => {
       counted = noteSessionStart(s, clock.now());
       // The same experiment arms as before: this session's tunables do not change mid-play.
-      s.ab = { ...config.variants };
+      s.ab = { ...deps.assignments };
     });
-    session = newSession(counted.session, counted.daysSinceInstall);
+    session.n = counted.session;
+    session.daysSinceInstall = counted.daysSinceInstall;
+    session.started.clear();
+    session.abandoned.clear();
+    session.followUpShown = false;
 
     watchTicket += 1;
     tonightSlot = null;
@@ -1734,7 +1754,7 @@ export function createApp(deps: AppDeps): App {
     applyLook();
     if (remindersWereOn) void reminders.disable();
     syncReminders();
-    view?.setInputEnabled(true);
+    syncInput();
     firstScreen('next', () => {
       if (!bare) toast(TOASTS.erased);
     });
@@ -2011,15 +2031,7 @@ export function createApp(deps: AppDeps): App {
       }
       publish();
     });
-    void config.refresh();
-    if (save.watch.progress === null) {
-      levels.prefetchWatch({
-        seedBase: save.watch.seedBase,
-        index: save.watch.level,
-        mechanics: discoveredMechanics(save),
-        curve: tunables.watch.curve,
-      });
-    }
+    levels.prefetchWatch(ownWatch().key);
   }
 
   function destroy(): void {
@@ -2033,8 +2045,13 @@ export function createApp(deps: AppDeps): App {
     view = null;
   }
 
-  // Before the first board: tell the portal, apply the saved settings, settle the streak.
+  // Before the first board: tell the portal, keep the experiment arms, apply the saved settings, settle the streak.
   platform.loadingStart();
+  if (JSON.stringify(save.ab) !== JSON.stringify(deps.assignments)) {
+    saves.update((s) => {
+      s.ab = { ...deps.assignments };
+    });
+  }
   applySettings();
   syncReminders();
   const context: Record<string, string> = { app_version: GAME.version, platform: platform.id };

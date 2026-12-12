@@ -17,7 +17,8 @@ import type { BridgeAxis, Dir, Level, MirrorKind } from './types';
  *  3. Run the casual walker (difficulty.ts) to get the tier, then the independent solver
  *     (solver.ts) to prove the board solvable and to count its solutions.
  *  4. Rejection-sample: attempt 0, 1, 2, ... each with its own seed, until a board's tier is one
- *     the recipe wants; after `recipe.attempts` keep the closest.
+ *     the recipe wants and the walker does not win it more often than the recipe allows; after
+ *     `recipe.attempts` keep the closest.
  *
  * DETERMINISM. Everything below is integer arithmetic on seeded generators, with fixed iteration
  * orders and stable, total-order selection. The same recipe and seed give the same board on every
@@ -590,6 +591,8 @@ function tierMiss(tier: DifficultyTier, wanted: readonly DifficultyTier[]): numb
 interface Standing {
   /** 1 when a strict recipe's requirements are not met. */
   broken: number;
+  /** 1 when the walker wins more often than the recipe's `maxWins`: a board with no wrong move to make. */
+  corridor: number;
   /** Steps from the board's tier to the nearest wanted tier. */
   miss: number;
   /** Position of the tier among the wanted tiers (0 = most wanted). */
@@ -604,13 +607,14 @@ interface Scored extends Standing {
 
 function beats(a: Standing, b: Standing): boolean {
   if (a.broken !== b.broken) return a.broken < b.broken;
+  if (a.corridor !== b.corridor) return a.corridor < b.corridor;
   if (a.miss !== b.miss) return a.miss < b.miss;
   if (a.rank !== b.rank) return a.rank < b.rank;
   return a.idle < b.idle;
 }
 
 /** Proves the board with the independent solver, counts its solutions and checks that its mechanics matter. */
-function score(recipe: Recipe, built: Built, wins: number, miss: number, rank: number): Scored | null {
+function score(recipe: Recipe, built: Built, wins: number, corridor: number, miss: number, rank: number): Scored | null {
   const grade = gradeFromWins(built.draft, wins);
   // The solver must find a line of its own, whatever the reference path says.
   if (grade.solutions === 0) return null;
@@ -618,7 +622,7 @@ function score(recipe: Recipe, built: Built, wins: number, miss: number, rank: n
   let idle = 0;
   for (const mechanic of mechanicsOf(level)) if (!mechanicMatters(level, mechanic)) idle++;
   const broken = recipe.strict && (!built.exact || idle > 0) ? 1 : 0;
-  return { level, broken, miss, rank, idle };
+  return { level, broken, corridor, miss, rank, idle };
 }
 
 /** Attempts that pass before the next wanted tier of a recipe becomes acceptable. */
@@ -630,12 +634,15 @@ const ATTEMPTS_PER_TIER = 2;
  * throws).
  *
  * Attempts are tried in order and the best board so far is kept: one that meets a strict recipe
- * first, then the nearest to a wanted tier, then the more wanted tier, then the one whose
- * mechanics all matter; among equals the earlier attempt. It is returned as soon as its tier is
- * allowed: the most wanted tier from the start, the second after ATTEMPTS_PER_TIER attempts, the
- * third after twice as many, and so on, so "most wanted first" shapes the mix of tiers without
- * throwing good boards away. For the first half of the attempts a board with an idle mechanic
- * is held back in the hope of the same tier with none. When the attempts run out, the best wins.
+ * first, then one that is not a corridor (the walker wins it at most `recipe.maxWins` times), then
+ * the nearest to a wanted tier, then the more wanted tier, then the one whose mechanics all
+ * matter; among equals the earlier attempt. It is returned as soon as its tier is allowed: the
+ * most wanted tier from the start, the second after ATTEMPTS_PER_TIER attempts, the third after
+ * twice as many, and so on, so "most wanted first" shapes the mix of tiers without throwing good
+ * boards away. For the first half of the attempts a board with an idle mechanic is held back in
+ * the hope of the same tier with none. A corridor is never returned early, whatever its tier.
+ * When the attempts run out, the best wins, so a corridor is returned only when no attempt
+ * produced anything else (or, for a strict recipe, anything else that meets it).
  */
 export function generateLevel(recipe: Recipe, seed: number, id: string): Level {
   const wanted = recipe.tiers.length > 0 ? recipe.tiers : TIERS;
@@ -649,14 +656,16 @@ export function generateLevel(recipe: Recipe, seed: number, id: string): Level {
       const tier = tierOf(wins, PLAYOUTS);
       const miss = tierMiss(tier, wanted);
       const rank = miss === 0 ? wanted.indexOf(tier) : wanted.length;
-      // Counting solutions is the expensive part: only for boards that could still replace the best.
-      const mayWin = best === null || best.broken > 0 || miss < best.miss || (miss === best.miss && (rank < best.rank || (rank === best.rank && best.idle > 0)));
+      const corridor = recipe.maxWins !== undefined && wins > recipe.maxWins ? 1 : 0;
+      // Counting solutions is the expensive part: only for boards that could still replace the
+      // best, that is, boards that would beat it if they met a strict recipe with no idle mechanic.
+      const mayWin = best === null || beats({ broken: 0, corridor, miss, rank, idle: 0 }, best);
       if (mayWin) {
-        const scored = score(recipe, built, wins, miss, rank);
+        const scored = score(recipe, built, wins, corridor, miss, rank);
         if (scored && (best === null || beats(scored, best))) best = scored;
       }
     }
-    if (best !== null && best.broken === 0 && best.miss === 0) {
+    if (best !== null && best.broken === 0 && best.corridor === 0 && best.miss === 0) {
       const allowed = 1 + Math.floor((attempt + 1) / ATTEMPTS_PER_TIER);
       if (best.rank < allowed && (best.idle === 0 || attempt + 1 >= patience)) return best.level;
     }

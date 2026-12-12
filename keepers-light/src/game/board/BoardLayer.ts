@@ -21,7 +21,8 @@ import { BASE_PAD, GLOW_PX, GLOW_SPAN, LINE_GLOW_REACH, paintIsland, paintLineGl
  *  - follow() is called after the run has changed. The line then GROWS toward the run's line (or
  *    draws back to it) over the next frames, and the tiles answer as the visible tip reaches them:
  *    a tile warms, a lantern lights, fog lifts. Undo plays the same things backwards.
- *  - snap() shows the run's state at once, with no animation (first frame, restore, resize).
+ *  - A new layer shows the run's state at once, with no animation (first frame, restore, a new
+ *    tile size or look).
  *
  * Cost per frame: nothing is redrawn. The island is one textured quad, every other shape is a
  * sprite from one atlas, and update() returns immediately unless the tip of the line is moving
@@ -42,6 +43,8 @@ const GHOST_REST_MS = 450;
 const GHOST_TRAIL = 9;
 /** Spacing of the ghost's trail dots, in tiles. */
 const GHOST_TRAIL_GAP = 0.3;
+/** Glints thrown by the rare lantern as it lights. */
+const RARE_SPARKLE = 12;
 
 export interface LayerConfig {
   run: LevelRun;
@@ -275,11 +278,6 @@ export class BoardLayer {
 
   // --- Reading the layer ---------------------------------------------------------------------------
 
-  /** True while the line is still growing or drawing back toward the run's line. */
-  get moving(): boolean {
-    return this.tip !== this.goal;
-  }
-
   get ghostShowing(): boolean {
     return this.ghostRoute !== null;
   }
@@ -297,33 +295,25 @@ export class BoardLayer {
     }
     if (path.length >= this.cells.length) this.cells = path.slice();
     this.goal = path.length - 1;
-    if (this.look.reduceMotion) {
-      this.tip = this.goal;
-      this.settle();
-      return;
-    }
-    this.refreshChevron();
+    // With reduced motion the line does not grow or draw back: it is simply there, or gone.
+    if (this.look.reduceMotion) this.moveTip(this.goal);
+    else this.refreshChevron();
   }
 
-  /** Shows the run's state at once. */
-  snap(): void {
+  /** Shows the run's state at once: the first picture of a new layer. */
+  private snap(): void {
     const { board, line } = this.run;
-    this.stopAll();
-    this.litNow.fill(0);
-    this.lightNow.fill(0);
     this.cells = line.path.slice();
     this.goal = this.cells.length - 1;
     this.tip = this.goal;
     this.shown = this.goal;
-    this.nudge.v = 0;
-    this.head.setAlpha(1).setScale(1);
 
     const total = board.landCount;
     for (let i = 0; i < total; i++) {
       const on = i <= this.goal;
       const cell = on ? this.cells[i] : -1;
       this.warm[i].setVisible(on);
-      if (on) this.warm[i].setPosition(this.cx(cell), this.cy(cell)).setAlpha(this.warmAlpha()).setScale(1);
+      if (on) this.warm[i].setPosition(this.cx(cell), this.cy(cell)).setAlpha(this.warmAlpha());
     }
     this.drawSegments(1, total - 1);
     this.applyDim();
@@ -331,19 +321,14 @@ export class BoardLayer {
     board.level.lanterns.forEach((cell, li) => {
       const on = line.isLit(cell);
       this.litNow[li] = on ? 1 : 0;
-      this.lit[li].setVisible(on).setAlpha(1).setScale(1);
+      this.lit[li].setVisible(on);
       this.glow[li].setVisible(on).setAlpha(this.glowAlpha()).setScale(this.glowSize());
       if (on) {
         for (const reached of board.glow[li]) this.lightNow[reached]++;
         this.breathe(li);
       }
     });
-    for (const [cell, group] of this.fog) {
-      const up = this.lightNow[cell] === 0;
-      group.setVisible(up).setAlpha(1).setScale(1);
-    }
-    for (const ripple of this.ripples) ripple.setVisible(false);
-    this.flash.setVisible(false);
+    for (const [cell, group] of this.fog) group.setVisible(this.lightNow[cell] === 0);
     this.drawGlow();
     this.placeHead();
     this.refreshChevron();
@@ -351,17 +336,21 @@ export class BoardLayer {
 
   /** Advances the line toward its goal, and the ghost along its route. `dt` is frame time in milliseconds. */
   update(dt: number): void {
-    if (this.tip !== this.goal) {
-      const from = this.tip;
-      if (this.tip < this.goal) {
-        this.tip = Math.min(this.goal, this.tip + (Math.max(1, this.goal - this.tip) / GROW_MS) * dt);
-      } else {
-        this.tip = Math.max(this.goal, this.tip - (Math.max(1, (this.tip - this.goal) * 1.6) / RETRACT_MS) * dt);
-      }
-      this.drawSegments(Math.floor(Math.min(from, this.tip)) + 1, Math.ceil(Math.max(from, this.tip)));
-      this.settle();
+    if (this.tip < this.goal) {
+      // A backlog (a fast swipe) is caught up with faster, so the line never trails the finger for long.
+      this.moveTip(Math.min(this.goal, this.tip + (Math.max(1, this.goal - this.tip) / GROW_MS) * dt));
+    } else if (this.tip > this.goal) {
+      this.moveTip(Math.max(this.goal, this.tip - (Math.max(1, (this.tip - this.goal) * 1.6) / RETRACT_MS) * dt));
     }
     if (this.ghostRoute) this.advanceGhost(dt);
+  }
+
+  /** Puts the tip of the drawn line at `to` and brings everything that depends on it up to date. */
+  private moveTip(to: number): void {
+    const from = this.tip;
+    this.tip = to;
+    this.drawSegments(Math.floor(Math.min(from, to)) + 1, Math.ceil(Math.max(from, to)));
+    this.settle();
   }
 
   /** The stage moved the board without changing its size. */
@@ -524,8 +513,7 @@ export class BoardLayer {
   /** The win's bursts: sparks from every lantern and from the head, never more than MAX_PARTICLES alive. */
   burstAll(): void {
     const cells = this.run.level.lanterns.concat(this.run.line.head);
-    const alive = (this.sparks?.getAliveParticleCount() ?? 0) + (this.glints?.getAliveParticleCount() ?? 0);
-    const each = burstShare(cells.length, alive);
+    const each = burstShare(cells.length, this.aliveParticles());
     if (each < 1) return;
     cells.forEach((cell, i) => this.burst(cell, each, i < cells.length - 1 && this.isRare(cell)));
   }
@@ -637,6 +625,10 @@ export class BoardLayer {
     emitter.emitParticleAt(this.cx(cell), this.cy(cell), count);
   }
 
+  private aliveParticles(): number {
+    return (this.sparks?.getAliveParticleCount() ?? 0) + (this.glints?.getAliveParticleCount() ?? 0);
+  }
+
   private isRare(cell: number): boolean {
     return this.rare !== null && this.rare.cell === cell;
   }
@@ -732,8 +724,10 @@ export class BoardLayer {
         for (const sprite of core) sprite.setAlpha(0);
         this.slot(`core${index}`, { targets: core, alpha: 1, duration: 260, ease: 'Sine.easeIn' });
       }
-      this.head.setScale(1.16);
-      this.slot('head', { targets: this.head, scale: 1, duration: 180, ease: 'Sine.easeOut' });
+      if (!this.look.reduceMotion) {
+        this.head.setScale(1.16);
+        this.slot('head', { targets: this.head, scale: 1, duration: 180, ease: 'Sine.easeOut' });
+      }
     } else {
       this.drop(`warm${index}`);
       warm.setAlpha(this.warmAlpha());
@@ -861,7 +855,10 @@ export class BoardLayer {
         ease: 'Cubic.easeOut',
         onComplete: () => ripple.setVisible(false),
       });
-      if (this.isRare(cell) && this.look.juice === 'full') this.burst(cell, 12, true);
+      if (this.isRare(cell) && this.look.juice === 'full') {
+        const room = MAX_PARTICLES - this.aliveParticles();
+        if (room > 0) this.burst(cell, Math.min(RARE_SPARKLE, room), true);
+      }
     } else if (animate) {
       lit.setScale(1).setAlpha(0);
       glow.setScale(size).setAlpha(0);
@@ -1002,7 +999,7 @@ export class BoardLayer {
 
   // --- Tweens ------------------------------------------------------------------------------------------------
 
-  /** Starts a tween that this layer owns and stops when it is destroyed or snapped. */
+  /** Starts a tween that this layer owns and stops when it is destroyed. */
   private tween(config: TweenConfig): Tween {
     const done = config.onComplete;
     const tween: Tween = this.scene.tweens.add({
@@ -1037,16 +1034,9 @@ export class BoardLayer {
     tween.stop();
   }
 
-  /** Stops every tween of the layer except the ambient ones that never end (mist, the chevron's bob). */
   private stopAll(): void {
-    if (this.destroyed) {
-      for (const tween of this.tweens) tween.stop();
-      this.tweens.clear();
-      this.slots.clear();
-      return;
-    }
-    for (const key of Array.from(this.slots.keys())) {
-      if (key !== 'bob') this.drop(key);
-    }
+    for (const tween of this.tweens) tween.stop();
+    this.tweens.clear();
+    this.slots.clear();
   }
 }

@@ -24,6 +24,12 @@ export interface Recipe {
   /** Rejection-sampling limit. */
   attempts: number;
   /**
+   * The most playouts the casual walker may win (out of PLAYOUTS in difficulty.ts). A board above
+   * it is a corridor: the generator passes it over while any attempt produces something else.
+   * Absent: no limit.
+   */
+  maxWins?: number;
+  /**
    * Debut boards: every requested lantern, mirror, bridge and fogged tile must be placed, and each
    * mechanic on the board must matter (the solver finds strictly fewer solutions with it than
    * with it removed).
@@ -41,6 +47,14 @@ export const WATCH_PACK_BOARDS = 17;
 
 /** Mechanics in the one order used everywhere: watch keys, codes, analytics. */
 export const MECHANIC_ORDER: readonly Mechanic[] = ['mirror', 'fog', 'bridge'];
+
+/**
+ * The `maxWins` of every daily and Night Watch recipe: nine playouts in ten. Above it, wandering
+ * with no plan lights the board nearly every time, so the player has no wrong move to find and
+ * nothing to think about. At or below it, even the gentlest board has at least one turning where
+ * a careless line comes to grief and has to be taken back.
+ */
+export const MAX_CASUAL_WINS = 180;
 
 const DAILY_SEED_SALT = 0x4b4c4401;
 const DAILY_STYLE_SALT = 0x4b4c4402;
@@ -158,6 +172,7 @@ export function dailyRecipe(night: number): Recipe {
     ...mechanicCounts(mechanics, land, style >>> 8),
     tiers: shape.tiers.slice(),
     attempts: DAILY_ATTEMPTS,
+    maxWins: MAX_CASUAL_WINS,
   };
   if (debut) {
     // A small board built around the newcomer: at least 2 mirrors, 3 fogged tiles or 1 bridge.
@@ -278,6 +293,7 @@ export function watchRecipe(key: WatchKey): Recipe {
     ...mechanicCounts(mechanics, land, style >>> 16),
     tiers: slot.tiers.slice(),
     attempts: WATCH_ATTEMPTS,
+    maxWins: MAX_CASUAL_WINS,
   };
 }
 

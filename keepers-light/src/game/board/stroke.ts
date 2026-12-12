@@ -68,6 +68,8 @@ export class StrokeController {
   private batch = 0;
   /** Tiles the current sample has taken off and not reported yet: one sample, one report. */
   private removed: PopEffects[] = [];
+  /** The board moved under the pointer since the last sample, so that sample's position means nothing now. */
+  private moved = false;
 
   constructor(run: LevelRun, sink: StrokeSink) {
     this.run = run;
@@ -86,6 +88,7 @@ export class StrokeController {
     this.backPending = false;
     this.told.clear();
     this.batch = 0;
+    this.moved = false;
     this.lastX = x;
     this.lastY = y;
     // The head is sticky at the press: a thumb that lands on its border has found the head.
@@ -105,7 +108,8 @@ export class StrokeController {
     this.batch = 0;
     const dx = x - this.lastX;
     const dy = y - this.lastY;
-    const pieces = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (layout.tile * WALK_STEP)));
+    const pieces = this.moved ? 1 : Math.max(1, Math.ceil(Math.hypot(dx, dy) / (layout.tile * WALK_STEP)));
+    this.moved = false;
     for (let i = 1; i <= pieces && this.active; i++) {
       const cell = pickCell(layout, this.lastX + (dx * i) / pieces, this.lastY + (dy * i) / pieces, this.pointerCell);
       if (cell !== this.pointerCell) this.enter(cell);
@@ -129,6 +133,15 @@ export class StrokeController {
       this.removed = this.run.rewindTo(index + 1);
     }
     this.flushUndo('tap');
+  }
+
+  /**
+   * The board has moved or changed size under the pointer (the stage was resized during a stroke).
+   * The next sample is read where it lands, not as the end of a path from the last one: that path
+   * would cross tiles the finger never touched.
+   */
+  relocate(): void {
+    this.moved = true;
   }
 
   /** Ends the stroke with nothing more happening: no tap is read from it. */
