@@ -27,6 +27,8 @@ interface Row {
   cells: number;
   mechanics: string;
   wanted: boolean;
+  /** The casual walker wins more often than the recipe allows: kept only because no attempt did better. */
+  corridor: boolean;
   ms: number;
 }
 
@@ -64,6 +66,7 @@ function main(): void {
       cells: level.grade.cells,
       mechanics: mechanicsOf(level).join('+') || 'base',
       wanted: recipe.tiers.includes(level.grade.tier),
+      corridor: recipe.maxWins !== undefined && level.grade.casualWins > recipe.maxWins,
       ms,
     });
   }
@@ -87,6 +90,8 @@ function main(): void {
   }
   const wanted = rows.filter((row) => row.wanted).length;
   console.log(`  in a wanted tier: ${wanted} of ${rows.length} (${((100 * wanted) / rows.length).toFixed(1)}%)`);
+  const corridors = rows.filter((row) => row.corridor).map((row) => row.night);
+  console.log(`  corridors kept as a last resort: ${corridors.length}${corridors.length > 0 ? ` (nights ${corridors.join(', ')})` : ''}`);
 
   console.log('\nMechanics, first six weeks:');
   for (let week = 0; week < 6; week++) {

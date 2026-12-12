@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { GAME, type Mechanic } from '../../../src/config/game';
 import { packLevel, unpackLevel, type PackedLevel } from '../../../src/core/codec';
-import { gradeLevel, TIERS } from '../../../src/core/difficulty';
+import { casualWins, gradeLevel, TIERS } from '../../../src/core/difficulty';
 import { generateLevel, withoutMechanic } from '../../../src/core/generator';
-import { dailyMechanics, dailyRecipe, dailySeed, weekdayOf } from '../../../src/core/recipes';
+import { dailyMechanics, dailyRecipe, dailySeed, MAX_CASUAL_WINS, weekdayOf } from '../../../src/core/recipes';
 import { Board, isSolution, Line, mechanicsOf } from '../../../src/core/rules';
 import { solve } from '../../../src/core/solver';
 import type { Level } from '../../../src/core/types';
@@ -114,6 +114,16 @@ describe('src/data/dailies.json', () => {
       expect(size[dow]!, `weekday ${dow}`).toBeGreaterThanOrEqual(size[dow - 1]!);
     }
     expect(wanted / dailies.length).toBeGreaterThanOrEqual(0.9);
+  });
+
+  it('no night is a corridor: the casual walker, run again on every board, lights none more than nine times in ten', () => {
+    const corridors: string[] = [];
+    for (const level of dailies) {
+      const wins = casualWins(level);
+      expect(wins, level.id).toBe(level.grade.casualWins);
+      if (wins > MAX_CASUAL_WINS) corridors.push(`${level.id}: ${wins}`);
+    }
+    expect(corridors).toEqual([]);
   });
 
   it('the stored grade of a sample of 40 nights is what grading gives now', () => {

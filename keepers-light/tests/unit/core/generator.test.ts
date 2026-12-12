@@ -450,6 +450,15 @@ describe('the cap on the walker (Recipe.maxWins)', () => {
     expect(preferredToWantedTier).toBeGreaterThanOrEqual(10);
   });
 
+  it('is inclusive: a board the walker wins exactly maxWins times is not a corridor, one win more and it is', () => {
+    const first = generateLevel(open, 3, 'edge');
+    const wins = first.grade.casualWins;
+    expect(first).toEqual(judgedAttempts(open, 3, 'edge')[0]!.level);
+    expect(generateLevel({ ...open, maxWins: wins }, 3, 'edge')).toEqual(first);
+    const stricter = generateLevel({ ...open, maxWins: wins - 1 }, 3, 'edge');
+    expect(stricter.grade.casualWins).toBeLessThan(wins);
+  });
+
   it('as a last resort, when every attempt is a corridor, the earliest one is kept and is still a sound board', () => {
     const cornered = SEEDS.filter((seed) => judgedAttempts(snug, seed, 'snug').every((j) => j.corridor === 1));
     expect(cornered.length).toBeGreaterThanOrEqual(2);

@@ -6,6 +6,7 @@ import {
   dailyRecipe,
   dailySeed,
   landTarget,
+  MAX_CASUAL_WINS,
   MAX_WATCH_INDEX,
   mechanicsFromMask,
   mechanicsMask,
@@ -143,6 +144,11 @@ describe('daily recipes', () => {
     expect(dailyRecipe(1).strict).toBeUndefined();
   });
 
+  it('cap the casual walker at 180 wins of 200 on every night, debut nights included', () => {
+    expect(MAX_CASUAL_WINS).toBe(180);
+    for (let night = 1; night <= 800; night++) expect(dailyRecipe(night).maxWins, `night ${night}`).toBe(MAX_CASUAL_WINS);
+  });
+
   it('give every night its own seed', () => {
     const seeds = new Set<number>();
     for (let night = 1; night <= 5000; night++) seeds.add(dailySeed(night));
@@ -233,6 +239,14 @@ describe('Night Watch recipes', () => {
       const r = watchRecipe(key(index));
       expect(r.lanterns).toBeGreaterThanOrEqual(3);
       expect(r.lanterns).toBeLessThanOrEqual(5);
+    }
+  });
+
+  it('cap the casual walker like the dailies do, on both curves and in every slot, the breather included', () => {
+    for (const curve of ['saw', 'linear'] as const) {
+      for (const index of [0, 17, 18, 19, 20, 21, 46, 400, 1_000_000, MAX_WATCH_INDEX]) {
+        expect(watchRecipe(key(index, { curve })).maxWins, `${curve} ${index}`).toBe(MAX_CASUAL_WINS);
+      }
     }
   });
 

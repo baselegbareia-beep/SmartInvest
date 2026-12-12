@@ -105,7 +105,8 @@ exact solver proves it anyway and a seeded playout grades it.
    soon as its tier is allowed (the most wanted tier at once, each further wanted tier after two
    more attempts); after the attempt limit keep the closest. A generated board that the walker
    lights almost every time is a corridor, not a puzzle: recipes cap `casualWins`
-   (`Recipe.maxWins`), so such a board is passed over while anything better turns up. Attempt
+   (`Recipe.maxWins`, 180 of 200 for every daily and Night Watch recipe), so such a board is
+   passed over while anything better turns up. Attempt
    numbers feed the seed, so the result is deterministic.
 
 **Determinism is a hard requirement.** The same seed and recipe must give the same board on every
