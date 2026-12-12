@@ -60,8 +60,15 @@ export function posthogConfig(host: string, playerId: string): Record<string, un
   };
 }
 
-export function createPosthogSink(client: PosthogLike, options: { key: string; host: string; playerId: string }): AnalyticsSink {
-  client.init(options.key, posthogConfig(options.host, options.playerId));
+export interface PosthogOptions {
+  key: string;
+  /** Default: DEFAULT_POSTHOG_HOST. */
+  host?: string;
+  playerId: string;
+}
+
+export function createPosthogSink(client: PosthogLike, options: PosthogOptions): AnalyticsSink {
+  client.init(options.key, posthogConfig(options.host ?? DEFAULT_POSTHOG_HOST, options.playerId));
   return {
     event(event, context): void {
       client.capture(event.name, { ...context, ...event.props, session: event.session });
@@ -72,7 +79,7 @@ export function createPosthogSink(client: PosthogLike, options: { key: string; h
   };
 }
 
-export async function loadPosthogSink(options: { key: string; host: string; playerId: string }): Promise<AnalyticsSink> {
+export async function loadPosthogSink(options: PosthogOptions): Promise<AnalyticsSink> {
   // The slim build that never downloads further scripts: nothing but capture is needed.
   const module = await import('posthog-js/dist/module.slim.no-external');
   return createPosthogSink(module.default as unknown as PosthogLike, options);

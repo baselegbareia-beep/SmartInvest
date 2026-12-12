@@ -61,10 +61,10 @@ export function pageCard(page: PageVM, scope: CardScope, local: LocalState, on: 
 }
 
 /** A keeper's note about a mechanic: the story text, then the rule set apart in plain words. */
-export function discoveryCard(discovery: DiscoveryVM, scope: CardScope, headingId: string | null = null): TemplateResult {
+export function discoveryCard(discovery: DiscoveryVM, scope: CardScope, showTitle: boolean): TemplateResult {
   const readId = discoveryReadId(discovery.id);
   return html`<article class="page page--note" id="kl-${scope}-${readId}" data-read-id=${readId} data-read-source="discovery">
-    ${headingId === null ? html`<h3 class="page__label">${discovery.title}</h3>` : nothing}
+    ${showTitle ? html`<h3 class="page__label">${discovery.title}</h3>` : nothing}
     ${paragraphs(discovery.text, 'page__text')}
     <p class="rule">${discovery.rule}</p>
   </article>`;
