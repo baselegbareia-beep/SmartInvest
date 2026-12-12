@@ -232,6 +232,11 @@ export class BoardScene extends Phaser.Scene {
     this.stroke?.cancel();
   }
 
+  /** The canvas is somewhere else on the page: the finger's last position says nothing about its next. */
+  canvasMoved(): void {
+    this.stroke?.relocate();
+  }
+
   /** An arrow key or WASD. False when the board is not taking input, so the key is left to the page. */
   key(dir: Dir, repeat: boolean): boolean {
     if (!this.accepting || !this.stroke) return false;

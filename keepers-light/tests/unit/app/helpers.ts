@@ -594,6 +594,7 @@ function fakeSfx(): FakeSfx {
     fogReturn: quiet,
     undo: quiet,
     bump: quiet,
+    stranded: quiet,
     win: quiet,
     ui: (kind) => void sfx.sounds.push(kind),
   };
@@ -612,6 +613,7 @@ function fakeHaptics(): FakeHaptics {
     step: quiet,
     lantern: quiet,
     bump: quiet,
+    stranded: quiet,
     win: quiet,
   };
   return haptics;

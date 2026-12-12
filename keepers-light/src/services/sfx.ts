@@ -319,6 +319,14 @@ export function createSfx(): Sfx {
       noiseBurst(g, 0.06, 0.03, { type: 'lowpass', from: 500, attack: 0.004 });
     },
 
+    stranded(): void {
+      const g = live();
+      if (!g) return;
+      // Two soft notes falling a third: a sigh, not an alarm. Quieter than a refused move.
+      tone(g, 247, 0.2, 0.045, { type: 'sine', glideTo: 233 });
+      tone(g, 196, 0.26, 0.04, { type: 'sine', delay: 0.11, glideTo: 185 });
+    },
+
     win(stars): void {
       const g = live();
       if (!g) return;

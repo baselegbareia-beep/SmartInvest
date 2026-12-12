@@ -75,11 +75,18 @@ export interface GameViewEvents {
   undo: { length: number; removed: number; source: UndoSource | 'restart' };
   /** A step was refused. `must` is the direction a mirror or bridge under the head demands. */
   refused: { reason: Refusal; cell: number; must: Dir | null };
-  /** The head has no legal move (true), or that is no longer so (false). */
+  /**
+   * The head has no legal move (true), or that is no longer so (false). Fired only when that
+   * changes: for a restored line read `run.stuck` after loadBoard.
+   */
   stuck: { stuck: boolean };
   /** The last tile was covered. Fired once, immediately. */
   complete: void;
-  /** The win beat (slow motion, burst, warm wash) has finished. Open sheets now, not earlier. */
+  /**
+   * The win beat (slow motion, burst, warm wash) has finished. Open sheets now, not earlier.
+   * Runs on a wall clock, so it arrives even if the canvas stops drawing; it is not emitted when
+   * the board is replaced or the view destroyed first.
+   */
   celebrated: void;
   /** A house on the island map was tapped (1-based), or the background (null). */
   house: { house: number | null };
@@ -88,13 +95,19 @@ export interface GameViewEvents {
 export interface GameView {
   on<K extends keyof GameViewEvents>(event: K, handler: (payload: GameViewEvents[K]) => void): () => void;
 
-  /** Which scene the canvas shows. 'none' stops all rendering work (other tabs, page hidden). */
+  /**
+   * Which scene the canvas shows. 'none' stops all rendering work (other tabs, page hidden) and
+   * leaves the stage empty: the last frame of a board or of the map does not stay on the canvas.
+   */
   show(scene: 'board' | 'island' | 'none'): void;
 
   /** Replace the board. Must be ready for input in well under 300 ms. */
   loadBoard(options: BoardOptions): void;
 
-  /** Undo one tile, as if the player had asked for it with a button or key. False if nothing to undo. */
+  /**
+   * Undo one tile, as if the player had asked for it with a button or key. False if nothing to undo.
+   * The view plays the undo sound and haptic itself (for restart too): the app must not.
+   */
   undo(source: 'button' | 'key'): boolean;
   /** Send the line back to the keeper. False if it was already there. */
   restart(): boolean;

@@ -41,6 +41,9 @@ export function createHaptics(): Haptics {
     bump(): void {
       buzz([10, 40, 10]);
     },
+    stranded(): void {
+      buzz([6, 50, 6]);
+    },
     win(): void {
       buzz([18, 60, 26, 60, 34]);
     },

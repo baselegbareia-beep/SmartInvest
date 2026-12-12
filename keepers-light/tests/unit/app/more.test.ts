@@ -637,6 +637,7 @@ describe('More', () => {
     expect(world.state().toast?.text).toBe(TOASTS.copied);
     world.dispatch({ type: 'toast_dismiss' });
     expect(world.state().toast?.text).toBe(TOASTS.updateReady);
+    world.dispatch({ type: 'tab', tab: 'tonight' });
     world.view.step(0);
     world.dispatch({ type: 'toast_action' });
     expect(update.applied).toBe(1);

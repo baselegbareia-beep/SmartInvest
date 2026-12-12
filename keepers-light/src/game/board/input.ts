@@ -16,6 +16,8 @@ export interface BoardInputTarget {
   pointerMove(x: number, y: number): void;
   pointerUp(): void;
   pointerCancel(): void;
+  /** The canvas has moved or changed size on the page since the last position of this stroke. */
+  canvasMoved(): void;
   /** Returns true when the board used the key; only then is the browser's default prevented. */
   key(dir: Dir, repeat: boolean): boolean;
 }
@@ -46,10 +48,20 @@ function fromControl(target: EventTarget | null): boolean {
 export function attachBoardInput(canvas: HTMLCanvasElement, target: BoardInputTarget): () => void {
   /** The pointer that is drawing. A second finger is ignored until the first lifts. */
   let active: number | null = null;
+  /** Where the canvas was on the page at the last position of the stroke: left, top, width, height. */
+  let place = [0, 0, 0, 0];
 
-  const toCanvas = (event: PointerEvent): { x: number; y: number } | null => {
+  /**
+   * A pointer position in canvas pixels. `during` is true for the positions of a stroke after its
+   * press: if the canvas is not where it was for the previous one (the page was laid out again, or
+   * scrolled), the target is told first, because the same finger now points somewhere else.
+   */
+  const toCanvas = (event: PointerEvent, during: boolean): { x: number; y: number } | null => {
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
+    const now = [rect.left, rect.top, rect.width, rect.height];
+    if (during && now.some((value, i) => Math.abs(value - place[i]) > 0.5)) target.canvasMoved();
+    place = now;
     return {
       x: ((event.clientX - rect.left) * canvas.width) / rect.width,
       y: ((event.clientY - rect.top) * canvas.height) / rect.height,
@@ -58,7 +70,7 @@ export function attachBoardInput(canvas: HTMLCanvasElement, target: BoardInputTa
 
   const onDown = (event: PointerEvent): void => {
     if (active !== null || (event.pointerType === 'mouse' && event.button !== 0)) return;
-    const point = toCanvas(event);
+    const point = toCanvas(event, false);
     if (!point) return;
     active = event.pointerId;
     try {
@@ -75,7 +87,7 @@ export function attachBoardInput(canvas: HTMLCanvasElement, target: BoardInputTa
     // The browser may fold several samples of a fast swipe into one event: use them all.
     const samples = typeof event.getCoalescedEvents === 'function' ? event.getCoalescedEvents() : [];
     for (const sample of samples.length > 0 ? samples : [event]) {
-      const point = toCanvas(sample);
+      const point = toCanvas(sample, true);
       if (point) target.pointerMove(point.x, point.y);
     }
   };
@@ -83,7 +95,7 @@ export function attachBoardInput(canvas: HTMLCanvasElement, target: BoardInputTa
   const onUp = (event: PointerEvent): void => {
     if (event.pointerId !== active) return;
     active = null;
-    const point = toCanvas(event);
+    const point = toCanvas(event, true);
     if (point) target.pointerMove(point.x, point.y);
     target.pointerUp();
   };

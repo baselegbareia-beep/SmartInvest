@@ -30,6 +30,10 @@ import { pickCell, swipeCells } from './layout';
  *
  * Refusals worth telling the player about (mirror, bridge, fog) are reported once per target tile
  * until the line next changes or the stroke ends, never on every pointer move.
+ *
+ * The board may move under a held finger (the stage is resized, the page shifts). That is never a
+ * step or an undo: the next sample only says where the pointer now is. If that is away from the
+ * head, the stroke lets go of the line until the pointer is back on the head.
  */
 
 export interface StrokeSink {
@@ -70,6 +74,8 @@ export class StrokeController {
   private removed: PopEffects[] = [];
   /** The board moved under the pointer since the last sample, so that sample's position means nothing now. */
   private moved = false;
+  /** The board moved the head away from the pointer: nothing is read until the pointer is on the head again. */
+  private adrift = false;
 
   constructor(run: LevelRun, sink: StrokeSink) {
     this.run = run;
@@ -89,6 +95,7 @@ export class StrokeController {
     this.told.clear();
     this.batch = 0;
     this.moved = false;
+    this.adrift = false;
     this.lastX = x;
     this.lastY = y;
     // The head is sticky at the press: a thumb that lands on its border has found the head.
@@ -105,11 +112,17 @@ export class StrokeController {
 
   move(layout: BoardLayout, x: number, y: number): void {
     if (!this.active) return;
+    if (this.moved || this.adrift) {
+      this.lastX = x;
+      this.lastY = y;
+      if (this.moved) this.land(layout, x, y);
+      else this.findHead(layout, x, y);
+      return;
+    }
     this.batch = 0;
     const dx = x - this.lastX;
     const dy = y - this.lastY;
-    const pieces = this.moved ? 1 : Math.max(1, Math.ceil(Math.hypot(dx, dy) / (layout.tile * WALK_STEP)));
-    this.moved = false;
+    const pieces = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (layout.tile * WALK_STEP)));
     for (let i = 1; i <= pieces && this.active; i++) {
       const cell = pickCell(layout, this.lastX + (dx * i) / pieces, this.lastY + (dy * i) / pieces, this.pointerCell);
       if (cell !== this.pointerCell) this.enter(cell);
@@ -136,9 +149,8 @@ export class StrokeController {
   }
 
   /**
-   * The board has moved or changed size under the pointer (the stage was resized during a stroke).
-   * The next sample is read where it lands, not as the end of a path from the last one: that path
-   * would cross tiles the finger never touched.
+   * The board has moved or changed size under the pointer. The next sample is read where it lands,
+   * not as the end of a path from the last one: that path would cross tiles the finger never touched.
    */
   relocate(): void {
     this.moved = true;
@@ -167,6 +179,31 @@ export class StrokeController {
     } else if (!repeat && outcome.verdict.reason && TOLD.has(outcome.verdict.reason)) {
       this.sink.refused(to, outcome.verdict);
     }
+  }
+
+  /**
+   * The first sample after the board moved. On the tile it was on, the stroke carries on. On another
+   * tile, the pointer is simply there now (this stroke is no tap any more, and a press that was
+   * waiting on the tile before the head is forgotten); away from the head and its neighbours, the
+   * stroke is adrift.
+   */
+  private land(layout: BoardLayout, x: number, y: number): void {
+    this.moved = false;
+    const cell = pickCell(layout, x, y, this.pointerCell);
+    if (cell === this.pointerCell) return;
+    const { board, line } = this.run;
+    this.pointerCell = cell;
+    this.left = true;
+    this.backPending = false;
+    this.adrift = cell !== line.head && (cell < 0 || board.dirBetween(line.head, cell) === -1);
+  }
+
+  /** Adrift: the stroke picks the line up again when the pointer reaches the head. */
+  private findHead(layout: BoardLayout, x: number, y: number): void {
+    const head = this.run.line.head;
+    if (pickCell(layout, x, y, head) !== head) return;
+    this.adrift = false;
+    this.pointerCell = head;
   }
 
   private enter(cell: number): void {

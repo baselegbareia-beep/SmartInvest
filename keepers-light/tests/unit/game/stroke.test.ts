@@ -594,4 +594,107 @@ describe('the board moving under the finger', () => {
     expect(run.moves).toBe(1);
     expect(run.undos).toBe(1);
   });
+
+  it('never undoes because the board moved the tile before the head under the finger', () => {
+    const run = runOf(openLevel(), [0, 1, 2]);
+    const { sink, heard } = recorder();
+    const stroke = new StrokeController(run, sink);
+    const before = gridLayout(4, 4);
+    // The board slides one tile to the right: the finger that held the head is now over tile 1.
+    const after: BoardLayout = { ...before, x: before.x + 100 };
+    stroke.press(before, 250, 50);
+    stroke.relocate();
+    stroke.move(after, 250, 50);
+    expect(run.line.path).toEqual([0, 1, 2]);
+    expect(run.undos).toBe(0);
+    expect(heard).toEqual([]);
+    // The finger goes on: over the head, then onto the next tile.
+    stroke.move(after, 350, 50);
+    stroke.move(after, 450, 50);
+    expect(run.line.path).toEqual([0, 1, 2, 3]);
+    expect(run.undos).toBe(0);
+  });
+
+  it('takes no step because the board moved a free tile under the finger, and then carries on', () => {
+    const run = runOf(openLevel(), [0, 1]);
+    const { sink, heard } = recorder();
+    const stroke = new StrokeController(run, sink);
+    const before = gridLayout(4, 4);
+    const after: BoardLayout = { ...before, x: before.x - 100 };
+    stroke.press(before, 150, 50);
+    stroke.relocate();
+    stroke.move(after, 150, 50);
+    expect(run.line.path).toEqual([0, 1]);
+    expect(heard).toEqual([]);
+    stroke.move(after, 250, 50);
+    expect(run.line.path).toEqual([0, 1, 2, 3]);
+  });
+
+  it('lets go of the line when the finger lands away from the head, until it finds the head again', () => {
+    const run = runOf(openLevel(), [0, 1]);
+    const { sink, heard } = recorder();
+    const stroke = new StrokeController(run, sink);
+    const before = gridLayout(4, 4);
+    // The board moves up by two tiles: the finger is now over tile 9, in the head's column.
+    const after: BoardLayout = { ...before, y: before.y - 200 };
+    stroke.press(before, 150, 50);
+    stroke.relocate();
+    stroke.move(after, 150, 50);
+    // Tiles in line with the head would normally pull the line along. Not now.
+    stroke.move(after, 150, 150);
+    stroke.move(after, 150, -50);
+    expect(run.line.path).toEqual([0, 1]);
+    expect(heard).toEqual([]);
+    // Back on the head, the stroke draws again.
+    stroke.move(after, 150, -150);
+    stroke.move(after, 250, -150);
+    expect(run.line.path).toEqual([0, 1, 2]);
+    expect(run.undos).toBe(0);
+  });
+
+  it('reads no tap from a stroke the board moved away', () => {
+    const run = runOf(openLevel(), [0, 1, 2, 3]);
+    const { sink, heard } = recorder();
+    const stroke = new StrokeController(run, sink);
+    const before = gridLayout(4, 4);
+    const after: BoardLayout = { ...before, y: before.y - 200 };
+    // A press on the first tile would rewind to it when lifted; a press on tile 2 would undo once.
+    for (const x of [50, 250]) {
+      stroke.press(before, x, 50);
+      stroke.relocate();
+      stroke.move(after, x, 50);
+      stroke.release();
+    }
+    expect(run.line.path).toEqual([0, 1, 2, 3]);
+    expect(run.undos).toBe(0);
+    expect(heard).toEqual([]);
+  });
+
+  it('still reads a tap when the finger is on the same tile after the move', () => {
+    const run = runOf(openLevel(), [0, 1, 2]);
+    const { sink, heard } = recorder();
+    const stroke = new StrokeController(run, sink);
+    const before = gridLayout(4, 4);
+    const after: BoardLayout = { ...before, y: before.y - 30 };
+    stroke.press(before, 150, 50);
+    stroke.relocate();
+    stroke.move(after, 150, 50);
+    stroke.release();
+    expect(run.line.path).toEqual([0, 1]);
+    expect(heard).toEqual([{ kind: 'undo', removed: [2], source: 'tap' }]);
+  });
+
+  it('starts afresh at the next press', () => {
+    const run = runOf(openLevel(), [0, 1]);
+    const stroke = new StrokeController(run, recorder().sink);
+    const before = gridLayout(4, 4);
+    const after: BoardLayout = { ...before, y: before.y - 200 };
+    stroke.press(before, 150, 50);
+    stroke.relocate();
+    stroke.move(after, 150, 50);
+    stroke.release();
+    // Adrift ended with the stroke: a new press next to the head steps as always.
+    stroke.press(after, 250, -150);
+    expect(run.line.path).toEqual([0, 1, 2]);
+  });
 });

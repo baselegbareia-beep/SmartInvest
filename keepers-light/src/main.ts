@@ -1,6 +1,6 @@
 import { createBrowserPort, createTimers } from './app/browserPort';
 import { countSession, createApp } from './app/controller';
-import type { App, Shortcut, TestApi } from './app/ports';
+import type { Shortcut, TestApi } from './app/ports';
 import { BOOT } from './content/strings';
 import { computeHint } from './core/hint';
 import { createLevelSource } from './core/levelSource';
@@ -45,7 +45,7 @@ function showFailure(): void {
   document.body.appendChild(note);
 }
 
-function boot(): App {
+function boot(): void {
   const root = document.getElementById('app') ?? document.body.appendChild(document.createElement('div'));
 
   const store = createStore();
@@ -114,7 +114,6 @@ function boot(): App {
   const ui = createUi(root, app, app.dispatch);
   const view = createGameView(ui.stage, { sfx: services.sfx, haptics: services.haptics });
   app.start(view);
-  return app;
 }
 
 try {

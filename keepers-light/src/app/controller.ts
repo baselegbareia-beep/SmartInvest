@@ -248,6 +248,7 @@ export function createApp(deps: AppDeps): App {
   let repairOfferDue = false;
   let portalMuted = false;
   let ftueFirstMoveSent = false;
+  let gameplayOn = false;
 
   /** As the game was opened: the address changes once a challenge link has been read. */
   const launch = platform.launchParams();
@@ -565,6 +566,8 @@ export function createApp(deps: AppDeps): App {
       spotlight: slot.spotlight,
     });
     syncInput();
+    // The panel names the board on screen at once; its other lines catch up about once a second.
+    if (debugMode) refreshDebug();
   }
 
   /** Put a tab's board on screen. The first time, the notes that belong before it come with it. */
@@ -624,6 +627,28 @@ export function createApp(deps: AppDeps): App {
     session.started.add(key);
     session.levelsStarted += 1;
     track('level_start', ref(slot));
+  }
+
+  /** The portal hears "play began" and "play stopped" strictly in turn, however often the game notices either. */
+  function startGameplay(): void {
+    if (gameplayOn) return;
+    gameplayOn = true;
+    platform.gameplayStart();
+  }
+
+  function stopGameplay(): void {
+    if (!gameplayOn) return;
+    gameplayOn = false;
+    platform.gameplayStop();
+  }
+
+  /**
+   * The player is drawing on this board. The canvas says so with `first_move` after every load; a step
+   * says it again for a board that stayed on screen across a pause or a session boundary.
+   */
+  function notePlaying(slot: Slot): void {
+    noteLevelStarted(slot);
+    startGameplay();
   }
 
   /** level_abandon, once per level per session. A skip counts even before the first move. */
@@ -776,7 +801,7 @@ export function createApp(deps: AppDeps): App {
     slot.glassWon = outcome.glasses.length > 0;
     if (outcome.freezesUsed > 0) announceFreeze(outcome.freezesUsed, outcome.streakAfter);
     platform.happytime();
-    platform.gameplayStop();
+    stopGameplay();
     syncReminders();
 
     const fresh: TabId[] = [];
@@ -966,7 +991,7 @@ export function createApp(deps: AppDeps): App {
       if (showsStreak) slot.notes.push(TOASTS.streakMended(outcome.streakMended));
       repairOfferDue = false;
     }
-    platform.gameplayStop();
+    stopGameplay();
     slot.result =
       own ? { stars, text: WATCH.result(stars, run, watchNumber(slot)) } : { stars, text: WATCH.challengeResult };
   }
@@ -1033,8 +1058,7 @@ export function createApp(deps: AppDeps): App {
     const slot = shownSlot();
     if (!slot || slot.phase !== 'playing') return;
     active();
-    noteLevelStarted(slot);
-    platform.gameplayStart();
+    notePlaying(slot);
     if (slot.mode === 'ftue' && slot.board === 1 && !ftueFirstMoveSent) {
       ftueFirstMoveSent = true;
       track('ftue_step_2', { t_ms: Math.round(timers.now()) });
@@ -1048,6 +1072,12 @@ export function createApp(deps: AppDeps): App {
     slot.caption = null;
     saveLine(slot);
     publish();
+  }
+
+  function onStep(): void {
+    const slot = shownSlot();
+    if (slot && slot.phase === 'playing') notePlaying(slot);
+    onLineChanged();
   }
 
   function onRefused(payload: GameViewEvents['refused']): void {
@@ -1168,7 +1198,7 @@ export function createApp(deps: AppDeps): App {
         if (slot && slot.mode === 'watch' && slot.phase === 'playing') {
           sfx.ui('tap');
           abandon(slot, 'skipped');
-          platform.gameplayStop();
+          stopGameplay();
           saves.update((s) => recordWatchSkipped(s));
           nextWatch();
           publish();
@@ -1505,8 +1535,7 @@ export function createApp(deps: AppDeps): App {
   function goTab(next: TabId, source: NightWatchSource = 'tab'): void {
     if (bare || !ready) return;
     if (next === tab && !(next === 'watch' && pendingChallenge)) return;
-    const leaving = shownSlot();
-    if (leaving && leaving.phase === 'playing' && leaving.run.started) platform.gameplayStop();
+    stopGameplay();
     commitPlayTime();
     sfx.ui('tap');
     tab = next;
@@ -1945,7 +1974,7 @@ export function createApp(deps: AppDeps): App {
         saveLine(slot);
         abandon(slot, 'session_end');
       }
-      platform.gameplayStop();
+      stopGameplay();
       track('session_end', {
         duration_s: Math.round(session.visibleMs / 1000),
         levels_completed: session.levelsCompleted,
@@ -2006,7 +2035,7 @@ export function createApp(deps: AppDeps): App {
         boot();
       }),
       gameView.on('first_move', onFirstMove),
-      gameView.on('step', onLineChanged),
+      gameView.on('step', onStep),
       gameView.on('undo', onLineChanged),
       gameView.on('refused', onRefused),
       gameView.on('stuck', () => publish()),

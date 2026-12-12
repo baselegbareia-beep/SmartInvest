@@ -164,6 +164,8 @@ export interface Sfx {
   undo(): void;
   /** A refused move. */
   bump(): void;
+  /** The line has just cut tiles off: they can no longer be reached. Soft and low, never an alarm. */
+  stranded(): void;
   win(stars: number): void;
   ui(kind: 'tap' | 'open' | 'close' | 'toggle' | 'page' | 'unlock'): void;
 }
@@ -174,6 +176,8 @@ export interface Haptics {
   step(): void;
   lantern(): void;
   bump(): void;
+  /** Tiles were just cut off by the line: one light double tap. */
+  stranded(): void;
   win(): void;
 }
 
