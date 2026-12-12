@@ -22,8 +22,9 @@ npm run dev            # http://localhost:5173
 
 Useful addresses while developing:
 
-- `/#debug` opens a debug panel in the More tab (move the clock a day, light the current board,
-  unlock everything, see the last analytics events).
+- `/#debug` adds a small debug chip to the screen; tap it (or press the backquote key) for the
+  panel: move the clock a day, light the current board, unlock everything, erase the save, and see
+  the frame rate, the experiment arms and the last analytics events.
 - `/?e2e=1` exposes `window.__kl` for tests (see DESIGN.md section 10).
 - `/#watch-<code>` opens a friend's Night Watch challenge.
 
