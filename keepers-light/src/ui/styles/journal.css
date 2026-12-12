@@ -171,3 +171,143 @@
   gap: 12px;
   padding-bottom: 18px;
 }
+
+/*
+ * The small picture of a rule beside its discovery note: the board's own shapes on the board's own
+ * night-sea ground. What is refused is a dashed stub with a cross; what is allowed is the line.
+ */
+.diagram {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--sea);
+}
+
+.diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 124px;
+}
+
+.dg-tile {
+  fill: var(--slate);
+  stroke: var(--hairline);
+  stroke-width: 1;
+}
+
+.dg-tile--fog {
+  fill: var(--slate-light);
+}
+
+.dg-line,
+.dg-core,
+.dg-no,
+.dg-cross,
+.dg-arrow,
+.dg-wave,
+.dg-ray,
+.dg-mirror,
+.dg-rail {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.dg-line {
+  stroke: var(--glass);
+  stroke-width: 10;
+}
+
+.dg-core {
+  stroke: #fff;
+  stroke-opacity: 0.5;
+  stroke-width: 3.5;
+}
+
+.dg-line--small {
+  stroke-width: 7;
+}
+
+.dg-core--small {
+  stroke-width: 2.5;
+}
+
+.dg-head {
+  fill: var(--fog);
+  stroke: var(--sea);
+  stroke-width: 2;
+}
+
+.dg-mirror {
+  stroke: var(--fog);
+  stroke-width: 6;
+}
+
+.dg-lantern {
+  fill: none;
+  stroke: var(--fog-dim);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.dg-lantern--lit {
+  fill: var(--glass);
+  stroke: var(--sea);
+  stroke-width: 1.5;
+}
+
+.dg-ray {
+  stroke: var(--glass);
+  stroke-width: 2;
+}
+
+.dg-wave {
+  stroke: var(--fog);
+  stroke-opacity: 0.9;
+  stroke-width: 2;
+}
+
+.dg-no {
+  stroke: var(--fog-dim);
+  stroke-width: 2;
+  stroke-dasharray: 2 6;
+}
+
+.dg-cross {
+  stroke: var(--fog);
+  stroke-width: 2.5;
+}
+
+.dg-cross-halo {
+  fill: none;
+  stroke: var(--sea);
+  stroke-width: 6.5;
+  stroke-linecap: round;
+}
+
+.dg-arrow {
+  stroke: var(--fog-dim);
+  stroke-width: 2;
+}
+
+.dg-water {
+  fill: var(--teal);
+  fill-opacity: 0.3;
+}
+
+.dg-deck {
+  fill: var(--slate-light);
+}
+
+.dg-plank {
+  stroke: var(--sea);
+  stroke-opacity: 0.55;
+  stroke-width: 1.5;
+}
+
+.dg-rail {
+  stroke: var(--fog);
+  stroke-width: 2.5;
+}

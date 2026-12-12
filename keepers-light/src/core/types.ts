@@ -33,6 +33,7 @@ export interface LevelGrade {
   playouts: number;
   /** Distinct solutions found by the exact solver, counted up to its cap. */
   solutions: number;
+  /** True when the real number may be higher: the cap was reached or the solver's node budget ran out. */
   solutionsCapped: boolean;
   /** Steps of the reference solution at which exactly one move was legal. */
   forcedSteps: number;
@@ -40,7 +41,7 @@ export interface LevelGrade {
 }
 
 export interface Level {
-  /** 'ftue-1', 'daily-12', 'watch-<seed>', 'challenge-<code>'. */
+  /** 'ftue-1', 'pack-4', 'daily-12', 'watch-<code>'. */
   id: string;
   w: number;
   h: number;

@@ -47,7 +47,8 @@ or touch was tried in a browser at phone size (390 x 844).
 - **Changing the generator.** If output changes for any existing seed: bump
   `GAME.generatorVersion`, re-pin the hashes in the determinism test, and regenerate
   `src/data/dailies.json`. Published nights must never change: after launch only append
-  (`npm run gen:dailies -- --extend`).
+  (`npm run gen:dailies -- --extend`). (Before the first public release nothing is published:
+  the version stays 1, and the pins and the dailies are simply regenerated.)
 - **Contracts.** `src/contracts/*`, `src/game/contract.ts` and `src/app/state.ts` are the seams
   between folders. The canvas never touches the save or analytics; the DOM interface never holds
   game logic; `src/core` and `src/meta` never touch the DOM.

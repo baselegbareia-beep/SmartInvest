@@ -83,9 +83,11 @@ export interface App extends AppStore {
   start(view: GameView): void;
   /** Z, Backspace, R and H. Ignored unless that control is on screen and enabled, and no sheet is open. */
   shortcut(key: Shortcut): void;
-  /** The backquote key in debug mode: show or hide the debug panel. */
+  /** The page went to the background or is being closed. Safe to call twice in a row. */
   pageHidden(): void;
+  /** The page is in front again. After a long absence this starts a new session. */
   pageVisible(): void;
+  /** Record an uncaught error: first line only, trimmed, never a stack. */
   reportError(message: string, where: string): void;
   testApi(): TestApi;
   destroy(): void;

@@ -6,6 +6,7 @@ import { CHAPTER_ONE, journalPage } from '../content/journal';
 import {
   CAPTIONS,
   CHALLENGE,
+  CONTROLS,
   DAILY_DONE,
   ISLAND,
   JOURNAL,
@@ -365,17 +366,13 @@ export function dailyDoneSheet(input: DailyDoneInput): Sheet {
     page: story && outcome.page !== null ? pageVM(outcome.page, true, DAILY_DONE.pageLabel(outcome.page)) : null,
     unlocks: outcome.glasses.map((id) => DAILY_DONE.glass(glassById(id).name)),
     chapterComplete: outcome.chapterComplete ? CHAPTER_ONE.complete : null,
-    shareLabel: shareLabel(tunables),
+    shareLabel: CONTROLS.share(tunables.share.wording),
     watchLabel: late ? null : DAILY_DONE.watchOffer,
     doneLabel: late ? DAILY_DONE.lateDone : DAILY_DONE.done,
     closing: late
       ? DAILY_DONE.lateClosing(result.night)
       : DAILY_DONE.closing(formatCountdown(nextNightAtMs(input.nowMs) - input.nowMs)),
   };
-}
-
-export function shareLabel(tunables: Tunables): string {
-  return tunables.share.wording === 'b' ? 'Send to a friend' : 'Share result';
 }
 
 export function challengeDoneSheet(run: { attempts: number; undos: number; hints: number }, stars: Stars): Sheet {

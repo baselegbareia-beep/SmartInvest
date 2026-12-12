@@ -312,7 +312,7 @@ export const MORE = {
     'Anonymous statistics are counts of what happens in the game: boards started and finished, hints, settings changed, and a random number that stands for this copy of the game. With them go the kind of device and browser, screen size, language and time zone. Never a name, a contact or a location.',
   privacySwitch:
     'You can switch them off above at any time. A browser that sends the Global Privacy Control signal is treated as having switched them off.',
-  privacyNothingSent: 'This copy of the game sends nothing at all: the counts it keeps for the debug view never leave this browser.',
+  privacyNothingSent: 'This copy of the game sends nothing at all. Whatever the switch above says, every count stays in this browser.',
   privacyReminders: 'Reminders are off unless you turn them on.',
   privacyNothingForSale: 'Nothing is for sale, and nothing random can ever be bought.',
   credits: [

@@ -757,15 +757,15 @@ export class BoardLayer {
     if (lantern >= 0) this.unlight(lantern, animate);
   }
 
+  /** Shows the tail from `dimFrom` on in a dull colour and without its bright core, the rest as usual. */
   private applyDim(): void {
     for (let i = 1; i < this.seg.length; i++) {
       const dim = i >= this.dimFrom;
-      const alpha = dim ? 0.32 : 1;
-      this.seg[i].setAlpha(alpha);
-      this.joint[i].setAlpha(alpha);
+      this.seg[i].setFrame(dim ? FRAME.segDim : FRAME.seg);
+      this.joint[i].setFrame(dim ? FRAME.jointDim : FRAME.joint);
       if (dim) this.drop(`core${i}`);
-      this.segCore[i].setAlpha(dim ? 0.12 : 1);
-      this.jointCore[i].setAlpha(dim ? 0.12 : 1);
+      this.segCore[i].setAlpha(dim ? 0 : 1);
+      this.jointCore[i].setAlpha(dim ? 0 : 1);
     }
   }
 

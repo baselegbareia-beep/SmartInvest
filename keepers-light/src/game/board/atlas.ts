@@ -1,5 +1,6 @@
 import type Phaser from 'phaser';
 import { paletteFor } from '../palette';
+import { mix } from '../shared/color';
 import type { Metrics } from './layout';
 import { metricsFor } from './layout';
 import type { PaintLook, Painter } from './paint';
@@ -44,6 +45,9 @@ export const FRAME = {
   joint: 'joint',
   segCore: 'segCore',
   jointCore: 'jointCore',
+  /** The line again in a dull colour: the tail a hint says to give up. */
+  segDim: 'segDim',
+  jointDim: 'jointDim',
   /** High contrast only: a dark rim under the line. */
   segEdge: 'segEdge',
   jointEdge: 'jointEdge',
@@ -106,6 +110,7 @@ function plan(spec: AtlasSpec): FramePlan[] {
   const look: PaintLook = { palette, glass: spec.glass, highContrast: spec.highContrast, m };
   const t = spec.tile;
   const core = spec.highContrast ? 0xffffff : coreColor(spec.glass);
+  const dim = mix(spec.glass, palette.slate, 0.62);
 
   const frames: FramePlan[] = [
     { name: FRAME.warm, w: m.face, h: m.face, paint: warmPainter(look) },
@@ -115,6 +120,8 @@ function plan(spec: AtlasSpec): FramePlan[] {
     { name: FRAME.joint, w: m.line, h: m.line, paint: discPainter(spec.glass) },
     { name: FRAME.segCore, w: STRIP_LENGTH, h: m.core, paint: stripPainter(core) },
     { name: FRAME.jointCore, w: m.core, h: m.core, paint: discPainter(core) },
+    { name: FRAME.segDim, w: STRIP_LENGTH, h: m.line, paint: stripPainter(dim) },
+    { name: FRAME.jointDim, w: m.line, h: m.line, paint: discPainter(dim) },
     { name: FRAME.keeper, w: even(t * 0.53 + 2 * spec.dpr + 4), h: even(t * 0.53 + 2 * spec.dpr + 4), paint: keeperPainter(look) },
     { name: FRAME.lantern, w: t, h: t, paint: lanternPainter(look) },
     { name: FRAME.mirror, w: t, h: t, paint: mirrorPainter(look) },

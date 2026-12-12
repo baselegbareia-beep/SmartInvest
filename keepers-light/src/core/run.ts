@@ -10,6 +10,7 @@ import type { Level } from './types';
  *  - moves:    every tile the line has grown by, including tiles later undone.
  *  - undos:    every deliberate step back. One press of Undo, one tap on an earlier tile, one
  *              restart, or one continuous backward drag each count once, however many tiles they remove.
+ *              A backward drag ends when the line next grows or the finger lifts (endDrag).
  *              A slip of the finger is forgiven: taking back the tile just drawn within
  *              SLIP_GRACE_MS is not an undo (callers pass the time of each step and undo for this).
  *  - attempts: 1, plus one each time the line is sent all the way back to the keeper.
@@ -155,6 +156,15 @@ export class LevelRun {
       this.noteIfBackAtKeeper();
     }
     return removed;
+  }
+
+  /**
+   * The finger was lifted (or the stroke was cancelled): a backward drag that follows is a new
+   * one and counts again. Without this, two separate drags back with no step between them would
+   * be counted as one.
+   */
+  endDrag(): void {
+    this.dragBackOpen = false;
   }
 
   /** Send the line back to the keeper. Counts as one undo if the line had left the keeper. */

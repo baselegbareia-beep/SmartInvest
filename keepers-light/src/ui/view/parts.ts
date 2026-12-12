@@ -5,6 +5,7 @@ import type { Stars } from '../../contracts/save';
 import { fillPercent } from '../lib/format';
 import { discoveryReadId, pageReadId } from '../lib/reading';
 import { expandedKey } from './context';
+import { discoveryDiagram } from './diagrams';
 import type { CardScope, Handlers, LocalState } from './context';
 import { starIcon } from './icons';
 import { cssProps } from './style';
@@ -57,12 +58,18 @@ export function pageCard(page: PageVM, scope: CardScope, local: LocalState, on: 
   </article>`;
 }
 
-/** A keeper's note about a mechanic: the story text, then the rule set apart in plain words. */
+/**
+ * A keeper's note about a mechanic: a small picture of the rule, the rule in plain words, and the
+ * keeper's telling of it. On the sheet that introduces a mechanic the picture and the rule come
+ * first, because that is what the player needs before the board; in the journal the story leads.
+ */
 export function discoveryCard(discovery: DiscoveryVM, scope: CardScope, showTitle: boolean): TemplateResult {
   const readId = discoveryReadId(discovery.id);
+  const story = paragraphs(discovery.text, 'page__text');
+  const picture = discoveryDiagram(discovery.id);
+  const rule = html`<p class="rule">${discovery.rule}</p>`;
   return html`<article class="page page--note" id="kl-${scope}-${readId}" data-read-id=${readId} data-read-source="discovery">
     ${showTitle ? html`<h3 class="page__label">${discovery.title}</h3>` : nothing}
-    ${paragraphs(discovery.text, 'page__text')}
-    <p class="rule">${discovery.rule}</p>
+    ${scope === 'sheet' ? html`${picture}${rule}${story}` : html`${story}${picture}${rule}`}
   </article>`;
 }

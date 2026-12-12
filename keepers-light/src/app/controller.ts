@@ -1,0 +1,2090 @@
+import { GAME, MS_PER_DAY, type Mechanic } from '../config/game';
+import { GLASSES, glassById } from '../content/cosmetics';
+import {
+  CAPTIONS,
+  CHALLENGE,
+  CONTROLS,
+  DEBUG,
+  DISCOVERY_SHEET,
+  HEADER,
+  PROLOGUE_SHEET,
+  REMINDER,
+  SHARE_FALLBACK,
+  TOASTS,
+  TONIGHT,
+  WATCH,
+} from '../content/strings';
+import type { EventName, EventProps, LevelRef, NightWatchSource, PlayMode, ShareType } from '../contracts/events';
+import type { WatchKey } from '../contracts/levels';
+import type { RunSnapshot, StreakState } from '../contracts/save';
+import { mechanicsOf } from '../core/rules';
+import { LevelRun } from '../core/run';
+import type { Level } from '../core/types';
+import type { BoardOptions, GameView, GameViewEvents } from '../game/contract';
+import { formatTime, nightAt, nextNightAtMs, parseTime, weekdayName, weekdayOfNight } from '../meta/calendar';
+import type { DailyOutcome } from '../meta/progress';
+import {
+  addPlayTime,
+  dailiesLit,
+  dailyResult,
+  discover,
+  discoveredMechanics,
+  equipGlass,
+  lastLitNight,
+  markPageRead,
+  noteSessionStart,
+  rareLanternFor,
+  recordDaily,
+  recordWatchSkipped,
+  recordWatchSolved,
+  undiscovered,
+} from '../meta/progress';
+import { recordReminderDecision, recordReminderPrompt, shouldOfferReminder } from '../meta/reminderPolicy';
+import { MECHANICS, type SaveStore } from '../meta/save';
+import { challengeReplyText, dailyShareText, gameLinkText, watchChallengeText } from '../meta/share';
+import { reconcileStreak, startFresh } from '../meta/streak';
+import { breakNoteDue, recordSurvey, surveyDue } from '../meta/wellbeing';
+import type { App, AppDeps, Shortcut, TestApi } from './ports';
+import type {
+  AppState,
+  ControlId,
+  DebugAction,
+  DebugVM,
+  HeaderVM,
+  Intent,
+  PlayVM,
+  SettingKey,
+  Sheet,
+  SheetAction,
+  TabId,
+  ToastVM,
+} from './state';
+import {
+  boardLook,
+  challengeDoneSheet,
+  control,
+  dailyDoneSheet,
+  discoveryVM,
+  hudVM,
+  islandVM,
+  journalVM,
+  levelRef,
+  lookVM,
+  moreVM,
+  progressPct,
+  prologueSheet,
+  refusalCaption,
+  reminderSheet,
+  repairPending,
+  seconds,
+  storyShown,
+  streakChipVM,
+  streakRepairSheet,
+  surveySheet,
+} from './viewModels';
+
+/**
+ * The controller: it owns the one AppState, decides what happens when the player or the board does
+ * something, and is the only place that talks to the save, the services, the level source and
+ * the canvas at once. Every flow of DESIGN.md section 6 and every event of section 7 lives here.
+ *
+ * It touches no DOM and no global: time, timers, the browser and the canvas all arrive as
+ * dependencies (see ./ports.ts), so the whole game can be played through in a unit test.
+ */
+
+/** Play time and run time are counted this often. */
+const TICK_MS = 250;
+/** A tick that arrives later than this was held back (a frozen tab, a debugger); it is not play. */
+const MAX_TICK_MS = 2_000;
+/** Play time stops counting this long after the player last did anything. */
+const IDLE_AFTER_MS = 60_000;
+/** Counted play time is written to the save this often, and whenever it matters. */
+const PLAY_COMMIT_MS = 10_000;
+const NIGHT_CHECK_MS = 60_000;
+const DEBUG_REFRESH_MS = 1_000;
+/** A Night Watch board that takes longer than this to arrive gets a quiet caption. */
+const WATCH_WAIT_CAPTION_MS = 150;
+const FTUE_BOARDS = 3;
+const ERROR_MESSAGE_MAX = 120;
+/** A page stuck in an error loop must not flood the event log. */
+const MAX_ERRORS_PER_SESSION = 20;
+
+type Entrance = BoardOptions['entrance'];
+type Caption = PlayVM['caption'];
+
+const NO_CAPTION: Caption = { text: '', tone: 'calm' };
+const EMPTY_PLAY: PlayVM = { hud: null, caption: NO_CAPTION, controls: [], locked: null, done: null, result: null };
+
+/**
+ * One board and its run, as a tab holds it.
+ * `playing`: the line can change. `lit`: the last tile is covered and the celebration is running.
+ * `done`: the celebration is over (or the board is only being looked back at).
+ */
+interface Slot {
+  mode: PlayMode;
+  level: Level;
+  run: LevelRun;
+  /** The level id in analytics events. */
+  eventId: string;
+  /** Daily: the night this puzzle belongs to. */
+  night: number;
+  /** First night: board 1..3. */
+  board: number;
+  /** Night Watch and challenges. */
+  key: WatchKey | null;
+  rare: { cell: number; glassId: string } | null;
+  ghost: BoardOptions['ghost'];
+  review: boolean;
+  spotlight: Mechanic[];
+  phase: 'playing' | 'lit' | 'done';
+  /** False until the board has been on screen once: the challenge note and discovery notes come then. */
+  introduced: boolean;
+  /** A refusal or a hint, shown until the line next changes. */
+  caption: Caption | null;
+  result: PlayVM['result'];
+  outcome: DailyOutcome | null;
+  /** Toasts held back until the celebration ends. */
+  notes: string[];
+  /** The "a new night has begun, this one still counts" toast was shown for this board. */
+  toldOfNewNight: boolean;
+}
+
+interface Session {
+  n: number;
+  daysSinceInstall: number;
+  /** Time the page was visible in this session, without the current stretch. */
+  visibleMs: number;
+  visibleSince: number;
+  playMs: number;
+  levelsStarted: number;
+  levelsCompleted: number;
+  /** Levels whose level_start was sent in this session. */
+  started: Set<string>;
+  /** Levels whose level_abandon was sent in this session. */
+  abandoned: Set<string>;
+  followUpShown: boolean;
+  breakNoteShown: boolean;
+  errors: number;
+}
+
+interface OpenSheet {
+  sheet: Sheet;
+  act: (action: SheetAction, value: string | undefined) => void;
+}
+
+interface QueuedToast {
+  vm: ToastVM;
+  run: (() => void) | null;
+}
+
+/** Count this visit as a session. Call once, before the services are created (they need the number). */
+export function countSession(saves: SaveStore, nowMs: number): { session: number; daysSinceInstall: number } {
+  let counted = { session: 1, daysSinceInstall: 0 };
+  saves.update((save) => {
+    counted = noteSessionStart(save, nowMs);
+  });
+  return counted;
+}
+
+/** The night of a daily level id ('daily-12' -> 12), or null for any other id. */
+export function dailyNightOf(levelId: string): number | null {
+  const match = /^daily-(\d+)$/.exec(levelId);
+  return match ? Number(match[1]) : null;
+}
+
+/** Long enough to read, in proportion to the text; never so long that it lingers. */
+export function toastDurationMs(text: string): number {
+  return Math.min(9_000, 3_200 + text.length * 45);
+}
+
+export function createApp(deps: AppDeps): App {
+  const { services, saves, levels, computeHint, port, timers } = deps;
+  const { clock, analytics, config, platform, reminders, sfx, haptics } = services;
+  const tunables = config.tunables;
+  /** The same object for the life of the store, also across erase(). Changed only inside saves.update. */
+  const save = saves.data;
+  const showsStreak = tunables.streak.mode !== 'none';
+
+  // --- The model: everything the state is composed from --------------------------------------------
+
+  let view: GameView | null = null;
+  let viewReady = false;
+  let destroyed = false;
+  let ready = false;
+  let hidden = false;
+  /** Real time (no debug offset) at which the page was hidden. */
+  let hiddenAt = 0;
+
+  let tab: TabId = 'tonight';
+  /** The board tab whose play screen is composed while another tab is open. */
+  let playTab: 'tonight' | 'watch' = 'tonight';
+  let bare = false;
+  let currentNight = nightAt(clock.now());
+  /** A night change that was put off (a sheet was open, a celebration was running). */
+  let nightCheckDue = false;
+
+  let tonightSlot: Slot | null = null;
+  let watchSlot: Slot | null = null;
+  /** A Night Watch board has been asked for and has not arrived. */
+  let watchPending: PlayMode | null = null;
+  let watchSlow = false;
+  let watchTicket = 0;
+  let pendingChallenge: { key: WatchKey; code: string } | null = null;
+  let lastChallengeCode: string | null = null;
+
+  const sheets: OpenSheet[] = [];
+  const toasts: QueuedToast[] = [];
+  let toastSeq = 0;
+  let badges: TabId[] = [];
+  let islandSelected: number | null = null;
+  /** The house lit since the island was last opened: it gets its lighting animation once. */
+  let houseJustLit: number | null = null;
+  /** The house whose lighting animation belongs to the island visit in progress. */
+  let islandJustLit: number | null = null;
+  /** The island caption after "Continue tomorrow" mentions that tonight's puzzle is waiting. */
+  let firstNightCaption = false;
+  let repairOfferDue = false;
+  let portalMuted = false;
+  let ftueFirstMoveSent = false;
+
+  const debugMode = platform.launchParams().debug;
+  let debugShown = debugMode;
+  let debug: DebugVM | null = null;
+
+  const readyQueue: Array<() => void> = [];
+  let resolveReady: () => void = () => undefined;
+  const readyPromise = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+
+  let session = newSession(deps.session.session, deps.session.daysSinceInstall);
+
+  let lastTickAt = timers.now();
+  let lastActivityAt = timers.now();
+  let uncommittedPlayMs = 0;
+  let nextNightCheckAt = timers.now() + NIGHT_CHECK_MS;
+  let nextDebugAt = 0;
+
+  function newSession(n: number, daysSinceInstall: number): Session {
+    return {
+      n,
+      daysSinceInstall,
+      visibleMs: 0,
+      visibleSince: timers.now(),
+      playMs: 0,
+      levelsStarted: 0,
+      levelsCompleted: 0,
+      started: new Set(),
+      abandoned: new Set(),
+      followUpShown: false,
+      breakNoteShown: false,
+      errors: 0,
+    };
+  }
+
+  /** The real time: the game clock without the debug day offset. */
+  const realNow = (): number => clock.now() - clock.dayOffset() * MS_PER_DAY;
+  const track = <K extends EventName>(name: K, props: EventProps[K]): void => analytics.track(name, props);
+  const prefersReducedMotion = (): boolean => port.prefersReducedMotion();
+
+  // --- The store -----------------------------------------------------------------------------------
+
+  const listeners = new Set<(state: AppState, previous: AppState) => void>();
+  let stale = true;
+  let header: HeaderVM = { subtitle: '', streak: null };
+  let play: PlayVM = EMPTY_PLAY;
+  let journal = journalVM(save, tunables, currentNight);
+  let island = islandVM(save, tunables, null, false);
+  let more = composeMore();
+  let look = lookVM(save, prefersReducedMotion());
+  let state: AppState = compose();
+  let publishing = false;
+  let publishAgain = false;
+
+  function composeMore(): AppState['more'] {
+    return moreVM({
+      save,
+      tunables,
+      nowMs: clock.now(),
+      devicePrefersReducedMotion: prefersReducedMotion(),
+      capability: reminders.capability(),
+      permission: reminders.permission(),
+      canInstall: platform.canInstall(),
+      progressIsSaved: saves.persistent,
+      sinks: analytics.sinks(),
+    });
+  }
+
+  /** Keeps the old object when nothing in it changed, so the interface can compare by identity. */
+  function keep<T>(previous: T, next: T): T {
+    return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+  }
+
+  function compose(): AppState {
+    header = keep(header, composeHeader());
+    play = keep(play, composePlay());
+    if (stale) {
+      stale = false;
+      journal = keep(journal, journalVM(save, tunables, currentNight));
+      island = keep(island, islandVM(save, tunables, islandSelected, firstNightCaption));
+      more = keep(more, composeMore());
+      look = keep(look, lookVM(save, prefersReducedMotion()));
+    }
+    const top = sheets[sheets.length - 1];
+    return {
+      ready,
+      bare,
+      tab,
+      header,
+      play,
+      journal,
+      island,
+      more,
+      sheet: top ? top.sheet : null,
+      // Nothing but the board during the first-night boards: toasts wait until they are over.
+      toast: ready && !bare && toasts[0] ? toasts[0].vm : null,
+      look,
+      badges,
+      debug: debugShown ? debug : null,
+    };
+  }
+
+  function sameState(a: AppState, b: AppState): boolean {
+    return (Object.keys(a) as Array<keyof AppState>).every((key) => a[key] === b[key]);
+  }
+
+  /** Recompose the state and tell the listeners if anything changed. Safe to call from a listener. */
+  function publish(): void {
+    if (destroyed) return;
+    if (publishing) {
+      publishAgain = true;
+      return;
+    }
+    publishing = true;
+    try {
+      do {
+        publishAgain = false;
+        const next = compose();
+        if (sameState(next, state)) continue;
+        const previous = state;
+        state = next;
+        for (const listener of Array.from(listeners)) listener(state, previous);
+      } while (publishAgain);
+    } finally {
+      publishing = false;
+    }
+  }
+
+  /** Something outside the play screen changed (the save, a setting, the night): recompute the slow parts. */
+  function invalidate(): void {
+    stale = true;
+  }
+
+  // --- Composing the header and the play screen ------------------------------------------------------
+
+  function composeHeader(): HeaderVM {
+    return { subtitle: subtitle(), streak: bare || !showsStreak ? null : streakChipVM(save.streak) };
+  }
+
+  function subtitle(): string {
+    if (bare) return HEADER.firstNight;
+    if (tab === 'journal') return HEADER.journal;
+    if (tab === 'island') return HEADER.island;
+    if (tab === 'more') return HEADER.more;
+    if (tab === 'watch') {
+      if (watchSlot) return watchSlot.mode === 'challenge' ? HEADER.challenge : HEADER.watch(watchNumber(watchSlot));
+      if (watchPending === 'challenge') return HEADER.challenge;
+      return watchLocked() ? HEADER.watchPlain : HEADER.watch(save.watch.level + 1);
+    }
+    const night = tonightSlot && tonightSlot.mode === 'daily' ? tonightSlot.night : currentNight;
+    return night < currentNight ? HEADER.lateNight(night, currentNight - night) : HEADER.night(night, weekdayName(night));
+  }
+
+  function composePlay(): PlayVM {
+    if (playTab === 'watch') {
+      if (watchSlot) return slotPlay(watchSlot);
+      if (watchPending) return { ...EMPTY_PLAY, caption: { text: watchSlow ? CAPTIONS.loadingWatch : '', tone: 'calm' } };
+      if (watchLocked()) {
+        return {
+          ...EMPTY_PLAY,
+          locked: { title: WATCH.lockedTitle, body: WATCH.lockedBody, action: control('go_tonight', CONTROLS.goTonight, 'primary') },
+        };
+      }
+      return EMPTY_PLAY;
+    }
+    return tonightSlot ? slotPlay(tonightSlot) : EMPTY_PLAY;
+  }
+
+  function slotPlay(slot: Slot): PlayVM {
+    const run = slot.run;
+    const playing = slot.phase === 'playing';
+    const atKeeper = run.line.length <= 1;
+    const stuck = playing && run.stuck;
+    const undo = control('undo', CONTROLS.undo, 'plain', { glow: stuck, disabled: atKeeper });
+
+    if (slot.mode === 'ftue') {
+      // Boards one and two show nothing but the board. The third brings Undo, and a word when the line is stuck.
+      if (slot.board < FTUE_BOARDS || !playing) return EMPTY_PLAY;
+      return { ...EMPTY_PLAY, caption: stuck ? { text: CAPTIONS.stuckFirstNight, tone: 'notice' } : NO_CAPTION, controls: [undo] };
+    }
+
+    const base: PlayVM = { ...EMPTY_PLAY, hud: hudVM(run) };
+    if (slot.phase === 'lit') return base;
+
+    if (slot.phase === 'done') {
+      if (slot.mode === 'daily') {
+        return {
+          ...base,
+          // The interface shows "next puzzle in ..." against the real clock, so the debug offset comes off.
+          done: { text: TONIGHT.done, nextAtMs: nextNightAtMs(clock.now()) - clock.dayOffset() * MS_PER_DAY },
+          controls: [control('share_result', CONTROLS.share(tunables.share.wording)), control('go_watch', CONTROLS.goWatch, 'quiet')],
+        };
+      }
+      return {
+        ...base,
+        result: slot.result,
+        controls:
+          slot.mode === 'challenge'
+            ? [control('next_watch', CONTROLS.ownWatch, 'primary')]
+            : [control('challenge_friend', CONTROLS.challengeFriend), control('next_watch', CONTROLS.nextWatch, 'primary')],
+      };
+    }
+
+    const controls = [
+      undo,
+      control('restart', CONTROLS.restart, 'plain', { disabled: atKeeper }),
+      control('hint', CONTROLS.hint),
+      ...(slot.mode === 'watch' ? [control('skip_watch', CONTROLS.skip, 'quiet')] : []),
+    ];
+    const caption = slot.caption ?? (stuck ? { text: CAPTIONS.stuck, tone: 'notice' as const } : NO_CAPTION);
+    return { ...base, caption, controls };
+  }
+
+  // --- Toasts ----------------------------------------------------------------------------------------
+
+  /**
+   * Toasts are shown one at a time, in order. One with an action stays until it is answered, so it
+   * lets the passing ones go first.
+   */
+  function toast(text: string, action?: { label: string; run: () => void }): void {
+    const entry: QueuedToast = {
+      vm: { id: ++toastSeq, text, action: action ? { label: action.label } : null, durationMs: action ? 0 : toastDurationMs(text) },
+      run: action ? action.run : null,
+    };
+    const firstSticky = toasts.findIndex((queued) => queued.vm.durationMs === 0);
+    if (action || firstSticky === -1) toasts.push(entry);
+    else toasts.splice(firstSticky, 0, entry);
+    publish();
+  }
+
+  function whenReady(run: () => void): void {
+    if (ready) run();
+    else readyQueue.push(run);
+  }
+
+  // --- Sheets ----------------------------------------------------------------------------------------
+
+  function openSheet(sheet: Sheet, act: OpenSheet['act']): void {
+    sheets.push({ sheet, act });
+    sfx.ui('open');
+    view?.setInputEnabled(false);
+    publish();
+  }
+
+  /**
+   * Close the sheet on top. `next` may open the one that follows it; only when no sheet is left
+   * does the board take input again and do the things that were waiting for a quiet moment happen.
+   */
+  function closeSheet(next?: () => void): void {
+    if (sheets.pop()) sfx.ui('close');
+    next?.();
+    if (sheets.length === 0) {
+      view?.setInputEnabled(true);
+      if (nightCheckDue) checkNight();
+      offerRepair();
+    }
+    publish();
+  }
+
+  // --- Boards ----------------------------------------------------------------------------------------
+
+  function newSlot(mode: PlayMode, level: Level, run: LevelRun, eventId: string): Slot {
+    return {
+      mode,
+      level,
+      run,
+      eventId,
+      night: 0,
+      board: 0,
+      key: null,
+      rare: null,
+      ghost: null,
+      review: false,
+      spotlight: [],
+      phase: 'playing',
+      introduced: false,
+      caption: null,
+      result: null,
+      outcome: null,
+      notes: [],
+      toldOfNewNight: false,
+    };
+  }
+
+  /** The slot whose board is on screen, or null on a tab without a board. */
+  function shownSlot(): Slot | null {
+    if (tab === 'tonight') return tonightSlot;
+    if (tab === 'watch') return watchSlot;
+    return null;
+  }
+
+  const ref = (slot: Slot): LevelRef => levelRef(slot.mode, slot.eventId, slot.level);
+  const levelKey = (slot: Slot): string => `${slot.mode}:${slot.level.id}`;
+  const watchNumber = (slot: Slot): number => (slot.key ? slot.key.index : save.watch.level) + 1;
+
+  function showBoard(slot: Slot, entrance: Entrance): void {
+    if (!view) return;
+    view.show('board');
+    view.loadBoard({
+      run: slot.run,
+      look: boardLook(save, tunables, prefersReducedMotion()),
+      rare: slot.rare ? { cell: slot.rare.cell, color: glassById(slot.rare.glassId).color } : null,
+      ghost: slot.ghost,
+      entrance,
+      review: slot.review,
+      spotlight: slot.spotlight,
+    });
+    view.setInputEnabled(sheets.length === 0);
+  }
+
+  /** Put a tab's board on screen. The first time, the notes that belong before it come with it. */
+  function present(slot: Slot, entrance: Entrance): void {
+    showBoard(slot, entrance);
+    if (slot.introduced) {
+      // The player left while the celebration was running: it is over now.
+      if (slot.phase === 'lit') celebrate(slot);
+      return;
+    }
+    slot.introduced = true;
+    if (slot.phase === 'playing' && slot.run.complete) {
+      // A finished line that was never recorded (the page closed on the very last step).
+      settleCompleted(slot);
+      return;
+    }
+    const fresh = slot.review ? [] : undiscovered(save, mechanicsOf(slot.level));
+    if (slot.mode === 'challenge') {
+      const intro: Sheet = { kind: 'challenge_intro', title: CHALLENGE.introTitle, body: CHALLENGE.introBody, primary: CHALLENGE.introPrimary };
+      openSheet(intro, () => closeSheet(() => showDiscoveries(slot, fresh)));
+    } else {
+      showDiscoveries(slot, fresh);
+    }
+  }
+
+  /** One sheet per mechanic the player has not met, in order, before the board takes input. */
+  function showDiscoveries(slot: Slot, mechanics: Mechanic[]): void {
+    const mechanic = mechanics[0];
+    if (mechanic === undefined) return;
+    openSheet({ kind: 'discovery', discovery: discoveryVM(mechanic), primary: DISCOVERY_SHEET.primary }, () => {
+      saves.update((s) => {
+        discover(s, mechanic, clock.now());
+      });
+      track('discovery', { id: mechanic, mode: slot.mode });
+      invalidate();
+      closeSheet(() => showDiscoveries(slot, mechanics.slice(1)));
+    });
+  }
+
+  function saveLine(slot: Slot): void {
+    if (slot.review || slot.phase !== 'playing' || !slot.run.started || slot.run.complete) return;
+    const snapshot = slot.run.snapshot();
+    if (slot.mode === 'daily') {
+      saves.update((s) => {
+        s.daily.progress = snapshot;
+      });
+    } else if (slot.mode === 'watch') {
+      saves.update((s) => {
+        s.watch.progress = snapshot;
+      });
+    }
+  }
+
+  function noteLevelStarted(slot: Slot): void {
+    const key = levelKey(slot);
+    if (session.started.has(key)) return;
+    session.started.add(key);
+    session.levelsStarted += 1;
+    track('level_start', ref(slot));
+  }
+
+  /** level_abandon, once per level per session. A skip counts even before the first move. */
+  function abandon(slot: Slot, reason: EventProps['level_abandon']['reason']): void {
+    const key = levelKey(slot);
+    if (slot.phase !== 'playing' || slot.review || session.abandoned.has(key)) return;
+    if (reason !== 'skipped' && !session.started.has(key)) return;
+    session.abandoned.add(key);
+    track('level_abandon', { ...ref(slot), time_s: seconds(slot.run.activeMs), progress_pct: progressPct(slot.run), reason });
+  }
+
+  // --- The first night -------------------------------------------------------------------------------
+
+  function startFtue(board: number, entrance: Entrance): void {
+    const level = levels.ftue(board as 1 | 2 | 3);
+    const slot = newSlot('ftue', level, new LevelRun(level), `ftue-${board}`);
+    slot.board = board;
+    slot.ghost = { afterIdleMs: board === 1 ? 0 : tunables.ftue.idleHintMs };
+    tonightSlot = slot;
+    present(slot, entrance);
+    if (board === 1) whenReady(() => track('ftue_step_1', { t_ms: Math.round(timers.now()) }));
+    publish();
+  }
+
+  function completeFtue(slot: Slot): void {
+    saves.update((s) => {
+      s.ftue.boardsDone = Math.max(s.ftue.boardsDone, slot.board);
+      if (slot.board >= FTUE_BOARDS) s.ftue.done = true;
+    });
+    const t_ms = Math.round(timers.now());
+    if (slot.board === 1) track('ftue_step_3', { t_ms });
+    else if (slot.board === 2) track('ftue_step_4', { t_ms });
+    else track('ftue_step_5', { t_ms });
+    saves.flush();
+  }
+
+  function openPrologue(): void {
+    const tonightLit = dailyResult(save, currentNight) !== null;
+    const label = pendingChallenge ? PROLOGUE_SHEET.friendsIsland : PROLOGUE_SHEET.oneMoreNight;
+    invalidate();
+    sfx.ui('page');
+    openSheet(prologueSheet(tunables, label), (action) => {
+      bare = false;
+      tonightSlot = null;
+      invalidate();
+      if (action === 'primary') {
+        closeSheet(() => {
+          if (pendingChallenge) beginChallenge('next');
+          // Tonight's puzzle is normally still dark on a first night; if it is not, the watch is the next island.
+          else if (tonightLit) goTab('watch', 'ftue');
+          else goTab('tonight');
+        });
+      } else {
+        firstNightCaption = true;
+        closeSheet(() => goTab('island'));
+      }
+    });
+  }
+
+  // --- Tonight ---------------------------------------------------------------------------------------
+
+  /** A line of an earlier night that left the keeper and was never finished: that night may still be lit. */
+  function lateNightInSave(): number | null {
+    const progress = save.daily.progress;
+    if (!progress || progress.path.length <= 1) return null;
+    const night = dailyNightOf(progress.levelId);
+    return night !== null && night < currentNight && !dailyResult(save, night) ? night : null;
+  }
+
+  /**
+   * While an earlier night's puzzle is still being finished the streak is not settled: that night
+   * has to be recorded first, or a freeze would be spent on a night the player is about to light.
+   */
+  function lateDailyPending(): boolean {
+    if (tonightSlot && tonightSlot.mode === 'daily') return tonightSlot.night < currentNight && tonightSlot.phase === 'playing';
+    return lateNightInSave() !== null;
+  }
+
+  function loadTonight(entrance: Entrance): void {
+    const progress = save.daily.progress;
+    let night = currentNight;
+    let snapshot: RunSnapshot | null = null;
+    if (progress) {
+      const late = lateNightInSave();
+      if (late !== null) {
+        night = late;
+        snapshot = progress;
+      } else if (dailyNightOf(progress.levelId) === currentNight && !dailyResult(save, currentNight)) {
+        snapshot = progress;
+      } else {
+        saves.update((s) => {
+          s.daily.progress = null;
+        });
+      }
+    }
+
+    const level = levels.daily(night);
+    const lit = dailyResult(save, night) !== null;
+    const ownLine = save.daily.lastLine && save.daily.lastLine.night === night ? save.daily.lastLine.path : null;
+    const run = lit ? LevelRun.finished(level, ownLine) : new LevelRun(level, snapshot);
+    const slot = newSlot('daily', level, run, `daily-${night}`);
+    slot.night = night;
+    if (lit) {
+      slot.review = true;
+      slot.phase = 'done';
+    } else {
+      slot.spotlight = undiscovered(save, mechanicsOf(level));
+    }
+    tonightSlot = slot;
+    present(slot, lit || snapshot ? (entrance === 'next' ? 'next' : 'restore') : entrance);
+    publish();
+  }
+
+  function completeDaily(slot: Slot): void {
+    const run = slot.run;
+    commitPlayTime();
+    let outcome!: DailyOutcome;
+    saves.update((s) => {
+      outcome = recordDaily(
+        s,
+        {
+          night: slot.night,
+          stars: run.stars(),
+          attempts: run.attempts,
+          undos: run.undos,
+          hints: run.hints,
+          timeMs: Math.round(run.activeMs),
+          lanterns: run.lanterns,
+          cells: run.board.landCount,
+          path: run.line.path.slice(),
+          nowMs: clock.now(),
+        },
+        tunables.streak,
+      );
+    });
+    saves.flush();
+    slot.outcome = outcome;
+
+    const time_s = seconds(run.activeMs);
+    track('level_complete', { ...ref(slot), time_s, moves: run.moves, undos: run.undos, hints: run.hints, stars: run.stars(), attempts: run.attempts });
+    track('daily_complete', {
+      day: slot.night,
+      attempts: run.attempts,
+      stars: run.stars(),
+      time_s,
+      streak: outcome.streakAfter.current,
+      weekday: weekdayOfNight(slot.night),
+    });
+    for (const id of outcome.glasses) track('cosmetic_unlock', { id, source: 'milestone' });
+    if (outcome.freezesUsed > 0) announceFreeze(outcome.freezesUsed, outcome.streakAfter);
+    platform.happytime();
+    platform.gameplayStop();
+    syncReminders();
+
+    const fresh: TabId[] = [];
+    if (outcome.page !== null && storyShown(tunables)) fresh.push('journal');
+    if (outcome.house !== null) {
+      fresh.push('island');
+      houseJustLit = outcome.house;
+    }
+    badges = Array.from(new Set([...badges, ...fresh]));
+  }
+
+  function openDailyDone(slot: Slot): void {
+    const outcome = slot.outcome;
+    if (!outcome) return;
+    const late = slot.night < currentNight;
+    track('done_for_today_shown', { day: slot.night, streak: outcome.streakAfter.current });
+    if (outcome.page !== null && storyShown(tunables)) sfx.ui('page');
+    const sheet = dailyDoneSheet({ outcome, tunables, houses: save.chapter.houses, nowMs: clock.now(), late });
+    openSheet(sheet, (action) => {
+      if (action === 'secondary') {
+        shareDaily(slot.night);
+      } else if (late) {
+        closeSheet(() => afterLateDaily());
+      } else if (action === 'tertiary') {
+        closeSheet(() => goTab('watch', 'done_screen'));
+      } else {
+        closeSheet(() => followUp());
+      }
+    });
+  }
+
+  /** An earlier night's puzzle is lit at last: settle the streak for tonight and bring tonight's board. */
+  function afterLateDaily(): void {
+    tonightSlot = null;
+    settleStreak();
+    toast(TOASTS.nowTonight(currentNight));
+    if (tab === 'tonight') loadTonight('next');
+    invalidate();
+  }
+
+  /** At most one follow-up in a session: the reminder offer if it is due, else the monthly question. */
+  function followUp(): void {
+    if (session.followUpShown) return;
+    const now = clock.now();
+    const capability = reminders.capability();
+    if (shouldOfferReminder(save, now, tunables.reminders, capability)) {
+      session.followUpShown = true;
+      openReminderOffer();
+    } else if (surveyDue(save, now, tunables.wellbeing)) {
+      session.followUpShown = true;
+      openSurvey();
+    }
+  }
+
+  // --- Night Watch -----------------------------------------------------------------------------------
+
+  /** The `afterDaily` arm. A streak waiting to be mended keeps the watch open: mending is done there. */
+  function watchLocked(): boolean {
+    return (
+      tunables.watch.access === 'afterDaily' &&
+      watchSlot === null &&
+      watchPending === null &&
+      pendingChallenge === null &&
+      dailyResult(save, currentNight) === null &&
+      repairPending(save.streak, tunables.streak) === null
+    );
+  }
+
+  function ownWatch(): { key: WatchKey; snapshot: RunSnapshot | null } {
+    const progress = save.watch.progress;
+    if (progress) {
+      const key = progress.levelId.startsWith('watch-') ? levels.parseWatchCode(progress.levelId.slice('watch-'.length)) : null;
+      if (key) return { key, snapshot: progress };
+      saves.update((s) => {
+        s.watch.progress = null;
+      });
+    }
+    const key: WatchKey = {
+      seedBase: save.watch.seedBase,
+      index: save.watch.level,
+      mechanics: discoveredMechanics(save),
+      curve: tunables.watch.curve,
+    };
+    return { key, snapshot: null };
+  }
+
+  /** Ask for a board. `use` runs when it arrives, unless another board was asked for meanwhile. */
+  function requestWatch(key: WatchKey, mode: PlayMode, use: (level: Level) => void): void {
+    const ticket = ++watchTicket;
+    watchSlot = null;
+    watchPending = mode;
+    watchSlow = false;
+    const cancelCaption = timers.after(() => {
+      if (ticket !== watchTicket || watchPending === null) return;
+      watchSlow = true;
+      publish();
+    }, WATCH_WAIT_CAPTION_MS);
+    void levels.watch(key).then((level) => {
+      cancelCaption();
+      if (destroyed || ticket !== watchTicket) return;
+      watchPending = null;
+      watchSlow = false;
+      use(level);
+      publish();
+    });
+  }
+
+  function loadOwnWatch(entrance: Entrance): void {
+    const { key, snapshot } = ownWatch();
+    requestWatch(key, 'watch', (level) => {
+      let run = new LevelRun(level, snapshot);
+      if (run.complete) run = new LevelRun(level);
+      const slot = newSlot('watch', level, run, `watch-${key.index + 1}`);
+      slot.key = key;
+      slot.spotlight = undiscovered(save, mechanicsOf(level));
+      slot.rare = rareLanternFor(save, key, level.lanterns, tunables.watch);
+      watchSlot = slot;
+      if (tab === 'watch') present(slot, snapshot && entrance !== 'next' ? 'restore' : entrance);
+      levels.prefetchWatch({ ...key, index: key.index + 1, mechanics: discoveredMechanics(save) });
+    });
+  }
+
+  function enterWatch(source: NightWatchSource): void {
+    if (pendingChallenge) {
+      beginChallenge('restore');
+      return;
+    }
+    if (watchSlot) {
+      track('night_watch_start', { source, level: watchNumber(watchSlot) });
+      present(watchSlot, 'restore');
+      return;
+    }
+    if (watchPending) return;
+    if (watchLocked()) {
+      view?.show('none');
+      return;
+    }
+    track('night_watch_start', { source, level: save.watch.level + 1 });
+    loadOwnWatch('restore');
+  }
+
+  function nextWatch(): void {
+    watchSlot = null;
+    if (watchLocked()) {
+      view?.show('none');
+      return;
+    }
+    loadOwnWatch('next');
+  }
+
+  function completeWatch(slot: Slot): void {
+    const run = slot.run;
+    const stars = run.stars();
+    const own = slot.mode === 'watch';
+    commitPlayTime();
+    let outcome!: ReturnType<typeof recordWatchSolved>;
+    saves.update((s) => {
+      outcome = recordWatchSolved(s, {
+        stars,
+        undos: run.undos,
+        hints: run.hints,
+        rareGlassId: own && slot.rare ? slot.rare.glassId : null,
+        tonight: currentNight,
+        ownRun: own,
+      });
+    });
+    saves.flush();
+    track('level_complete', {
+      ...ref(slot),
+      time_s: seconds(run.activeMs),
+      moves: run.moves,
+      undos: run.undos,
+      hints: run.hints,
+      stars,
+      attempts: run.attempts,
+    });
+    if (outcome.glassUnlocked !== null) {
+      track('cosmetic_unlock', { id: outcome.glassUnlocked, source: 'rare_lantern' });
+      platform.happytime();
+      slot.notes.push(TOASTS.rareGlass(glassById(outcome.glassUnlocked).name));
+    }
+    if (outcome.streakMended !== null) {
+      track('streak_repair', { choice: 'mended', previous: outcome.streakMended });
+      if (showsStreak) slot.notes.push(TOASTS.streakMended(outcome.streakMended));
+      repairOfferDue = false;
+    }
+    platform.gameplayStop();
+    slot.result =
+      own ? { stars, text: WATCH.result(stars, run, watchNumber(slot)) } : { stars, text: WATCH.challengeResult };
+  }
+
+  // --- A friend's challenge ----------------------------------------------------------------------------
+
+  /** Read the challenge code the game was opened with, once per code. */
+  function readChallengeLink(): boolean {
+    const code = platform.launchParams().watchCode;
+    if (code === null || code === lastChallengeCode) return false;
+    lastChallengeCode = code;
+    const key = levels.parseWatchCode(code);
+    if (key === null) {
+      port.clearChallengeLink();
+      toast(TOASTS.challengeUnreadable);
+      return false;
+    }
+    pendingChallenge = { key, code: levels.watchCode(key) };
+    return true;
+  }
+
+  function beginChallenge(entrance: Entrance, onShown?: () => void): void {
+    const challenge = pendingChallenge;
+    if (!challenge) return;
+    pendingChallenge = null;
+    // From here a reload starts the game as usual instead of replaying the challenge.
+    port.clearChallengeLink();
+    tab = 'watch';
+    playTab = 'watch';
+    badges = badges.filter((id) => id !== 'watch');
+    whenReady(() => track('night_watch_start', { source: 'challenge_link', level: challenge.key.index + 1 }));
+    requestWatch(challenge.key, 'challenge', (level) => {
+      const slot = newSlot('challenge', level, new LevelRun(level), `challenge-${challenge.code}`);
+      slot.key = challenge.key;
+      slot.spotlight = undiscovered(save, mechanicsOf(level));
+      watchSlot = slot;
+      if (tab === 'watch') present(slot, entrance);
+      onShown?.();
+    });
+    publish();
+  }
+
+  function openChallengeDone(slot: Slot): void {
+    openSheet(challengeDoneSheet(slot.run, slot.run.stars()), (action) => {
+      if (action === 'secondary') {
+        const text = challengeReplyText({ stars: slot.run.stars(), attempts: slot.run.attempts, url: platform.shareUrl() });
+        share('challenge_reply', text, false);
+      } else if (action === 'tertiary') {
+        closeSheet(() => nextWatch());
+      } else {
+        closeSheet();
+      }
+    });
+  }
+
+  // --- What the board reports --------------------------------------------------------------------------
+
+  function active(): void {
+    lastActivityAt = timers.now();
+  }
+
+  function onFirstMove(): void {
+    const slot = shownSlot();
+    if (!slot || slot.phase !== 'playing') return;
+    active();
+    noteLevelStarted(slot);
+    platform.gameplayStart();
+    if (slot.mode === 'ftue' && slot.board === 1 && !ftueFirstMoveSent) {
+      ftueFirstMoveSent = true;
+      track('ftue_step_2', { t_ms: Math.round(timers.now()) });
+    }
+  }
+
+  function onLineChanged(): void {
+    const slot = shownSlot();
+    if (!slot) return;
+    active();
+    slot.caption = null;
+    saveLine(slot);
+    publish();
+  }
+
+  function onRefused(payload: GameViewEvents['refused']): void {
+    const slot = shownSlot();
+    if (!slot || slot.phase !== 'playing') return;
+    active();
+    const text = refusalCaption(payload.reason, payload.must);
+    if (text === null) return;
+    slot.caption = { text, tone: 'notice' };
+    publish();
+  }
+
+  function complete(slot: Slot): void {
+    slot.phase = 'lit';
+    slot.caption = null;
+    session.levelsCompleted += 1;
+    if (slot.mode === 'ftue') {
+      const run = slot.run;
+      track('level_complete', {
+        ...ref(slot),
+        time_s: seconds(run.activeMs),
+        moves: run.moves,
+        undos: run.undos,
+        hints: run.hints,
+        stars: run.stars(),
+        attempts: run.attempts,
+      });
+      completeFtue(slot);
+    } else if (slot.mode === 'daily') {
+      completeDaily(slot);
+    } else {
+      completeWatch(slot);
+    }
+    invalidate();
+  }
+
+  function onComplete(): void {
+    const slot = shownSlot();
+    if (!slot || slot.phase !== 'playing' || !slot.run.complete) return;
+    active();
+    complete(slot);
+    publish();
+  }
+
+  /** The win beat is over: now the sheets and the result may come. */
+  function celebrate(slot: Slot): void {
+    if (slot.phase !== 'lit') return;
+    slot.phase = 'done';
+    for (const note of slot.notes.splice(0)) toast(note);
+    if (slot.mode === 'ftue') {
+      if (slot.board < FTUE_BOARDS) startFtue(slot.board + 1, 'next');
+      else openPrologue();
+    } else if (slot.mode === 'daily') {
+      openDailyDone(slot);
+    } else if (slot.mode === 'challenge') {
+      openChallengeDone(slot);
+    }
+    publish();
+  }
+
+  function onCelebrated(): void {
+    const slot = shownSlot();
+    if (slot) celebrate(slot);
+  }
+
+  /** A board that is complete without the canvas having played it out (restored, or solved from the debug panel). */
+  function settleCompleted(slot: Slot): void {
+    noteLevelStarted(slot);
+    complete(slot);
+    celebrate(slot);
+  }
+
+  // --- Controls ----------------------------------------------------------------------------------------
+
+  function onControl(id: ControlId, from: 'button' | 'key' = 'button'): void {
+    if (sheets.length > 0 || (tab !== 'tonight' && tab !== 'watch')) return;
+    const offered = [...state.play.controls, ...(state.play.locked ? [state.play.locked.action] : [])].find((item) => item.id === id);
+    if (!offered || offered.disabled) return;
+    const slot = shownSlot();
+
+    switch (id) {
+      case 'undo':
+        view?.undo(from);
+        return;
+      case 'restart':
+        if (slot && slot.run.line.length > 1) {
+          track('restart', { ...ref(slot), time_s: seconds(slot.run.activeMs), progress_pct: progressPct(slot.run) });
+          view?.restart();
+        }
+        return;
+      case 'hint':
+        if (slot) showHint(slot);
+        return;
+      case 'share_result':
+        if (slot) shareDaily(slot.night);
+        return;
+      case 'go_watch':
+        goTab('watch', 'done_screen');
+        return;
+      case 'go_tonight':
+        goTab('tonight');
+        return;
+      case 'next_watch':
+        sfx.ui('tap');
+        nextWatch();
+        publish();
+        return;
+      case 'challenge_friend':
+        if (slot && slot.key) {
+          const url = platform.shareUrl(levels.watchCode(slot.key));
+          const text = watchChallengeText({ stars: slot.run.stars(), url, wording: tunables.share.wording });
+          // On the portal a link that is not the game's own `#watch-` form came from the portal's invite feature.
+          share('watch_challenge', text, platform.id === 'crazygames' && url !== '' && !url.includes('#watch-'));
+        }
+        return;
+      case 'skip_watch':
+        if (slot && slot.mode === 'watch' && slot.phase === 'playing') {
+          sfx.ui('tap');
+          abandon(slot, 'skipped');
+          platform.gameplayStop();
+          saves.update((s) => recordWatchSkipped(s));
+          nextWatch();
+          publish();
+        }
+        return;
+    }
+  }
+
+  function showHint(slot: Slot): void {
+    if (slot.phase !== 'playing') return;
+    const hint = computeHint(slot.run, tunables.hint.steps);
+    if (hint === null) return;
+    sfx.ui('tap');
+    slot.run.noteHint();
+    view?.showHint(hint);
+    track('hint_used', { ...ref(slot), progress_pct: progressPct(slot.run), hint_n: slot.run.hints, kind: hint.kind });
+    slot.caption = hint.kind === 'forward' ? { text: CAPTIONS.hintForward, tone: 'calm' } : { text: CAPTIONS.hintStepBack, tone: 'notice' };
+    if (!slot.run.started) {
+      // A hint asked for before the first move is still part of this line's story.
+      saves.update((s) => {
+        if (slot.mode === 'daily') s.daily.progress = slot.run.snapshot();
+        else if (slot.mode === 'watch') s.watch.progress = slot.run.snapshot();
+      });
+    } else {
+      saveLine(slot);
+    }
+    publish();
+  }
+
+  // --- Sharing -----------------------------------------------------------------------------------------
+
+  /**
+   * One way out for every share: the system sheet where there is one, else the clipboard, else a
+   * sheet with the text to copy by hand. Closing the system sheet is the player's choice, not a
+   * failure, so nothing else is tried after it.
+   */
+  function share(type: ShareType, text: string, viaPortal: boolean): void {
+    const wording = tunables.share.wording;
+    sfx.ui('tap');
+    const sent = (method: EventProps['share_click']['method']): void =>
+      track('share_click', { type, method: viaPortal ? 'portal' : method, wording });
+    const byHand = (): void => {
+      if (destroyed) return;
+      sent('manual');
+      openSheet({ kind: 'share_fallback', title: SHARE_FALLBACK.title, body: SHARE_FALLBACK.body, text, closeLabel: SHARE_FALLBACK.close }, () =>
+        closeSheet(),
+      );
+    };
+    const copy = (): void => {
+      void port.copy(text).then((copied) => {
+        if (destroyed) return;
+        if (!copied) {
+          byHand();
+          return;
+        }
+        sent('clipboard');
+        toast(TOASTS.copied);
+      });
+    };
+    if (!platform.capabilities.webShare) {
+      copy();
+      return;
+    }
+    void port.share(text).then((outcome) => {
+      if (destroyed) return;
+      if (outcome === 'failed') copy();
+      else sent('web_share');
+    });
+  }
+
+  function shareDaily(night: number): void {
+    const result = dailyResult(save, night);
+    if (!result) return;
+    const text = dailyShareText({
+      night,
+      lanterns: result.lanterns,
+      stars: result.stars,
+      attempts: result.attempts,
+      url: platform.shareUrl(),
+      wording: tunables.share.wording,
+    });
+    share('daily_result', text, false);
+  }
+
+  // --- Streak ------------------------------------------------------------------------------------------
+
+  function announceFreeze(used: number, streak: StreakState): void {
+    whenReady(() => {
+      track('streak_freeze_used', { count: used, streak: streak.current, freezes_left: streak.freezes });
+      if (showsStreak) toast(TOASTS.freezeUsed(used, streak.current));
+    });
+  }
+
+  /** Settle the nights missed before tonight: spend freezes, or let the streak rest. */
+  function settleStreak(): void {
+    if (lateDailyPending()) return;
+    const settled = reconcileStreak(save.streak, currentNight, tunables.streak);
+    if (settled.freezesUsed === 0 && !settled.broke) return;
+    saves.update((s) => {
+      s.streak = settled.streak;
+    });
+    invalidate();
+    if (settled.freezesUsed > 0) announceFreeze(settled.freezesUsed, settled.streak);
+    if (settled.broke && settled.streak.broken) repairOfferDue = true;
+  }
+
+  /** The repair sheet opens by itself once per break, at a quiet moment: never over a line in progress. */
+  function offerRepair(): void {
+    if (!repairOfferDue || !ready || bare || hidden || sheets.length > 0) return;
+    if (repairPending(save.streak, tunables.streak) === null) {
+      repairOfferDue = false;
+      return;
+    }
+    const slot = shownSlot();
+    if (slot && (slot.phase === 'lit' || (slot.phase === 'playing' && slot.run.line.length > 1))) return;
+    repairOfferDue = false;
+    openRepair();
+  }
+
+  function openRepair(): void {
+    const broken = repairPending(save.streak, tunables.streak);
+    if (!broken || sheets.length > 0) return;
+    openSheet(streakRepairSheet(save.streak), (action) => {
+      if (action === 'primary') {
+        closeSheet(() => goTab('watch', 'streak_repair'));
+      } else if (action === 'secondary') {
+        saves.update((s) => {
+          s.streak = startFresh(s.streak);
+        });
+        track('streak_repair', { choice: 'fresh', previous: broken.previous });
+        toast(TOASTS.streakFresh(Math.max(save.streak.best, broken.previous)));
+        invalidate();
+        closeSheet();
+      } else {
+        closeSheet();
+      }
+    });
+  }
+
+  // --- Reminders ---------------------------------------------------------------------------------------
+
+  function syncReminders(): void {
+    const { enabled, hour, minute } = save.settings.reminders;
+    reminders.sync({ enabled, hour, minute, lastCompletedNight: lastLitNight(save) });
+  }
+
+  function openReminderOffer(): void {
+    const capability = reminders.capability();
+    saves.update((s) => recordReminderPrompt(s, clock.now()));
+    track('notif_prompt_shown', { dailies: dailiesLit(save), capability });
+    openSheet(reminderSheet(save, capability), (action, value) => {
+      if (action === 'primary') {
+        const time = parseTime(value ?? '') ?? { hour: save.settings.reminders.hour, minute: save.settings.reminders.minute };
+        // Still inside the tap: the browser's own permission dialog and the file download both need it.
+        switchRemindersOn(time, true);
+        closeSheet();
+      } else {
+        declineReminders();
+        closeSheet();
+      }
+    });
+  }
+
+  function declineReminders(): void {
+    saves.update((s) => recordReminderDecision(s, 'declined', clock.now()));
+    track('notif_prompt_declined', { dailies: dailiesLit(save) });
+  }
+
+  function switchRemindersOn(time: { hour: number; minute: number }, fromOffer: boolean): void {
+    const capability = reminders.capability();
+    let fileSaved = true;
+    if (capability === 'calendar') {
+      const file = reminders.calendarFile(time.hour, time.minute);
+      fileSaved = file !== null && port.download(file, REMINDER.calendarFilename);
+    }
+    void reminders.enable(time.hour, time.minute).then((answer) => {
+      if (destroyed) return;
+      if (answer === 'enabled' && fileSaved) {
+        const wasOn = save.settings.reminders.enabled;
+        saves.update((s) => recordReminderDecision(s, 'accepted', clock.now(), time));
+        if (fromOffer) track('notif_prompt_accepted', { hour: time.hour, capability });
+        if (!wasOn) track('settings_change', { key: 'reminders', value: 'on' });
+        syncReminders();
+        const at = formatTime(time.hour, time.minute);
+        toast(capability === 'calendar' ? TOASTS.calendarSaved : capability === 'exact' ? TOASTS.reminderExact(at) : TOASTS.reminderSet(at));
+      } else {
+        if (fromOffer) declineReminders();
+        toast(!fileSaved ? TOASTS.calendarFailed : answer === 'denied' ? TOASTS.reminderDenied : TOASTS.reminderUnsupported);
+      }
+      invalidate();
+      publish();
+    });
+  }
+
+  function switchRemindersOff(): void {
+    if (!save.settings.reminders.enabled) return;
+    saves.update((s) => {
+      s.settings.reminders.enabled = false;
+    });
+    void reminders.disable();
+    syncReminders();
+    track('settings_change', { key: 'reminders', value: 'off' });
+    toast(TOASTS.reminderOff);
+    invalidate();
+  }
+
+  function setReminderTime(text: string): void {
+    const time = parseTime(text);
+    const current = save.settings.reminders;
+    if (!time || (time.hour === current.hour && time.minute === current.minute)) return;
+    saves.update((s) => {
+      s.settings.reminders.hour = time.hour;
+      s.settings.reminders.minute = time.minute;
+    });
+    syncReminders();
+    track('settings_change', { key: 'reminders', value: formatTime(time.hour, time.minute) });
+    invalidate();
+  }
+
+  // --- Wellbeing ---------------------------------------------------------------------------------------
+
+  function openSurvey(): void {
+    openSheet(surveySheet(), (action, value) => {
+      const answer = action === 'primary' && (value === 'yes' || value === 'unsure' || value === 'no') ? value : 'skipped';
+      saves.update((s) => recordSurvey(s, answer, clock.now()));
+      track('wellbeing_survey', { answer });
+      if (answer === 'no') toast(TOASTS.surveyNo);
+      else if (answer !== 'skipped') toast(TOASTS.surveyThanks);
+      closeSheet();
+    });
+  }
+
+  function commitPlayTime(): void {
+    if (uncommittedPlayMs <= 0) return;
+    const ms = Math.round(uncommittedPlayMs);
+    uncommittedPlayMs = 0;
+    saves.update((s) => addPlayTime(s, ms, clock.now()));
+  }
+
+  function tick(): void {
+    const now = timers.now();
+    const elapsed = now - lastTickAt;
+    lastTickAt = now;
+    if (destroyed || hidden || !ready) return;
+
+    if (elapsed > 0 && elapsed <= MAX_TICK_MS && now - lastActivityAt <= IDLE_AFTER_MS) {
+      uncommittedPlayMs += elapsed;
+      session.playMs += elapsed;
+      const slot = shownSlot();
+      // A board under a sheet cannot be played, so its clock rests.
+      if (slot && slot.phase === 'playing' && sheets.length === 0) slot.run.tick(elapsed);
+      if (uncommittedPlayMs >= PLAY_COMMIT_MS) commitPlayTime();
+      if (breakNoteDue(session.playMs, session.breakNoteShown, tunables.wellbeing)) {
+        session.breakNoteShown = true;
+        toast(TOASTS.breakNote(tunables.wellbeing.breakReminderMinutes));
+      }
+    }
+    if (now >= nextNightCheckAt) {
+      nextNightCheckAt = now + NIGHT_CHECK_MS;
+      checkNight();
+    }
+    if (debugShown && now >= nextDebugAt) {
+      nextDebugAt = now + DEBUG_REFRESH_MS;
+      refreshDebug();
+      publish();
+    }
+  }
+
+  // --- A new night -------------------------------------------------------------------------------------
+
+  /**
+   * Has the night changed? A line in progress is left alone and still counts for its own night; an
+   * untouched or finished board gives way to the new night's puzzle.
+   */
+  function checkNight(): void {
+    const night = nightAt(clock.now());
+    if (night === currentNight) {
+      nightCheckDue = false;
+      return;
+    }
+    if (sheets.length > 0 || (tonightSlot !== null && tonightSlot.phase === 'lit')) {
+      nightCheckDue = true;
+      return;
+    }
+    nightCheckDue = false;
+    const forwards = night > currentNight;
+    currentNight = night;
+
+    const slot = tonightSlot;
+    if (slot && slot.mode === 'daily') {
+      if (forwards && slot.phase === 'playing' && slot.run.line.length > 1) {
+        if (!slot.toldOfNewNight) {
+          slot.toldOfNewNight = true;
+          toast(TOASTS.newNightKept);
+        }
+      } else {
+        abandon(slot, 'left');
+        if (slot.phase === 'playing') {
+          saves.update((s) => {
+            s.daily.progress = null;
+          });
+        }
+        tonightSlot = null;
+        toast(TOASTS.newNight);
+        if (tab === 'tonight') loadTonight('next');
+      }
+    } else if (!slot && !bare) {
+      toast(TOASTS.newNight);
+    }
+
+    settleStreak();
+    invalidate();
+    publish();
+    offerRepair();
+  }
+
+  // --- Tabs --------------------------------------------------------------------------------------------
+
+  /** The same `justLit` for a whole visit: the map plays a house's lighting once and is not cut short by a later update. */
+  function pushIsland(): void {
+    const currentLook = boardLook(save, tunables, prefersReducedMotion());
+    view?.setIsland({
+      lit: Math.min(save.chapter.houses, GAME.chapterLength),
+      total: GAME.chapterLength,
+      glass: currentLook.glass,
+      justLit: islandJustLit,
+      towerLit: save.chapter.houses >= GAME.chapterLength,
+      selected: islandSelected,
+      highContrast: currentLook.highContrast,
+      reduceMotion: currentLook.reduceMotion,
+    });
+  }
+
+  function goTab(next: TabId, source: NightWatchSource = 'tab'): void {
+    if (bare || !ready) return;
+    if (next === tab && !(next === 'watch' && pendingChallenge)) return;
+    const leaving = shownSlot();
+    if (leaving && leaving.phase === 'playing' && leaving.run.started) platform.gameplayStop();
+    commitPlayTime();
+    sfx.ui('tap');
+    tab = next;
+    islandSelected = null;
+    islandJustLit = null;
+    badges = badges.filter((id) => id !== next);
+    invalidate();
+
+    if (next === 'tonight') {
+      playTab = 'tonight';
+      if (tonightSlot) present(tonightSlot, 'restore');
+      else loadTonight('restore');
+    } else if (next === 'watch') {
+      playTab = 'watch';
+      enterWatch(source);
+    } else if (next === 'island') {
+      islandJustLit = houseJustLit;
+      houseJustLit = null;
+      pushIsland();
+      view?.show('island');
+      track('map_view', { houses_lit: save.chapter.houses });
+    } else {
+      view?.show('none');
+    }
+    publish();
+    offerRepair();
+  }
+
+  function selectHouse(house: number | null): void {
+    if (tab !== 'island') return;
+    islandSelected = house !== null && Number.isInteger(house) && house >= 1 && house <= GAME.chapterLength ? house : null;
+    if (islandSelected !== null) sfx.ui('tap');
+    pushIsland();
+    invalidate();
+    publish();
+  }
+
+  // --- Journal -----------------------------------------------------------------------------------------
+
+  function onPageRead(intent: Extract<Intent, { type: 'page_read' }>): void {
+    track('journal_page_view', { id: intent.id, read_time_s: seconds(intent.readMs), source: intent.source, expanded: intent.expanded });
+    const page = intent.id === 'prologue' ? 0 : /^page-(\d+)$/.test(intent.id) ? Number(intent.id.slice('page-'.length)) : null;
+    if (page === null) return;
+    let fresh = false;
+    saves.update((s) => {
+      fresh = markPageRead(s, page);
+    });
+    if (fresh) invalidate();
+  }
+
+  // --- Settings ----------------------------------------------------------------------------------------
+
+  function applySettings(): void {
+    const settings = save.settings;
+    sfx.configure({ sound: settings.sound, ambience: settings.ambience, muted: portalMuted });
+    haptics.configure({ enabled: settings.haptics });
+    analytics.setEnabled(settings.analytics);
+  }
+
+  /** The look changed (glass, contrast, motion): the canvas and the body classes follow. */
+  function applyLook(): void {
+    view?.setLook(boardLook(save, tunables, prefersReducedMotion()));
+    if (tab === 'island') pushIsland();
+    invalidate();
+  }
+
+  function onSetting(key: SettingKey, on: boolean): void {
+    const settings = save.settings;
+    let value: string;
+    switch (key) {
+      case 'sound':
+        if (settings.sound === on) return;
+        saves.update((s) => {
+          s.settings.sound = on;
+        });
+        value = on ? 'on' : 'off';
+        break;
+      case 'ambience':
+        if (settings.ambience === on) return;
+        saves.update((s) => {
+          s.settings.ambience = on;
+        });
+        value = on ? 'on' : 'off';
+        break;
+      case 'haptics':
+        if (settings.haptics === on) return;
+        saves.update((s) => {
+          s.settings.haptics = on;
+        });
+        value = on ? 'on' : 'off';
+        break;
+      case 'contrast':
+        if ((settings.contrast === 'high') === on) return;
+        saves.update((s) => {
+          s.settings.contrast = on ? 'high' : 'normal';
+        });
+        value = on ? 'high' : 'normal';
+        break;
+      case 'text_size':
+        if ((settings.textSize === 'large') === on) return;
+        saves.update((s) => {
+          s.settings.textSize = on ? 'large' : 'standard';
+        });
+        value = on ? 'large' : 'standard';
+        break;
+      case 'reduce_motion':
+        // The switch shows the effective value; a tap always stores an explicit choice.
+        if (settings.reduceMotion === on) return;
+        saves.update((s) => {
+          s.settings.reduceMotion = on;
+        });
+        value = on ? 'on' : 'off';
+        break;
+      case 'analytics':
+        if (settings.analytics === on) return;
+        saves.update((s) => {
+          s.settings.analytics = on;
+        });
+        value = on ? 'on' : 'off';
+        break;
+    }
+    // Applied before the event is sent: switching statistics off must stop this very event from leaving.
+    applySettings();
+    applyLook();
+    sfx.ui('toggle');
+    track('settings_change', { key, value });
+    publish();
+  }
+
+  function onEquipGlass(id: string): void {
+    if (save.cosmetics.equipped === id) return;
+    let worn = false;
+    saves.update((s) => {
+      worn = equipGlass(s, id);
+    });
+    if (!worn) return;
+    applyLook();
+    sfx.ui('toggle');
+    track('settings_change', { key: 'glass', value: id });
+    publish();
+  }
+
+  // --- Starting, and starting over -----------------------------------------------------------------------
+
+  /** Choose and show the first screen. `onShown` runs once its board is in the canvas. */
+  function firstScreen(entrance: Entrance, onShown: () => void): void {
+    readChallengeLink();
+    if (!save.ftue.done) {
+      if (tunables.ftue.enabled && save.ftue.boardsDone < FTUE_BOARDS) {
+        bare = true;
+        tab = 'tonight';
+        playTab = 'tonight';
+        startFtue(save.ftue.boardsDone + 1, entrance);
+        onShown();
+        return;
+      }
+      saves.update((s) => {
+        s.ftue.done = true;
+        s.ftue.skipped = !tunables.ftue.enabled;
+      });
+    }
+    bare = false;
+    if (pendingChallenge) {
+      beginChallenge(entrance, onShown);
+      return;
+    }
+    tab = 'tonight';
+    playTab = 'tonight';
+    loadTonight(entrance);
+    onShown();
+  }
+
+  function sendSessionStart(source: string): void {
+    track('session_start', {
+      session_n: session.n,
+      days_since_install: session.daysSinceInstall,
+      platform: platform.id,
+      installed: platform.launchParams().source === 'installed',
+      source,
+    });
+    for (const [key, variant] of Object.entries(config.variants)) track('experiment_exposure', { key, variant });
+  }
+
+  /** The first board is in the canvas and takes input. */
+  function markReady(): void {
+    if (ready) return;
+    ready = true;
+    const launch = platform.launchParams();
+    platform.loadingStop();
+    track('load_time', { ms: Math.round(timers.now()), cached: port.servedByWorker() });
+    sendSessionStart(launch.source);
+    if (launch.fromNotification) track('notif_open', { day: currentNight });
+    for (const run of readyQueue.splice(0)) run();
+    if (saves.loaded.future) toast(TOASTS.newerSave);
+    lastTickAt = timers.now();
+    active();
+    invalidate();
+    publish();
+    resolveReady();
+    offerRepair();
+  }
+
+  function boot(): void {
+    if (destroyed || ready) return;
+    firstScreen('first', markReady);
+    publish();
+  }
+
+  function eraseProgress(): void {
+    const remindersWereOn = save.settings.reminders.enabled;
+    commitPlayTime();
+    saves.erase();
+    let counted = { session: 1, daysSinceInstall: 0 };
+    saves.update((s) => {
+      counted = noteSessionStart(s, clock.now());
+      // The same experiment arms as before: this session's tunables do not change mid-play.
+      s.ab = { ...config.variants };
+    });
+    session = newSession(counted.session, counted.daysSinceInstall);
+
+    watchTicket += 1;
+    tonightSlot = null;
+    watchSlot = null;
+    watchPending = null;
+    watchSlow = false;
+    pendingChallenge = null;
+    sheets.length = 0;
+    toasts.length = 0;
+    badges = [];
+    islandSelected = null;
+    houseJustLit = null;
+    islandJustLit = null;
+    firstNightCaption = false;
+    repairOfferDue = false;
+    nightCheckDue = false;
+    ftueFirstMoveSent = false;
+    uncommittedPlayMs = 0;
+    currentNight = nightAt(clock.now());
+
+    applySettings();
+    applyLook();
+    if (remindersWereOn) void reminders.disable();
+    syncReminders();
+    view?.setInputEnabled(true);
+    firstScreen('next', () => {
+      if (!bare) toast(TOASTS.erased);
+    });
+    invalidate();
+    publish();
+    saves.flush();
+  }
+
+  // --- Debug mode and the test hook ----------------------------------------------------------------------
+
+  function refreshDebug(): void {
+    const slot = shownSlot();
+    const level = slot?.level;
+    const variants = Object.entries(config.variants).map(([key, variant]) => `${key}=${variant}`);
+    debug = {
+      night: currentNight,
+      dayOffset: clock.dayOffset(),
+      level: level ? `${level.id} · ${level.w}x${level.h} · seed ${level.seed}` : DEBUG.noLevel,
+      grade: level ? `${level.grade.tier} · difficulty ${level.grade.difficulty} · ${level.grade.casualWins}/${level.grade.playouts} casual wins` : '',
+      variants: variants.length > 0 ? variants.join(' ') : DEBUG.noVariants,
+      sinks: analytics.sinks().join(', '),
+      fps: view ? view.fps() : 0,
+      events: analytics.recent(),
+    };
+  }
+
+  function moveClock(days: number): void {
+    clock.setDayOffset(days);
+    checkNight();
+    invalidate();
+    publish();
+  }
+
+  /** Finish the board on screen with its reference solution, then do everything a real finish does. */
+  function solve(): void {
+    const slot = shownSlot();
+    if (!slot || slot.phase !== 'playing' || slot.review || sheets.length > 0) return;
+    const run = slot.run;
+    // Straight to the keeper without counting an undo: this is the debug panel, not the player.
+    while (run.line.pop()) {
+      /* keep stepping back */
+    }
+    for (const cell of slot.level.solution.slice(1)) run.step(cell);
+    if (!run.complete) return;
+    showBoard(slot, 'restore');
+    settleCompleted(slot);
+    publish();
+  }
+
+  function unlockAll(): void {
+    saves.update((s) => {
+      s.ftue.done = true;
+      s.chapter.pages = GAME.chapterLength;
+      s.chapter.houses = GAME.chapterLength;
+      for (const mechanic of MECHANICS) discover(s, mechanic, clock.now());
+      for (const glass of GLASSES) if (!s.cosmetics.owned.includes(glass.id)) s.cosmetics.owned.push(glass.id);
+    });
+    if (tab === 'island') pushIsland();
+    invalidate();
+  }
+
+  function onDebug(action: DebugAction): void {
+    if (!debugMode) return;
+    switch (action) {
+      case 'day_plus':
+        moveClock(clock.dayOffset() + 1);
+        break;
+      case 'day_minus':
+        moveClock(clock.dayOffset() - 1);
+        break;
+      case 'day_reset':
+        moveClock(0);
+        break;
+      case 'solve':
+        solve();
+        break;
+      case 'reset_save':
+        eraseProgress();
+        break;
+      case 'unlock_all':
+        unlockAll();
+        break;
+      case 'toggle':
+        debugShown = !debugShown;
+        break;
+    }
+    refreshDebug();
+    publish();
+  }
+
+  function testApi(): TestApi {
+    return {
+      ready: readyPromise,
+      state: () => state,
+      level: () => shownSlot()?.level ?? null,
+      path: () => shownSlot()?.run.line.path.slice() ?? [],
+      cellCenter: (cell) => (view ? view.cellCenter(cell) : null),
+      events: () => analytics.recent(),
+      setDayOffset: (days) => moveClock(days),
+      solve,
+      save: () => JSON.parse(JSON.stringify(save)) as typeof save,
+    };
+  }
+
+  // --- Intents -------------------------------------------------------------------------------------------
+
+  function onSheet(action: SheetAction, value: string | undefined): void {
+    const top = sheets[sheets.length - 1];
+    if (top) top.act(action, value);
+  }
+
+  function dispatch(intent: Intent): void {
+    if (destroyed || !ready) return;
+    active();
+    switch (intent.type) {
+      case 'tab':
+        if (sheets.length === 0) goTab(intent.tab);
+        break;
+      case 'control':
+        onControl(intent.id);
+        break;
+      case 'sheet':
+        onSheet(intent.action, intent.value);
+        break;
+      case 'page_read':
+        onPageRead(intent);
+        break;
+      case 'setting':
+        onSetting(intent.key, intent.on);
+        break;
+      case 'reminder_toggle':
+        if (intent.on) switchRemindersOn({ hour: save.settings.reminders.hour, minute: save.settings.reminders.minute }, false);
+        else switchRemindersOff();
+        break;
+      case 'reminder_time':
+        setReminderTime(intent.time);
+        break;
+      case 'reminder_calendar':
+        switchRemindersOn({ hour: save.settings.reminders.hour, minute: save.settings.reminders.minute }, false);
+        break;
+      case 'equip_glass':
+        onEquipGlass(intent.id);
+        break;
+      case 'streak_chip':
+        openRepair();
+        break;
+      case 'house':
+        selectHouse(intent.house);
+        break;
+      case 'share_game':
+        share('game_link', gameLinkText(platform.shareUrl()), false);
+        break;
+      case 'install':
+        void platform.promptInstall().then((accepted) => {
+          if (destroyed) return;
+          if (accepted) toast(TOASTS.installed);
+          invalidate();
+          publish();
+        });
+        break;
+      case 'erase_progress':
+        eraseProgress();
+        break;
+      case 'toast_action':
+        if (state.toast) toasts.shift()?.run?.();
+        break;
+      case 'toast_dismiss':
+        if (state.toast) toasts.shift();
+        break;
+      case 'debug':
+        onDebug(intent.action);
+        break;
+    }
+    publish();
+  }
+
+  // --- The page ------------------------------------------------------------------------------------------
+
+  function pageHidden(): void {
+    if (destroyed || hidden) return;
+    hidden = true;
+    hiddenAt = realNow();
+    session.visibleMs += Math.max(0, timers.now() - session.visibleSince);
+    commitPlayTime();
+    if (ready) {
+      for (const slot of [tonightSlot, watchSlot]) {
+        if (!slot) continue;
+        saveLine(slot);
+        abandon(slot, 'session_end');
+      }
+      platform.gameplayStop();
+      track('session_end', {
+        duration_s: Math.round(session.visibleMs / 1000),
+        levels_completed: session.levelsCompleted,
+        levels_started: session.levelsStarted,
+      });
+    }
+    saves.flush();
+    analytics.flush();
+    view?.show('none');
+  }
+
+  function pageVisible(): void {
+    if (destroyed || !hidden) return;
+    hidden = false;
+    const away = realNow() - hiddenAt;
+    session.visibleSince = timers.now();
+    lastTickAt = timers.now();
+    active();
+    if (!ready) return;
+
+    if (away > GAME.sessionGapMs) {
+      let counted = { session: session.n + 1, daysSinceInstall: session.daysSinceInstall };
+      saves.update((s) => {
+        counted = noteSessionStart(s, clock.now());
+      });
+      session = newSession(counted.session, counted.daysSinceInstall);
+      sendSessionStart('resume');
+    }
+
+    checkNight();
+    if (tab === 'island') {
+      view?.show('island');
+    } else if (shownSlot()) {
+      view?.show('board');
+    }
+    invalidate();
+    publish();
+    offerRepair();
+  }
+
+  function reportError(message: string, where: string): void {
+    if (destroyed || session.errors >= MAX_ERRORS_PER_SESSION) return;
+    session.errors += 1;
+    const firstLine = String(message).split('\n')[0] ?? '';
+    track('error', { message: firstLine.slice(0, ERROR_MESSAGE_MAX), where });
+  }
+
+  // --- Wiring --------------------------------------------------------------------------------------------
+
+  const unsubscribes: Array<() => void> = [];
+
+  function start(gameView: GameView): void {
+    if (view || destroyed) return;
+    view = gameView;
+    unsubscribes.push(
+      gameView.on('ready', () => {
+        viewReady = true;
+        boot();
+      }),
+      gameView.on('first_move', onFirstMove),
+      gameView.on('step', onLineChanged),
+      gameView.on('undo', onLineChanged),
+      gameView.on('refused', onRefused),
+      gameView.on('stuck', () => publish()),
+      gameView.on('complete', onComplete),
+      gameView.on('celebrated', onCelebrated),
+      gameView.on('house', (payload) => {
+        active();
+        selectHouse(payload.house);
+      }),
+    );
+
+    // In the background: none of this may hold up the first board.
+    void platform.init().then(() => {
+      if (destroyed || !readChallengeLink()) return;
+      // A portal hands its invite code over late. If the game is already past its first screen, say so quietly.
+      if (!ready || bare) return;
+      if (tab === 'watch') {
+        beginChallenge('next');
+      } else {
+        badges = Array.from(new Set<TabId>([...badges, 'watch']));
+        toast(TOASTS.challengeWaiting);
+      }
+      publish();
+    });
+    void config.refresh();
+    if (save.watch.progress === null) {
+      levels.prefetchWatch({
+        seedBase: save.watch.seedBase,
+        index: save.watch.level,
+        mechanics: discoveredMechanics(save),
+        curve: tunables.watch.curve,
+      });
+    }
+  }
+
+  function destroy(): void {
+    if (destroyed) return;
+    commitPlayTime();
+    saves.flush();
+    destroyed = true;
+    stopTicking();
+    for (const unsubscribe of unsubscribes.splice(0)) unsubscribe();
+    listeners.clear();
+    view = null;
+  }
+
+  // Before the first board: tell the portal, apply the saved settings, settle the streak.
+  platform.loadingStart();
+  applySettings();
+  syncReminders();
+  const context: Record<string, string> = { app_version: GAME.version, platform: platform.id };
+  for (const [key, variant] of Object.entries(config.variants)) context[`ab_${key}`] = variant;
+  analytics.setContext(context);
+  settleStreak();
+
+  platform.onMuteChange((muted) => {
+    portalMuted = muted;
+    applySettings();
+  });
+  platform.onInstallAvailable(() => {
+    invalidate();
+    publish();
+  });
+  platform.onUpdateReady((apply) => {
+    toast(TOASTS.updateReady, {
+      label: TOASTS.updateAction,
+      run: () => {
+        commitPlayTime();
+        saves.flush();
+        apply();
+      },
+    });
+  });
+
+  const stopTicking = timers.every(tick, TICK_MS);
+  if (debugMode) refreshDebug();
+  state = compose();
+
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    dispatch,
+    start,
+    shortcut(key: Shortcut): void {
+      if (destroyed || !ready || !viewReady) return;
+      active();
+      onControl(key, 'key');
+      publish();
+    },
+    pageHidden,
+    pageVisible,
+    reportError,
+    testApi,
+    destroy,
+  };
+}
