@@ -85,8 +85,9 @@ export function paintSwell(ctx: Ctx, layout: IslandLayout, look: IslandLook): vo
   const cellW = 44;
   const cellH = 26;
   ctx.lineCap = 'round';
-  ctx.lineWidth = thin(look, unit * 0.9);
-  ctx.strokeStyle = rgba(mix(look.palette.seaSoft, look.palette.slateLight, look.highContrast ? 0.9 : 0.6), 0.9);
+  // The swell stays faint in high contrast too: it is decoration, and must not compete with the marks that matter.
+  ctx.lineWidth = Math.max(look.px, unit * 0.9);
+  ctx.strokeStyle = rgba(mix(look.palette.seaSoft, look.palette.slateLight, look.highContrast ? 0.5 : 0.7), 0.95);
   const firstColumn = Math.floor(-ox / unit / cellW);
   const lastColumn = Math.ceil((width - ox) / unit / cellW);
   const firstRow = Math.floor(-oy / unit / cellH);
@@ -213,10 +214,27 @@ function paintTufts(ctx: Ctx, layout: IslandLayout, look: IslandLook): void {
   }
 }
 
+/** Width of the path's dots and of the core of the line of light, pixels. */
+function pathWidth(look: IslandLook, unit: number): number {
+  return Math.max(look.px * 1.6, unit * 1.9) * (look.highContrast ? 1.25 : 1);
+}
+
+/** The halo round the line of light, widest first: [width as a multiple of pathWidth, alpha]. */
+const LIT_PATH_LAYERS: readonly (readonly [number, number])[] = [
+  [4.2, 0.1],
+  [2.4, 0.2],
+  [1, 1],
+];
+
+/** How far the halo of the line of light spreads to each side of the path, pixels. */
+export function litPathReach(look: IslandLook, unit: number): number {
+  return (pathWidth(look, unit) * LIT_PATH_LAYERS[0]![0]) / 2;
+}
+
 function paintPath(ctx: Ctx, layout: IslandLayout, look: IslandLook, pathLit: number): void {
   const { unit, path, pathLen } = layout;
   const total = pathLen[pathLen.length - 1]!;
-  const width = Math.max(look.px * 1.6, unit * 1.9) * (look.highContrast ? 1.25 : 1);
+  const width = pathWidth(look, unit);
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
@@ -233,18 +251,13 @@ function paintPath(ctx: Ctx, layout: IslandLayout, look: IslandLook, pathLit: nu
   paintLitPath(ctx, sliceAlong(path, pathLen, 0, pathLit), look, unit);
 }
 
-/** A stretch of the line of light: a soft halo with a solid core. Also used to grow the newest stretch. */
+/** A stretch of the line of light: a soft halo with a solid core. */
 export function paintLitPath(ctx: Ctx, stretch: Pt[], look: IslandLook, unit: number): void {
   if (stretch.length < 2) return;
-  const width = Math.max(look.px * 1.6, unit * 1.9) * (look.highContrast ? 1.25 : 1);
+  const width = pathWidth(look, unit);
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  const layers: [number, number][] = [
-    [4.2, 0.1],
-    [2.4, 0.2],
-    [1, 1],
-  ];
-  for (const [scale, alpha] of layers) {
+  for (const [scale, alpha] of LIT_PATH_LAYERS) {
     ctx.strokeStyle = rgba(look.glass, alpha);
     ctx.lineWidth = width * scale;
     trace(ctx, stretch, false);
@@ -318,6 +331,12 @@ function paintQuay(ctx: Ctx, layout: IslandLayout, look: IslandLook): void {
 
 // --- Houses -------------------------------------------------------------------------------------
 
+/** Centre of a house's window: where its light comes from. */
+export function windowPoint(house: HouseSpot): Pt {
+  const side = house.flip ? -1 : 1;
+  return { x: house.x - side * house.size * 0.08, y: house.y + house.size * (house.variant === 2 ? 0.18 : 0.22) };
+}
+
 /** The pool of light a lit house throws on the ground. Painted under every house. */
 export function paintHousePool(ctx: Ctx, house: HouseSpot, look: IslandLook): void {
   glow(ctx, house.x, house.y + house.size * 0.36, house.size * 1.75, look.glass, 0.4, 0.6);
@@ -340,12 +359,14 @@ export function paintHouse(ctx: Ctx, house: HouseSpot, look: IslandLook, lit: bo
   const overhang = halfBody + s * 0.09;
   const line = thin(look, s * 0.065);
 
+  // In high contrast a dark house gets the dimmer of the two bright outlines, so that the lit
+  // houses still stand out from it.
   const outline = lit
-    ? rgba(mix(look.glass, fog, 0.15), 1)
+    ? rgba(mix(look.glass, fog, look.highContrast ? 0.3 : 0.15), 1)
     : look.highContrast
-      ? rgba(fog, 0.95)
+      ? rgba(fogDim, 1)
       : rgba(fogDim, 0.78);
-  const wall = lit ? mix(slateDeep, look.glass, 0.2) : mix(slateDeep, 0x000000, 0.25);
+  const wall = lit ? mix(slateDeep, look.glass, look.highContrast ? 0.34 : 0.2) : mix(slateDeep, 0x000000, 0.25);
   const roof = lit ? mix(slate, look.glass, 0.34) : mix(slateDeep, slateLight, 0.3);
 
   ctx.lineJoin = 'round';
@@ -376,8 +397,9 @@ export function paintHouse(ctx: Ctx, house: HouseSpot, look: IslandLook, lit: bo
   ctx.stroke();
 
   const pane = s * 0.27;
-  const paneX = x - side * s * 0.08 - pane / 2;
-  const paneY = eaves + (ground - eaves) * 0.5 - pane / 2;
+  const window = windowPoint(house);
+  const paneX = window.x - pane / 2;
+  const paneY = window.y - pane / 2;
   if (lit) {
     ctx.fillStyle = rgba(look.glass, 1);
     ctx.fillRect(paneX, paneY, pane, pane);
@@ -385,23 +407,24 @@ export function paintHouse(ctx: Ctx, house: HouseSpot, look: IslandLook, lit: bo
     ctx.fillRect(paneX + pane * 0.25, paneY + pane * 0.25, pane * 0.5, pane * 0.5);
     ctx.strokeStyle = rgba(look.glass, look.highContrast ? 1 : 0.92);
     ctx.lineWidth = thin(look, s * 0.075);
-    const reach = s * 0.26;
-    const gap = s * 0.14;
+    // Rays fan out from a point just over the ridge; they start clear of the roof.
+    const near = s * 0.2;
+    const far = s * 0.46;
     for (const [dx, dy] of [
       [0, -1],
-      [-0.74, -0.67],
-      [0.74, -0.67],
+      [-0.78, -0.62],
+      [0.78, -0.62],
     ] as const) {
       ctx.beginPath();
-      ctx.moveTo(x + dx * gap * 1.6, ridge + dy * gap - (dx === 0 ? 0 : -s * 0.12));
-      ctx.lineTo(x + dx * (gap * 1.6 + reach), ridge + dy * (gap + reach) - (dx === 0 ? 0 : -s * 0.12));
+      ctx.moveTo(x + dx * near, ridge + dy * near);
+      ctx.lineTo(x + dx * far, ridge + dy * far);
       ctx.stroke();
     }
   } else {
     ctx.fillStyle = rgba(mix(slateDeep, 0x000000, 0.5), 1);
     ctx.fillRect(paneX, paneY, pane, pane);
     ctx.lineWidth = thin(look, s * 0.05);
-    ctx.strokeStyle = look.highContrast ? rgba(fog, 0.95) : rgba(fogDim, 0.7);
+    ctx.strokeStyle = look.highContrast ? rgba(fogDim, 1) : rgba(fogDim, 0.7);
     ctx.strokeRect(paneX, paneY, pane, pane);
   }
 }
@@ -440,7 +463,8 @@ function paintTower(ctx: Ctx, layout: IslandLayout, look: IslandLook, lit: boole
   const lampTop = y - h * 0.88;
 
   if (lit) {
-    glow(ctx, lamp.x, lamp.y, h * 1.25, look.glass, 0.5);
+    // The wide glow is flattened so that it fades out before the top of the chart.
+    glow(ctx, lamp.x, lamp.y, h * 1.1, look.glass, 0.5, 0.6);
     glow(ctx, lamp.x, lamp.y, h * 0.42, look.glass, 0.55);
   }
 
@@ -555,22 +579,27 @@ export function paintIsland(ctx: Ctx, layout: IslandLayout, look: IslandLook, pr
 
 // --- Small textures for the moving parts ----------------------------------------------------------
 
-/** A white round glow filling a `size` x `size` canvas. The scene tints it with the glass colour. */
-export function paintGlowSprite(ctx: Ctx, size: number): void {
+/**
+ * The textures below carry their colour themselves instead of being tinted by the renderer, so
+ * that they look the same wherever tinting is unavailable (the Canvas renderer).
+ */
+
+/** A round glow of `color` filling a `size` x `size` canvas. */
+export function paintGlowSprite(ctx: Ctx, size: number, color: number): void {
   ctx.clearRect(0, 0, size, size);
-  glow(ctx, size / 2, size / 2, size / 2, WHITE, 1);
+  glow(ctx, size / 2, size / 2, size / 2, color, 1);
 }
 
 /**
- * A white beam of light on a `width` x `height` canvas: it starts at the middle of the left edge,
+ * A beam of light on a `width` x `height` canvas: it starts at the middle of the left edge,
  * widens to the right and fades with distance. Nested wedges give it a soft edge.
  */
-export function paintBeamSprite(ctx: Ctx, width: number, height: number): void {
+export function paintBeamSprite(ctx: Ctx, width: number, height: number, color: number): void {
   ctx.clearRect(0, 0, width, height);
   const fade = ctx.createLinearGradient(0, 0, width, 0);
-  fade.addColorStop(0, 'rgba(255,255,255,0.5)');
-  fade.addColorStop(0.5, 'rgba(255,255,255,0.2)');
-  fade.addColorStop(1, 'rgba(255,255,255,0)');
+  fade.addColorStop(0, rgba(color, 0.5));
+  fade.addColorStop(0.5, rgba(color, 0.2));
+  fade.addColorStop(1, rgba(color, 0));
   ctx.fillStyle = fade;
   for (const spread of [1, 0.66, 0.36]) {
     ctx.beginPath();
@@ -580,4 +609,14 @@ export function paintBeamSprite(ctx: Ctx, width: number, height: number): void {
     ctx.closePath();
     ctx.fill();
   }
+}
+
+/** A ring of `color` filling a `size` x `size` canvas, `line` pixels thick: the mark on the picked house. */
+export function paintRingSprite(ctx: Ctx, size: number, line: number, color: number): void {
+  ctx.clearRect(0, 0, size, size);
+  ctx.strokeStyle = rgba(color, 1);
+  ctx.lineWidth = line;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size / 2 - line, 0, Math.PI * 2);
+  ctx.stroke();
 }

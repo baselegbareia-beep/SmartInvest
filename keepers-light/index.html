@@ -2,11 +2,38 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Keeper's Light</title>
+    <meta
+      name="description"
+      content="A calm one-line puzzle. Draw one unbroken line over every tile and light the lanterns. One new puzzle each night, an endless Night Watch, and a keeper's journal that opens a page a day."
+    />
+    <meta name="theme-color" content="#0b1420" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <style>
+      /* Paint the night before anything loads, so there is never a white flash. */
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #0b1420;
+        color: #e1e8ee;
+        color-scheme: dark;
+      }
+
+      noscript {
+        display: block;
+        padding: 2rem 1.25rem;
+        font: 1rem/1.5 system-ui, sans-serif;
+        text-align: center;
+      }
+    </style>
   </head>
   <body>
     <div id="app"></div>
+    <noscript>Keeper's Light needs JavaScript to run. Please turn it on and reload the page.</noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -1,5 +1,5 @@
 /** Event properties on one line for the debug panel: `mode=daily stars=3`, cut at `max` characters. */
-export function compactProps(props: object, max = 96): string {
+export function compactProps(props: object, max = 160): string {
   const text = Object.entries(props)
     .map(([key, value]) => `${key}=${typeof value === 'number' && !Number.isInteger(value) ? value.toFixed(2) : String(value)}`)
     .join(' ');

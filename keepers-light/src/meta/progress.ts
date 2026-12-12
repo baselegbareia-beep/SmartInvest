@@ -168,6 +168,16 @@ export function dailyResult(save: SaveData, night: number): DailyResult | null {
   return save.daily.results[String(night)] ?? null;
 }
 
+/** The most recent night whose daily was lit, or null before the first (ReminderState.lastCompletedNight). */
+export function lastLitNight(save: SaveData): number | null {
+  let last: number | null = null;
+  for (const key of Object.keys(save.daily.results)) {
+    const night = Number(key);
+    if (last === null || night > last) last = night;
+  }
+  return last;
+}
+
 /**
  * The result behind house `house` (1-based): the player's Nth lit night, in night order.
  * Null when that house is not lit, and for a house whose night is not in the save.

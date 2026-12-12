@@ -1,0 +1,453 @@
+/* The layer floats over the column and takes no taps itself; only what is drawn in it does. */
+.kl-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.kl-layer > * {
+  pointer-events: auto;
+}
+
+/* --- Streak popover ---------------------------------------------------------------------------------- */
+
+.popover {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 64px);
+  right: var(--pad);
+  max-width: min(280px, calc(100% - 2 * var(--pad)));
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--surface-raised);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  animation: drop var(--t-fast) var(--ease);
+}
+
+@keyframes drop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* --- Toast --------------------------------------------------------------------------------------------- */
+
+.toasts {
+  position: absolute;
+  right: 12px;
+  bottom: calc(env(safe-area-inset-bottom) + 66px);
+  left: 12px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* On the play tabs the toast rests over the caption, never over the buttons under the thumb. */
+.kl:is([data-view='tonight'], [data-view='watch']) .toasts:not(.toasts--top) {
+  bottom: calc(env(safe-area-inset-bottom) + 56px + var(--tap) + 22px);
+}
+
+.toasts--top {
+  top: calc(env(safe-area-inset-top) + 12px);
+  bottom: auto;
+  z-index: 3;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 48px;
+  padding: 6px 8px 6px 18px;
+  border: 1px solid var(--hairline);
+  border-radius: 24px;
+  background: var(--surface-raised);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  animation: rise var(--t-mid) var(--ease);
+}
+
+.toast__text {
+  padding: 6px 10px 6px 0;
+  font-size: var(--fs-md);
+  line-height: 1.35;
+}
+
+.toast__action {
+  flex: none;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  background: var(--glass);
+  color: var(--on-glass);
+  font-size: var(--fs-sm);
+  font-weight: 650;
+}
+
+/* Small to the eye, but a full 44 px to the thumb. */
+.toast__action::before {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
+
+.toast__action {
+  position: relative;
+}
+
+.toast__close {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  position: relative;
+}
+
+.toast__close::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+
+/* --- Sheet ---------------------------------------------------------------------------------------------- */
+
+.sheet-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  animation: fade var(--t-slow) var(--ease);
+}
+
+.sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: 88vh;
+  max-height: 88dvh;
+  border: 1px solid var(--hairline);
+  border-bottom: 0;
+  border-radius: var(--r-xl) var(--r-xl) 0 0;
+  background: var(--slate-deep);
+  box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.45);
+  animation: sheet-in var(--t-slow) var(--ease);
+}
+
+/* The sheet takes the focus itself only when no button should be the default; it needs no ring for that. */
+.kl .sheet:focus-visible {
+  outline: none;
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+}
+
+.sheet-layer.is-leaving {
+  pointer-events: none;
+}
+
+.sheet-layer.is-leaving .scrim {
+  opacity: 0;
+  transition: opacity 180ms var(--ease);
+}
+
+.sheet-layer.is-leaving .sheet {
+  opacity: 0;
+  transform: translateY(20px);
+  transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+}
+
+.sheet__close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+}
+
+.sheet__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 26px var(--pad) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--slate-light) transparent;
+}
+
+.sheet__body > * {
+  flex: none;
+}
+
+/*
+ * A fade at the foot of the scrolling part. It is the body's own bottom space: when everything
+ * has been read it lies over nothing, and when there is more below it lies over the text.
+ */
+.sheet__body::after {
+  content: '';
+  position: sticky;
+  bottom: 0;
+  flex: none;
+  height: 24px;
+  margin-top: -16px;
+  background: linear-gradient(transparent, var(--slate-deep));
+  pointer-events: none;
+}
+
+.sheet__title {
+  padding-right: 36px;
+  font-family: var(--font-serif);
+  font-size: var(--fs-xl);
+  font-weight: 460;
+  line-height: 1.2;
+  letter-spacing: -0.005em;
+  text-wrap: balance;
+}
+
+.sheet__text {
+  color: var(--text);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.sheet__text--serif {
+  font-family: var(--font-serif);
+  font-size: var(--fs-read);
+}
+
+.sheet__note {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.sheet__foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px var(--pad) calc(env(safe-area-inset-bottom) + 18px);
+}
+
+/* Side by side when both labels fit, one above the other when they do not. */
+.sheet__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sheet__buttons .btn {
+  flex: 1 1 0;
+  min-width: max-content;
+  max-width: 100%;
+}
+
+.sheet__quiet {
+  display: flex;
+  justify-content: center;
+}
+
+.sheet__quiet .btn {
+  min-height: 44px;
+}
+
+.sheet__closing {
+  padding: 6px 8px 0;
+  color: var(--text-dim);
+  font-family: var(--font-serif);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+}
+
+/* Inside a sheet a page is a shade lighter than the sheet, as a sheet of paper on a desk. */
+.sheet .page {
+  background: var(--surface);
+}
+
+/* Done for today: centred and unhurried, like closing a book for the night. */
+.sheet__crown {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0 2px;
+  text-align: center;
+}
+
+.sheet__crown .sheet__title {
+  padding: 0 36px;
+}
+
+.sheet__summary {
+  color: var(--text-dim);
+  font-size: var(--fs-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.tally {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+}
+
+.tally__line {
+  font-size: var(--fs-md);
+  line-height: 1.4;
+}
+
+.tally .season {
+  margin-top: 2px;
+}
+
+.unlocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.unlocks li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: var(--fs-md);
+}
+
+.unlocks li::before {
+  content: '';
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+  background: var(--glass);
+  transform: translateY(-0.1em) rotate(45deg);
+}
+
+.sheet--survey .sheet__title {
+  font-size: var(--fs-lg);
+  line-height: 1.35;
+}
+
+.copyfield {
+  width: 100%;
+  min-height: 6.5em;
+  padding: 12px 14px;
+  border: 1px solid var(--outline);
+  border-radius: var(--r-md);
+  background: var(--sea);
+  color: var(--text);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  resize: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* --- Debug panel (development only) ------------------------------------------------------------------ */
+
+.debug {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 68px);
+  left: 8px;
+  z-index: 5;
+  max-width: calc(100% - 16px);
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #d7e3ee;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.debug.is-open {
+  width: 340px;
+  max-height: 70%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 10px;
+  background: rgba(3, 6, 10, 0.92);
+  overflow-y: auto;
+}
+
+.debug__toggle {
+  padding: 3px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 10px;
+  background: rgba(3, 6, 10, 0.8);
+  font-variant-numeric: tabular-nums;
+}
+
+.debug.is-open .debug__toggle {
+  align-self: flex-start;
+}
+
+.debug__facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 1px 10px;
+}
+
+.debug__facts dt {
+  color: #8fa0b3;
+}
+
+.debug__facts dd {
+  overflow-wrap: anywhere;
+}
+
+.debug__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.debug__actions button {
+  padding: 5px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 6px;
+}
+
+.debug__events {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #a9b8c7;
+  overflow-wrap: anywhere;
+}
+
+.debug__events span {
+  color: #6f8196;
+}
+
+.debug__events b {
+  color: #ffd998;
+  font-weight: 600;
+}

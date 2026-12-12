@@ -1,0 +1,244 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_TUNABLES } from '../../../src/config/tunables';
+import type { SaveData } from '../../../src/contracts/save';
+import type { ReminderCapability } from '../../../src/contracts/services';
+import { recordDaily } from '../../../src/meta/progress';
+import { recordReminderDecision, recordReminderPrompt, shouldOfferReminder } from '../../../src/meta/reminderPolicy';
+import { newSave, parseSave } from '../../../src/meta/save';
+import { breakNoteDue, recordSurvey, surveyDue, SURVEY_MIN_SAVE_AGE_DAYS } from '../../../src/meta/wellbeing';
+import { DAY, MINUTE, seededRandom } from './helpers';
+
+const CREATED = Date.UTC(2026, 11, 7, 9, 0);
+const WELLBEING = DEFAULT_TUNABLES.wellbeing;
+const REMINDERS = DEFAULT_TUNABLES.reminders;
+
+/** A save created at CREATED with `dailies` daily puzzles lit, one a night. */
+function player(dailies: number): SaveData {
+  const save = newSave(CREATED, seededRandom(17));
+  for (let night = 1; night <= dailies; night++) {
+    recordDaily(
+      save,
+      { night, stars: 3, attempts: 1, undos: 0, hints: 0, timeMs: 1000, lanterns: 2, cells: 9, path: [0], nowMs: CREATED + (night - 1) * DAY },
+      DEFAULT_TUNABLES.streak,
+    );
+  }
+  return save;
+}
+
+describe('surveyDue', () => {
+  it('the defaults are the ones this table assumes', () => {
+    expect(WELLBEING).toEqual({ breakReminderMinutes: 30, surveyIntervalDays: 30, surveyMinDailies: 5 });
+    expect(SURVEY_MIN_SAVE_AGE_DAYS).toBe(7);
+  });
+
+  it.each([
+    // dailies lit, days since install, days since the last survey (null: never shown), due
+    [0, 30, null, false],
+    [4, 30, null, false],
+    [5, 6, null, false],
+    [5, 6.99, null, false],
+    [5, 7, null, true],
+    [5, 8, null, true],
+    [20, 100, null, true],
+    [20, 100, 0, false],
+    [20, 100, 1, false],
+    [20, 100, 29.99, false],
+    [20, 100, 30, true],
+    [20, 100, 45, true],
+    [4, 100, 45, false],
+  ])('%i dailies, day %d, last survey %s days ago: due %s', (dailies, age, sinceLast, due) => {
+    const save = player(dailies);
+    const now = CREATED + age * DAY;
+    if (sinceLast !== null) save.wellbeing.lastSurveyAt = now - sinceLast * DAY;
+    expect(surveyDue(save, now, WELLBEING)).toBe(due);
+  });
+
+  it('an interval of 0 turns it off', () => {
+    const off = { ...WELLBEING, surveyIntervalDays: 0 };
+    const save = player(20);
+    expect(surveyDue(save, CREATED + 100 * DAY, off)).toBe(false);
+    save.wellbeing.lastSurveyAt = CREATED;
+    expect(surveyDue(save, CREATED + 100 * DAY, off)).toBe(false);
+  });
+
+  it('follows the tuned interval and minimum', () => {
+    const tuning = { ...WELLBEING, surveyIntervalDays: 10, surveyMinDailies: 2 };
+    const save = player(2);
+    expect(surveyDue(save, CREATED + 7 * DAY, tuning)).toBe(true);
+    recordSurvey(save, 'yes', CREATED + 7 * DAY);
+    expect(surveyDue(save, CREATED + 16 * DAY, tuning)).toBe(false);
+    expect(surveyDue(save, CREATED + 17 * DAY, tuning)).toBe(true);
+  });
+
+  it('a clock that moved back does not bring it up', () => {
+    const save = player(20);
+    save.wellbeing.lastSurveyAt = CREATED + 50 * DAY;
+    expect(surveyDue(save, CREATED + 40 * DAY, WELLBEING)).toBe(false);
+  });
+});
+
+describe('recordSurvey', () => {
+  it.each(['yes', 'unsure', 'no'] as const)('"%s" stores the time and the answer', (answer) => {
+    const save = player(5);
+    recordSurvey(save, answer, CREATED + 8 * DAY);
+    expect(save.wellbeing).toEqual({ lastSurveyAt: CREATED + 8 * DAY, answers: [{ at: CREATED + 8 * DAY, answer }] });
+    expect(surveyDue(save, CREATED + 9 * DAY, WELLBEING)).toBe(false);
+  });
+
+  it('a skip counts as shown: the time is stored, no answer is', () => {
+    const save = player(5);
+    recordSurvey(save, 'skipped', CREATED + 8 * DAY);
+    expect(save.wellbeing).toEqual({ lastSurveyAt: CREATED + 8 * DAY, answers: [] });
+    expect(surveyDue(save, CREATED + 37 * DAY, WELLBEING)).toBe(false);
+    expect(surveyDue(save, CREATED + 38 * DAY, WELLBEING)).toBe(true);
+  });
+
+  it('comes back once a month, and keeps the last 24 answers', () => {
+    const save = player(5);
+    let shown = 0;
+    for (let day = 0; day < 30 * 30; day++) {
+      const now = CREATED + day * DAY;
+      if (!surveyDue(save, now, WELLBEING)) continue;
+      recordSurvey(save, shown % 2 === 0 ? 'yes' : 'unsure', now);
+      shown++;
+    }
+    expect(shown).toBe(30);
+    expect(save.wellbeing.answers).toHaveLength(24);
+    expect(save.wellbeing.answers[23]!.at).toBe(save.wellbeing.lastSurveyAt);
+    expect(parseSave(JSON.stringify(save), CREATED, seededRandom(1)).repairs).toEqual([]);
+  });
+});
+
+describe('breakNoteDue', () => {
+  it.each([
+    [0, false, false],
+    [29 * MINUTE + 59_999, false, false],
+    [30 * MINUTE, false, true],
+    [90 * MINUTE, false, true],
+    [30 * MINUTE, true, false],
+    [90 * MINUTE, true, false],
+  ])('%i ms of play, already shown %s: due %s', (playMs, alreadyShown, due) => {
+    expect(breakNoteDue(playMs, alreadyShown, WELLBEING)).toBe(due);
+  });
+
+  it('0 minutes turns it off', () => {
+    expect(breakNoteDue(10 * 60 * MINUTE, false, { ...WELLBEING, breakReminderMinutes: 0 })).toBe(false);
+  });
+
+  it('follows the tuned length', () => {
+    const tuning = { ...WELLBEING, breakReminderMinutes: 5 };
+    expect(breakNoteDue(5 * MINUTE - 1, false, tuning)).toBe(false);
+    expect(breakNoteDue(5 * MINUTE, false, tuning)).toBe(true);
+  });
+});
+
+describe('shouldOfferReminder', () => {
+  const NOW = CREATED + 20 * DAY;
+
+  it('the defaults are the ones this table assumes', () => {
+    expect(REMINDERS).toEqual({ minDailiesBeforePrompt: 3, promptCooldownDays: 14 });
+  });
+
+  type Decision = 'accepted' | 'declined' | null;
+  it.each<[string, number, ReminderCapability, boolean, number | null, Decision, boolean]>([
+    // name, dailies lit, capability, reminders on, days since asked (null: never), decision, offer
+    ['never asked, three dailies', 3, 'best_effort', false, null, null, true],
+    ['never asked, many dailies', 12, 'calendar', false, null, null, true],
+    ['never asked, exact reminders', 3, 'exact', false, null, null, true],
+    ['too few dailies', 2, 'best_effort', false, null, null, false],
+    ['no dailies', 0, 'best_effort', false, null, null, false],
+    ['nothing can be offered here', 12, 'none', false, null, null, false],
+    ['already switched on', 12, 'best_effort', true, null, null, false],
+    ['declined yesterday', 12, 'best_effort', false, 1, 'declined', false],
+    ['declined 13.9 days ago', 12, 'best_effort', false, 13.9, 'declined', false],
+    ['declined 14 days ago', 12, 'best_effort', false, 14, 'declined', true],
+    ['declined long ago', 12, 'calendar', false, 90, 'declined', true],
+    ['declined long ago, but nothing can be offered', 12, 'none', false, 90, 'declined', false],
+    ['accepted, then switched off: never again', 12, 'best_effort', false, 90, 'accepted', false],
+    ['accepted and on', 12, 'best_effort', true, 90, 'accepted', false],
+    ['accepted in Settings without ever being asked', 12, 'best_effort', false, null, 'accepted', false],
+    ['closed without a choice yesterday', 12, 'best_effort', false, 1, null, false],
+    ['closed without a choice 14 days ago', 12, 'best_effort', false, 14, null, true],
+  ])('%s', (_name, dailies, capability, enabled, sinceAsked, decision, offer) => {
+    const save = player(dailies);
+    save.settings.reminders.enabled = enabled;
+    save.reminders.promptedAt = sinceAsked === null ? null : NOW - sinceAsked * DAY;
+    save.reminders.decision = decision;
+    expect(shouldOfferReminder(save, NOW, REMINDERS, capability)).toBe(offer);
+  });
+
+  it('follows the tuned minimum and cooldown', () => {
+    const tuning = { minDailiesBeforePrompt: 1, promptCooldownDays: 2 };
+    const save = player(1);
+    expect(shouldOfferReminder(save, NOW, tuning, 'calendar')).toBe(true);
+    recordReminderPrompt(save, NOW);
+    recordReminderDecision(save, 'declined', NOW);
+    expect(shouldOfferReminder(save, NOW + DAY, tuning, 'calendar')).toBe(false);
+    expect(shouldOfferReminder(save, NOW + 2 * DAY, tuning, 'calendar')).toBe(true);
+  });
+});
+
+describe('the reminder offer, start to finish', () => {
+  const NOW = CREATED + 3 * DAY;
+
+  it('is not shown before the third daily, then once', () => {
+    expect(shouldOfferReminder(player(2), NOW, REMINDERS, 'best_effort')).toBe(false);
+    const save = player(3);
+    expect(shouldOfferReminder(save, NOW, REMINDERS, 'best_effort')).toBe(true);
+    recordReminderPrompt(save, NOW);
+    expect(save.reminders).toEqual({ promptedAt: NOW, decision: null, lastNotifiedNight: null });
+    expect(shouldOfferReminder(save, NOW + 60_000, REMINDERS, 'best_effort')).toBe(false);
+  });
+
+  it('declined: nothing is switched on and the offer rests for the cooldown, counted from the answer', () => {
+    const save = player(3);
+    recordReminderPrompt(save, NOW);
+    recordReminderDecision(save, 'declined', NOW + 5 * MINUTE);
+    expect(save.reminders).toEqual({ promptedAt: NOW + 5 * MINUTE, decision: 'declined', lastNotifiedNight: null });
+    expect(save.settings.reminders).toEqual({ enabled: false, hour: 20, minute: 0 });
+    expect(shouldOfferReminder(save, NOW + 14 * DAY, REMINDERS, 'best_effort')).toBe(false);
+    expect(shouldOfferReminder(save, NOW + 14 * DAY + 5 * MINUTE, REMINDERS, 'best_effort')).toBe(true);
+  });
+
+  it('accepted with a time: reminders are on at that time and the offer never returns', () => {
+    const save = player(3);
+    recordReminderPrompt(save, NOW);
+    recordReminderDecision(save, 'accepted', NOW + MINUTE, { hour: 7, minute: 45 });
+    expect(save.reminders).toEqual({ promptedAt: NOW, decision: 'accepted', lastNotifiedNight: null });
+    expect(save.settings.reminders).toEqual({ enabled: true, hour: 7, minute: 45 });
+
+    save.settings.reminders.enabled = false;
+    for (const days of [1, 14, 365, 3650]) expect(shouldOfferReminder(save, NOW + days * DAY, REMINDERS, 'best_effort')).toBe(false);
+  });
+
+  it('accepted without a time keeps the default 20:00', () => {
+    const save = player(3);
+    recordReminderDecision(save, 'accepted', NOW);
+    expect(save.settings.reminders).toEqual({ enabled: true, hour: 20, minute: 0 });
+  });
+
+  it.each([
+    { hour: 24, minute: 0 },
+    { hour: 7, minute: 60 },
+    { hour: -1, minute: 30 },
+    { hour: 7.5, minute: 30 },
+    { hour: Number.NaN, minute: 0 },
+  ])('a time outside a day (%o) is ignored', (time) => {
+    const save = player(3);
+    recordReminderDecision(save, 'accepted', NOW, time);
+    expect(save.settings.reminders).toEqual({ enabled: true, hour: 20, minute: 0 });
+    expect(parseSave(JSON.stringify(save), NOW, seededRandom(1)).repairs).toEqual([]);
+  });
+
+  it('declined, asked again after the cooldown, then accepted', () => {
+    const save = player(5);
+    recordReminderPrompt(save, NOW);
+    recordReminderDecision(save, 'declined', NOW);
+    const later = NOW + 20 * DAY;
+    expect(shouldOfferReminder(save, later, REMINDERS, 'calendar')).toBe(true);
+    recordReminderPrompt(save, later);
+    recordReminderDecision(save, 'accepted', later, { hour: 21, minute: 0 });
+    expect(save.reminders.decision).toBe('accepted');
+    expect(shouldOfferReminder(save, later + 100 * DAY, REMINDERS, 'calendar')).toBe(false);
+  });
+});

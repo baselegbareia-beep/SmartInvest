@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffbf5e" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#ffbf5e" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#ffbf5e" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="frame"><rect width="512" height="512" rx="112"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="512" height="512" fill="#0b1420"/>
+    <path d="M0 400 Q128 360 256 400 T512 400 V512 H0 Z" fill="#101d2e"/>
+    <g transform="translate(256 256) scale(1) translate(-256 -256)">
+      <circle cx="331" cy="181" r="250" fill="url(#glow)"/>
+      <path d="M121 391 H331 V200" fill="none" stroke="#ffbf5e" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="121" cy="391" r="54" fill="#e1e8ee"/>
+      <circle cx="121" cy="391" r="21" fill="#0b1420"/>
+      <path d="M331 65 L447 181 L331 297 L215 181 Z" fill="#ffbf5e" stroke="#0b1420" stroke-width="14" stroke-linejoin="round"/>
+      <path d="M331 129 L383 181 L331 233 L279 181 Z" fill="#fff4dc"/>
+    </g>
+  </g>
+</svg>

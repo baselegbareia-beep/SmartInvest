@@ -10,6 +10,8 @@ import type { Level } from './types';
  *  - moves:    every tile the line has grown by, including tiles later undone.
  *  - undos:    every deliberate step back. One press of Undo, one tap on an earlier tile, one
  *              restart, or one continuous backward drag each count once, however many tiles they remove.
+ *              A slip of the finger is forgiven: taking back the tile just drawn within
+ *              SLIP_GRACE_MS is not an undo (callers pass the time of each step and undo for this).
  *  - attempts: 1, plus one each time the line is sent all the way back to the keeper.
  *  - stars:    3 for a clean line (no undo, no hint), 2 for at most three undos and no hint, else 1.
  */
@@ -21,6 +23,9 @@ export type StepOutcome =
   | { ok: false; cell: number; verdict: Verdict };
 
 export const CLEAN_LINE_MAX_UNDOS_FOR_TWO_STARS = 3;
+
+/** A tile taken back this soon after it was drawn is a slip of the finger, not a decision. */
+export const SLIP_GRACE_MS = 800;
 
 export class LevelRun {
   readonly level: Level;
@@ -36,6 +41,8 @@ export class LevelRun {
 
   /** True while a backward drag that has already been counted is still going on. */
   private dragBackOpen = false;
+  /** When the newest tile was drawn (caller's clock, ms), or null when that is unknown or already used. */
+  private lastStepAt: number | null = null;
 
   constructor(level: Level, snapshot?: RunSnapshot | null) {
     this.level = level;
@@ -90,22 +97,36 @@ export class LevelRun {
     return this.line.lit;
   }
 
-  /** Try to extend the line onto `to`. Nothing changes when the move is refused. */
-  step(to: number): StepOutcome {
+  /**
+   * Try to extend the line onto `to`. Nothing changes when the move is refused.
+   * `atMs` is the caller's clock (any steady millisecond clock); pass it so that a slip can be forgiven.
+   */
+  step(to: number, atMs?: number): StepOutcome {
     if (this.complete) return { ok: false, cell: to, verdict: { ok: false, reason: 'visited', must: null } };
     const verdict = this.line.check(to);
     if (!verdict.ok) return { ok: false, cell: to, verdict };
     const effects = this.line.push(to);
     this.moves++;
     this.dragBackOpen = false;
+    this.lastStepAt = atMs ?? null;
     return { ok: true, effects };
   }
 
-  /** Step back one tile. Returns null when there is nothing to undo or the level is complete. */
-  undo(source: UndoSource): PopEffects | null {
+  /**
+   * Step back one tile. Returns null when there is nothing to undo or the level is complete.
+   * With `atMs`, taking back the tile just drawn within SLIP_GRACE_MS is a slip: it is not
+   * counted as an undo and does not start a new attempt. Only that one tile is forgiven.
+   */
+  undo(source: UndoSource, atMs?: number): PopEffects | null {
     if (this.complete) return null;
+    const drawnAt = this.lastStepAt;
+    this.lastStepAt = null;
     const popped = this.line.pop();
     if (!popped) return null;
+    if (atMs !== undefined && drawnAt !== null && atMs >= drawnAt && atMs - drawnAt <= SLIP_GRACE_MS) {
+      this.dragBackOpen = false;
+      return popped;
+    }
     if (source === 'drag') {
       if (!this.dragBackOpen) this.undos++;
       this.dragBackOpen = true;
@@ -130,6 +151,7 @@ export class LevelRun {
     if (removed.length) {
       this.undos++;
       this.dragBackOpen = false;
+      this.lastStepAt = null;
       this.noteIfBackAtKeeper();
     }
     return removed;

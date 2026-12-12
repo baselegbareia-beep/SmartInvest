@@ -58,33 +58,35 @@ export const DESIGN_H = 400;
 /** Changing the seed changes the coastline's wobble and the houses' details, nothing else. */
 const SEED = 0x5ce771;
 
+/** The chapter length the island is drawn for. Other totals work; beyond it the houses shrink to fit. */
+const DRAWN_FOR = 28;
 const HOUSE_SIZE = 18;
-const TOWER_HEIGHT = 44;
-const QUAY_WIDTH = 9;
+const TOWER_HEIGHT = 56;
+const QUAY_WIDTH = 10;
 
 /** Coast control points, clockwise from the northern headland. The notch at the bottom is the harbour bay. */
 const COAST: readonly number[] = [
-  226, 22, 262, 36, 294, 68, 316, 110, 334, 156, 342, 204, 331, 236, 337, 268, 327, 308, 301, 344,
-  265, 368, 229, 381, 199, 377, 184, 357, 177, 335, 156, 326, 135, 335, 128, 357, 112, 376, 82, 374,
-  52, 352, 30, 316, 20, 270, 22, 224, 36, 180, 58, 142, 88, 110, 124, 86, 160, 64, 190, 36,
+  226, 44, 262, 57, 294, 87, 316, 127, 334, 170, 342, 215, 331, 245, 337, 275, 327, 313, 301, 347,
+  265, 369, 229, 381, 199, 378, 184, 359, 177, 338, 156, 330, 135, 338, 128, 359, 112, 377, 82, 375,
+  52, 354, 30, 320, 20, 277, 22, 234, 36, 193, 58, 157, 88, 127, 124, 104, 160, 83, 190, 57,
 ];
 
 /** The way up: from the head of the bay, west round the low ground, east below the ridge, and back and forth to the tower. */
 const PATH: readonly number[] = [
-  156, 327, 153, 306, 124, 300, 90, 318, 60, 306, 50, 274, 70, 250, 114, 246, 162, 256, 208, 276,
-  250, 304, 288, 312, 310, 288, 306, 254, 280, 230, 236, 220, 188, 212, 140, 204, 96, 196, 66, 176,
-  68, 148, 96, 132, 140, 140, 188, 150, 236, 146, 268, 132, 278, 108, 258, 88, 230, 88, 204, 98,
-  180, 92, 188, 74, 220, 66,
+  156, 331, 155, 311, 128, 301, 92, 319, 60, 311, 50, 281, 70, 258, 114, 255, 162, 264, 208, 283,
+  250, 309, 288, 317, 310, 294, 306, 262, 280, 240, 236, 230, 188, 223, 140, 215, 100, 208, 74, 190,
+  76, 164, 100, 148, 140, 155, 188, 164, 236, 161, 268, 147, 278, 125, 258, 106, 230, 106, 204, 115,
+  180, 110, 188, 93, 220, 85,
 ];
 
 const HILLS: readonly (readonly number[])[] = [
-  [112, 108, 158, 80, 204, 48, 248, 50, 286, 88, 304, 136, 300, 176, 252, 196, 196, 186, 140, 172, 100, 150],
-  [176, 84, 214, 54, 250, 62, 272, 96, 270, 132, 232, 148, 192, 136, 168, 112],
-  [76, 226, 130, 214, 190, 226, 232, 252, 226, 286, 176, 296, 116, 282, 78, 262],
+  [112, 125, 158, 99, 204, 68, 248, 70, 286, 106, 304, 151, 300, 189, 252, 208, 196, 198, 140, 185, 100, 164],
+  [176, 102, 214, 74, 250, 82, 272, 114, 270, 147, 232, 162, 192, 151, 168, 129],
+  [76, 236, 130, 224, 190, 236, 232, 260, 226, 292, 176, 302, 116, 288, 78, 270],
 ];
 
 /** Skerries: centre x, centre y, radius. They sit in the corners of the chart, clear of the island. */
-const SKERRIES: readonly number[] = [44, 58, 11, 76, 34, 6, 322, 40, 8, 336, 364, 9, 22, 376, 6];
+const SKERRIES: readonly number[] = [42, 66, 11, 78, 40, 6, 324, 46, 8, 336, 366, 9, 22, 378, 6];
 
 /** Eight directions round a circle, so that a skerry needs no trigonometry. */
 const RING: readonly number[] = [1, 0, 0.7071, 0.7071, 0, 1, -0.7071, 0.7071, -1, 0, -0.7071, -0.7071, 0, -1, 0.7071, -0.7071];
@@ -312,7 +314,7 @@ export function clusterSizes(total: number): number[] {
  */
 function stationsFor(total: number, pathLength: number, houseSize: number): number[] {
   const sizes = clusterSizes(total);
-  const startMargin = 26;
+  const startMargin = 18;
   const endMargin = 34;
   const usable = pathLength - startMargin - endMargin;
   const insideSteps = total - sizes.length;
@@ -332,73 +334,124 @@ function stationsFor(total: number, pathLength: number, houseSize: number): numb
 }
 
 /**
- * Stands each house beside the path at its station. Houses alternate sides within a cluster; a
+ * Stands each house beside the path near its station. Houses alternate sides within a cluster; a
  * spot is taken only if it is clear of the coast, the path, the tower, the quay and every house
- * already placed. If the preferred spot is not clear, nearby ones are tried in a fixed order.
+ * already placed. If the preferred spot is not clear, nearby ones are tried in a fixed order, and
+ * if a cluster cannot be seated where it was planned, the whole cluster slides along the path
+ * until it can.
  */
 function placeHouses(design: Omit<IslandDesign, 'houses'>, total: number, random: () => number): HouseDesign[] {
   const { coast, path, pathLen, tower, quay } = design;
   const pathLength = pathLen[pathLen.length - 1]!;
-  const crowd = Math.min(1, Math.sqrt(28 / Math.max(total, 1)));
+  // A longer chapter gets smaller houses, a little smaller than the share of ground alone would
+  // ask, so that they still find room on the bends.
+  const crowd = total <= DRAWN_FOR ? 1 : 0.95 * Math.sqrt(DRAWN_FOR / total);
   const baseSize = HOUSE_SIZE * crowd;
   const stations = stationsFor(total, pathLength, baseSize);
   const sizes = clusterSizes(total);
+  const towerAxis = [
+    { x: tower.x, y: tower.y + 4 },
+    { x: tower.x, y: tower.y - tower.height },
+  ];
   const houses: HouseDesign[] = [];
 
   /** Clearance in design units; negative when the spot breaks a rule. */
-  const slack = (p: Pt, size: number): number => {
-    if (!pointInPolygon(p, coast)) return -distanceToLine(p, coast, true) - 1;
+  const slack = (p: Pt, size: number, neighbours: HouseDesign[]): number => {
+    if (!pointInPolygon(p, coast)) return -distanceToLine(p, coast, true) - size;
     let worst = distanceToLine(p, coast, true) - (size * 0.5 + 6);
     worst = Math.min(worst, distanceToLine(p, path, false) - (size * 0.5 + 4));
-    worst = Math.min(worst, distanceToLine(p, [quay.from, quay.to], false) - (size * 0.5 + 8));
-    const towerBody = [
-      { x: tower.x, y: tower.y + 4 },
-      { x: tower.x, y: tower.y - tower.height },
-    ];
-    worst = Math.min(worst, distanceToLine(p, towerBody, false) - (size * 0.5 + 12));
-    for (const other of houses) {
+    worst = Math.min(worst, distanceToLine(p, [quay.from, quay.to], false) - (size * 0.5 + 9));
+    worst = Math.min(worst, distanceToLine(p, towerAxis, false) - (size * 0.5 + 12));
+    for (const other of neighbours) {
       const dx = other.x - p.x;
       const dy = other.y - p.y;
-      worst = Math.min(worst, Math.sqrt(dx * dx + dy * dy) - (size + other.size) * 0.72);
+      worst = Math.min(worst, Math.sqrt(dx * dx + dy * dy) - (size + other.size) * 0.74);
     }
     return worst;
   };
 
   let index = 0;
-  for (const clusterSize of sizes) {
-    let side = random() < 0.5 ? 1 : -1;
-    for (let j = 0; j < clusterSize; j++, index++) {
+  for (let c = 0; c < sizes.length; c++) {
+    const clusterSize = sizes[c]!;
+    const firstSide = random() < 0.5 ? 1 : -1;
+    const traits: { size: number; offset: number; variant: 0 | 1 | 2; flip: boolean; side: number }[] = [];
+    for (let j = 0; j < clusterSize; j++) {
       const size = baseSize * (0.94 + 0.14 * random());
-      const offset = size * (0.92 + 0.22 * random());
-      const variantRoll = random();
-      const flip = random() < 0.5;
-      const station = stations[index]!;
-      let best: { p: Pt; station: number; slack: number } | null = null;
-      search: for (const trySide of [side, -side]) {
-        for (const shift of [0, 4, -4, 7, -7]) {
-          for (const reach of [0, 3, 6, -2, 10]) {
-            const at = pointAlong(path, pathLen, station + shift * crowd);
-            const away = offset + reach * crowd;
-            const p = { x: at.x - at.dy * away * trySide, y: at.y + at.dx * away * trySide };
-            const s = slack(p, size);
-            if (best === null || s > best.slack) best = { p, station: station + shift * crowd, slack: s };
-            if (s >= 0) {
-              best = { p, station: station + shift * crowd, slack: s };
-              break search;
+      const roll = random();
+      traits.push({
+        size,
+        offset: size * (0.92 + 0.22 * random()),
+        variant: roll < 0.45 ? 0 : roll < 0.8 ? 1 : 2,
+        flip: random() < 0.5,
+        side: j % 2 === 0 ? firstSide : -firstSide,
+      });
+    }
+    // The cluster may slide up to two fifths of the way towards the next one (or the path's end)
+    // and as far back, so clusters keep their order and stay apart.
+    const first = stations[index]!;
+    const last = stations[index + clusterSize - 1]!;
+    const roomBefore = (c === 0 ? first - 10 : first - stations[index - 1]!) * 0.4;
+    const roomAfter = (c === sizes.length - 1 ? pathLength - 16 - last : stations[index + clusterSize]! - last) * 0.4;
+    const slides = [0];
+    for (let step = 5; step <= Math.max(roomBefore, roomAfter); step += 5) {
+      if (step <= roomAfter) slides.push(step);
+      if (step <= roomBefore) slides.push(-step);
+    }
+
+    /**
+     * Seats the cluster with its stations moved by `slide`. Normally each house looks only a step
+     * either way along the path; `wide` lets it look as far as its neighbours' stations allow.
+     */
+    const seat = (slide: number, mirror: number, wide: boolean): { seated: HouseDesign[]; worst: number } => {
+      const seated: HouseDesign[] = [];
+      let worst = Infinity;
+      for (let j = 0; j < clusterSize; j++) {
+        const trait = traits[j]!;
+        const station = stations[index + j]! + slide;
+        const neighbours = [...houses, ...seated];
+        const shifts = [0, 3 * crowd, -3 * crowd];
+        if (wide) {
+          const floor = (seated[j - 1]?.station ?? first + slide - roomBefore) + 2;
+          const ceiling = (j < clusterSize - 1 ? stations[index + j + 1]! + slide : last + slide + roomAfter) - 2;
+          for (let step = 5; step < 60; step += 2) {
+            if (station + step < ceiling) shifts.push(step);
+            if (station - step > floor) shifts.push(-step);
+          }
+        }
+        const reaches = wide ? [0, 3, 6, -2, 10, 14, 18] : [0, 3, 6, -2, 10];
+        let best: { p: Pt; station: number; slack: number } | null = null;
+        search: for (const side of [trait.side * mirror, -trait.side * mirror]) {
+          for (const shift of shifts) {
+            for (const reach of reaches) {
+              const at = pointAlong(path, pathLen, station + shift);
+              const away = trait.offset + reach * crowd;
+              const p = { x: at.x - at.dy * away * side, y: at.y + at.dx * away * side };
+              const clearance = slack(p, trait.size, neighbours);
+              if (best === null || clearance > best.slack) best = { p, station: station + shift, slack: clearance };
+              if (clearance >= 0) break search;
             }
           }
         }
+        seated.push({ x: best!.p.x, y: best!.p.y, size: trait.size, station: best!.station, variant: trait.variant, flip: trait.flip });
+        worst = Math.min(worst, best!.slack);
       }
-      houses.push({
-        x: best!.p.x,
-        y: best!.p.y,
-        size,
-        station: best!.station,
-        variant: variantRoll < 0.45 ? 0 : variantRoll < 0.8 ? 1 : 2,
-        flip,
-      });
-      side = -side;
+      return { seated, worst };
+    };
+
+    // Each position is tried as planned, then with the sides of the path swapped; the wide search
+    // is the last resort.
+    let bestSeating: { seated: HouseDesign[]; worst: number } | null = null;
+    seating: for (const wide of [false, true]) {
+      for (const slide of slides) {
+        for (const mirror of [1, -1]) {
+          const attempt = seat(slide, mirror, wide);
+          if (bestSeating === null || attempt.worst > bestSeating.worst) bestSeating = attempt;
+          if (attempt.worst >= 0) break seating;
+        }
+      }
     }
+    houses.push(...bestSeating!.seated);
+    index += clusterSize;
   }
   return houses;
 }
@@ -436,6 +489,10 @@ function designFor(total: number): IslandDesign {
 /**
  * The island fitted to a stage of `width` x `height` pixels, with `total` houses. The whole
  * design box stays visible and centred; the box carries its own margin of open sea.
+ *
+ * Every house stands on land, clear of the shore, the path, the quay, the tower and the other
+ * houses, for any total from 1 to 60 (the unit tests check each one). Past that the island is
+ * simply too small and houses may touch.
  */
 export function computeIslandLayout(width: number, height: number, total: number): IslandLayout {
   const design = designFor(Math.max(0, Math.floor(total)));
@@ -467,22 +524,22 @@ export function computeIslandLayout(width: number, height: number, total: number
 }
 
 /**
- * The house nearest to (x, y) whose centre lies within `radius` pixels: its 1-based number, or
+ * The house nearest to (x, y), if its centre lies within `radius` pixels: its 1-based number, or
  * null. Ties go to the lower number.
  */
 export function pickHouse(layout: IslandLayout, x: number, y: number, radius: number): number | null {
   let best: number | null = null;
-  let bestSq = radius * radius;
+  let bestSq = Infinity;
   layout.houses.forEach((house, i) => {
     const dx = house.x - x;
     const dy = house.y - y;
     const dSq = dx * dx + dy * dy;
-    if (dSq < bestSq || (dSq === bestSq && best === null)) {
+    if (dSq < bestSq) {
       best = i + 1;
       bestSq = dSq;
     }
   });
-  return best;
+  return radius >= 0 && bestSq <= radius * radius ? best : null;
 }
 
 /**

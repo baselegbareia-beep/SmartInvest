@@ -330,6 +330,35 @@ export class Line {
     return !this.isComplete() && this.legalMoves().length === 0;
   }
 
+  /**
+   * Tiles the line can no longer reach: uncovered land that covered tiles and sea have cut off
+   * from the head. If there are any, the island cannot be finished from here whatever the
+   * mirrors, bridges and fog allow (they only ever remove moves). The board uses this to show a
+   * doomed line at once instead of many steps later. It is a certain "no", never a "yes": an empty
+   * result does not promise that the line can still be finished.
+   */
+  stranded(): number[] {
+    const board = this.board;
+    if (this.isComplete()) return [];
+    const reached = new Uint8Array(board.size);
+    const stack: number[] = [this.head];
+    reached[this.head] = 1;
+    while (stack.length) {
+      const cell = stack.pop()!;
+      for (let d = 0; d < 4; d++) {
+        const next = board.neighbours[cell * 4 + d]!;
+        if (next < 0 || reached[next] || this.visited[next]) continue;
+        reached[next] = 1;
+        stack.push(next);
+      }
+    }
+    const cut: number[] = [];
+    for (let cell = 0; cell < board.size; cell++) {
+      if (board.land[cell] && !this.visited[cell] && !reached[cell]) cut.push(cell);
+    }
+    return cut;
+  }
+
   /** Extend the line onto `to`. The move must be legal (call check() first); throws otherwise. */
   push(to: number): StepEffects {
     const verdict = this.check(to);

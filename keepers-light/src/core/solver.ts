@@ -21,8 +21,8 @@ export interface SolveOptions {
   maxSolutions?: number;
   /** Stop after visiting this many positions. Default 200 000. */
   nodeBudget?: number;
-  /** Called with each complete line as it is found. The array is reused: copy it to keep it. */
-  onSolution?: (path: readonly number[]) => void;
+  /** Called with each complete line as it is found. The array is reused: copy it to keep it. Return true to end the search there. */
+  onSolution?: (path: readonly number[]) => boolean | void;
 }
 
 export interface SolveResult {
@@ -39,6 +39,25 @@ export interface SolveResult {
 }
 
 export const DEFAULT_NODE_BUDGET = 200_000;
+
+/**
+ * The chequerboard test. Every step changes the colour of the tile under the head, so the tiles
+ * still to cover must alternate, starting with the colour the head is NOT on: with R tiles left,
+ * ceil(R / 2) of them have the other colour and floor(R / 2) the head's own. This holds along
+ * every line or along none, so it is checked once, before the search.
+ */
+function coloursAllowALine(line: Line): boolean {
+  const board = line.board;
+  const headColour = (board.x(line.head) + board.y(line.head)) % 2;
+  let same = 0;
+  let other = 0;
+  for (let cell = 0; cell < board.size; cell++) {
+    if (!board.land[cell] || line.visited[cell]) continue;
+    if ((board.x(cell) + board.y(cell)) % 2 === headColour) same++;
+    else other++;
+  }
+  return other === same || other === same + 1;
+}
 
 export function solve(level: Level, options?: SolveOptions): SolveResult {
   return solveFrom(new Line(new Board(level)), options);
@@ -68,8 +87,8 @@ export function solveFrom(line: Line, options: SolveOptions = {}): SolveResult {
     if (line.isComplete()) {
       solutions++;
       if (first === null) first = line.path.slice();
-      if (onSolution) onSolution(line.path);
-      return solutions >= maxSolutions;
+      const enough = onSolution ? onSolution(line.path) === true : false;
+      return enough || solutions >= maxSolutions;
     }
     if (nodes > nodeBudget) {
       exhausted = true;
@@ -108,6 +127,6 @@ export function solveFrom(line: Line, options: SolveOptions = {}): SolveResult {
     return false;
   };
 
-  visit();
+  if (coloursAllowALine(line)) visit();
   return { solutions, capped: solutions >= maxSolutions, exhausted, first, nodes };
 }

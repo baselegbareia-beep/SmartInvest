@@ -231,7 +231,8 @@ export function createSfx(): Sfx {
       /* ignore */
     }
   }
-  document.addEventListener('visibilitychange', onVisibility);
+  // No document in plain Node (unit tests) or in a worker: there is nothing to suspend there.
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
 
   return {
     unlock(): void {

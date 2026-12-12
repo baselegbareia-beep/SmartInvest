@@ -1,0 +1,252 @@
+/* --- Buttons ------------------------------------------------------------------------------------------- */
+
+.btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--tap);
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  text-align: center;
+  transition: background-color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease),
+    opacity var(--t-fast) var(--ease), transform 100ms var(--ease);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+/* Filled with the lamp colour, dark text: the one thing to do next. */
+.btn--primary {
+  background: var(--glass);
+  color: var(--on-glass);
+}
+
+.btn--plain {
+  border-color: var(--outline);
+  color: var(--text);
+}
+
+.btn--quiet {
+  color: var(--text-dim);
+}
+
+.btn--danger {
+  border-color: var(--coral);
+  color: var(--coral);
+}
+
+.btn--danger.is-armed {
+  background: var(--coral);
+  color: var(--on-glass);
+}
+
+@media (hover: hover) {
+  .btn--plain:hover:not(:disabled) {
+    border-color: var(--fog);
+    background: rgba(225, 232, 238, 0.05);
+  }
+
+  .btn--quiet:hover:not(:disabled) {
+    color: var(--text);
+  }
+}
+
+.btn:disabled {
+  opacity: 0.38;
+}
+
+/*
+ * A gentle pulse to draw the eye (Undo, when the line is stuck): a ring that breathes. Only
+ * opacity and transform move, so nothing is laid out again. With motion reduced it is a still ring.
+ */
+.btn--glow::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 2px solid var(--glass);
+  border-radius: calc(var(--r-md) + 4px);
+  pointer-events: none;
+  animation: breathe 1.8s ease-in-out infinite;
+}
+
+.btn--glow.btn--plain {
+  border-color: var(--glass);
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.985);
+  }
+
+  50% {
+    opacity: 0.9;
+    transform: none;
+  }
+}
+
+/* A square button that holds one mark. */
+.iconbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: var(--text-dim);
+  font-size: 0.875rem;
+  transition: color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
+}
+
+.iconbtn:disabled {
+  opacity: 0.35;
+}
+
+@media (hover: hover) {
+  .iconbtn:hover:not(:disabled) {
+    color: var(--text);
+    background: rgba(225, 232, 238, 0.06);
+  }
+}
+
+/* A text button inside reading matter: "Read more". */
+.link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0 -8px -10px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  color: var(--glass);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+/* --- Rows, switches, fields -------------------------------------------------------------------------- */
+
+.card {
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 16px;
+  text-align: left;
+}
+
+.row + .row {
+  border-top: 1px solid var(--hairline);
+}
+
+.row__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.row__label {
+  font-size: var(--fs-md);
+  font-weight: 500;
+}
+
+.row__help {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.row--switch:focus-visible {
+  outline-offset: -3px;
+  border-radius: var(--r-lg);
+}
+
+/* The switch says on or off by the place of its thumb and a mark inside it, not by colour alone. */
+.switch {
+  position: relative;
+  flex: none;
+  width: 46px;
+  height: 28px;
+  border: 1.5px solid var(--outline);
+  border-radius: 14px;
+  transition: background-color var(--t-mid) var(--ease), border-color var(--t-mid) var(--ease);
+}
+
+.switch__thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--fog-dim);
+  transition: transform var(--t-mid) var(--ease), background-color var(--t-mid) var(--ease);
+}
+
+[aria-checked='true'] > .switch {
+  border-color: var(--glass);
+  background: var(--glass);
+}
+
+[aria-checked='true'] > .switch > .switch__thumb {
+  background: var(--on-glass);
+  transform: translateX(18px);
+}
+
+.row--boxed {
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.timefield {
+  min-height: 44px;
+  padding: 4px 10px;
+  border: 1px solid var(--outline);
+  border-radius: var(--r-sm);
+  background: var(--slate-deep);
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.row--action {
+  justify-content: flex-start;
+}
+
+.card__note {
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--hairline);
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.section-title {
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}

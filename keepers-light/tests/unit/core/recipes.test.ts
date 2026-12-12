@@ -1,0 +1,275 @@
+import { describe, expect, it } from 'vitest';
+import { GAME, type Mechanic } from '../../../src/config/game';
+import type { WatchKey } from '../../../src/contracts/levels';
+import {
+  dailyMechanics,
+  dailyRecipe,
+  dailySeed,
+  landTarget,
+  MAX_WATCH_INDEX,
+  mechanicsFromMask,
+  mechanicsMask,
+  normalizeWatchKey,
+  WATCH_PACK_BOARDS,
+  watchRecipe,
+  watchSeed,
+  weekdayOf,
+} from '../../../src/core/recipes';
+
+const ALL: Mechanic[] = ['mirror', 'fog', 'bridge'];
+
+describe('daily mechanics by calendar', () => {
+  it('nights 1-7 use the base rules', () => {
+    for (let night = 1; night <= 7; night++) expect(dailyMechanics(night)).toEqual([]);
+  });
+
+  it('nights 8-14 have mirrors only', () => {
+    for (let night = 8; night <= 14; night++) expect(dailyMechanics(night)).toEqual(['mirror']);
+  });
+
+  it('nights 15-21 have fog on every board, plus mirrors from Thursday', () => {
+    expect([15, 16, 17].map(dailyMechanics)).toEqual([['fog'], ['fog'], ['fog']]);
+    for (let night = 18; night <= 21; night++) expect(dailyMechanics(night)).toEqual(['mirror', 'fog']);
+  });
+
+  it('nights 22-28 have bridges on every board, plus one earlier mechanic from Thursday', () => {
+    expect([22, 23, 24].map(dailyMechanics)).toEqual([['bridge'], ['bridge'], ['bridge']]);
+    for (let night = 25; night <= 28; night++) {
+      const mechanics = dailyMechanics(night);
+      expect(mechanics).toHaveLength(2);
+      expect(mechanics).toContain('bridge');
+    }
+    expect(new Set([25, 26, 27, 28].map((night) => dailyMechanics(night)[0]))).toEqual(new Set(['mirror', 'fog']));
+  });
+
+  it('no mechanic appears before its debut night, and each debuts on a Monday', () => {
+    for (const mechanic of ALL) {
+      const debut = GAME.mechanicDebutNight[mechanic];
+      expect(weekdayOf(debut)).toBe(0);
+      for (let night = 1; night < debut; night++) expect(dailyMechanics(night)).not.toContain(mechanic);
+      expect(dailyMechanics(debut)).toEqual([mechanic]);
+    }
+  });
+
+  it('from night 29: one mechanic Monday to Wednesday, two Thursday to Saturday, three on Sunday', () => {
+    for (let night = 29; night <= 2000; night++) {
+      const dow = weekdayOf(night);
+      expect(dailyMechanics(night).length, `night ${night}`).toBe(dow < 3 ? 1 : dow < 6 ? 2 : 3);
+    }
+  });
+
+  it('from night 29 every mechanic appears at least twice in any seven consecutive nights', () => {
+    for (let first = 29; first <= 3000; first++) {
+      const counts: Record<Mechanic, number> = { mirror: 0, fog: 0, bridge: 0 };
+      for (let night = first; night < first + 7; night++) for (const m of dailyMechanics(night)) counts[m]++;
+      for (const mechanic of ALL) expect(counts[mechanic], `${mechanic} in nights ${first}..${first + 6}`).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('the weekly deal varies from week to week', () => {
+    const weeks = new Set<string>();
+    for (let week = 4; week < 60; week++) {
+      weeks.add([1, 2, 3, 4, 5, 6].map((day) => dailyMechanics(week * 7 + day).join('+')).join(' '));
+    }
+    expect(weeks.size).toBeGreaterThan(20);
+  });
+
+  it('always lists mechanics in the order mirror, fog, bridge', () => {
+    for (let night = 1; night <= 500; night++) {
+      const mechanics = dailyMechanics(night);
+      expect(mechanics).toEqual(ALL.filter((m) => mechanics.includes(m)));
+    }
+  });
+
+  it('treats nights below 1 and nonsense as night 1', () => {
+    expect(dailyMechanics(0)).toEqual([]);
+    expect(dailyRecipe(-5)).toEqual(dailyRecipe(1));
+    expect(dailySeed(Number.NaN)).toBe(dailySeed(1));
+    expect(dailyRecipe(8.7)).toEqual(dailyRecipe(8));
+  });
+});
+
+describe('daily recipes', () => {
+  const boxes = ['4x5', '5x5', '5x5', '5x6', '6x6', '6x6', '6x7'];
+
+  it('grow from Monday to Sunday and never exceed 42 tiles', () => {
+    for (let night = 1; night <= 800; night++) {
+      const recipe = dailyRecipe(night);
+      expect(`${recipe.w}x${recipe.h}`).toBe(boxes[weekdayOf(night)]);
+      expect(recipe.coverage).toBeGreaterThanOrEqual(60);
+      expect(recipe.coverage).toBeLessThanOrEqual(100);
+      expect(landTarget(recipe.w, recipe.h, recipe.coverage)).toBeLessThanOrEqual(42);
+      expect(recipe.attempts).toBeGreaterThan(0);
+    }
+  });
+
+  it('want the tiers of the design, most wanted first', () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map((night) => dailyRecipe(night).tiers)).toEqual([
+      ['gentle', 'easy'],
+      ['easy', 'gentle'],
+      ['easy', 'medium'],
+      ['medium', 'easy'],
+      ['medium'],
+      ['medium', 'hard'],
+      ['hard', 'medium', 'expert'],
+    ]);
+  });
+
+  it('carry about one lantern per six tiles, between 3 and 7', () => {
+    for (let night = 1; night <= 800; night++) {
+      const recipe = dailyRecipe(night);
+      const land = landTarget(recipe.w, recipe.h, recipe.coverage);
+      expect(recipe.lanterns).toBeGreaterThanOrEqual(3);
+      expect(recipe.lanterns).toBeLessThanOrEqual(7);
+      expect(Math.abs(recipe.lanterns * 6 - land)).toBeLessThanOrEqual(6);
+    }
+  });
+
+  it('ask for a mechanic exactly when the calendar has it', () => {
+    for (let night = 1; night <= 800; night++) {
+      const recipe = dailyRecipe(night);
+      const mechanics = dailyMechanics(night);
+      expect(recipe.mirrors > 0).toBe(mechanics.includes('mirror'));
+      expect(recipe.fog > 0).toBe(mechanics.includes('fog'));
+      expect(recipe.bridges > 0).toBe(mechanics.includes('bridge'));
+    }
+  });
+
+  it('make the debut boards small, strict, and built around the newcomer', () => {
+    expect(dailyRecipe(8)).toMatchObject({ w: 4, h: 5, mirrors: 2, fog: 0, bridges: 0, strict: true, tiers: ['gentle', 'easy'] });
+    expect(dailyRecipe(15)).toMatchObject({ w: 4, h: 5, mirrors: 0, fog: 3, bridges: 0, strict: true });
+    expect(dailyRecipe(22)).toMatchObject({ w: 4, h: 5, mirrors: 0, fog: 0, bridges: 1, strict: true });
+    expect(dailyRecipe(29).strict).toBeUndefined();
+    expect(dailyRecipe(1).strict).toBeUndefined();
+  });
+
+  it('give every night its own seed', () => {
+    const seeds = new Set<number>();
+    for (let night = 1; night <= 5000; night++) seeds.add(dailySeed(night));
+    expect(seeds.size).toBe(5000);
+    expect(dailySeed(1)).toBe(dailySeed(1));
+  });
+});
+
+describe('Night Watch recipes', () => {
+  const key = (index: number, extra: Partial<WatchKey> = {}): WatchKey => ({ seedBase: 123456789, index, mechanics: ALL, curve: 'saw', ...extra });
+
+  it('the pack covers boards 0 to 16', () => {
+    expect(WATCH_PACK_BOARDS).toBe(17);
+  });
+
+  it('saw: easy, easy, a little harder, hard, breather, with the breather one size smaller', () => {
+    for (let lap = 0; lap < 12; lap++) {
+      const recipes = [0, 1, 2, 3, 4].map((pos) => watchRecipe(key(17 + lap * 5 + pos)));
+      expect(recipes.map((r) => r.tiers[0])).toEqual(['easy', 'easy', 'medium', 'hard', 'gentle']);
+      const box = lap < 2 ? '5x5' : lap < 5 ? '5x6' : '6x6';
+      const smaller = lap < 2 ? '4x5' : lap < 5 ? '5x5' : '5x6';
+      expect(recipes.map((r) => `${r.w}x${r.h}`)).toEqual([box, box, box, box, smaller]);
+    }
+  });
+
+  it('linear: easy for laps 0-1, medium for laps 2-5, then medium and hard alternating, with no breather', () => {
+    const first = (index: number): string => watchRecipe(key(index, { curve: 'linear' })).tiers[0]!;
+    for (let index = 17; index < 27; index++) expect(first(index)).toBe('easy');
+    for (let index = 27; index < 47; index++) expect(first(index)).toBe('medium');
+    expect([47, 48, 49, 50, 51, 52].map(first)).toEqual(['medium', 'hard', 'medium', 'hard', 'medium', 'hard']);
+    for (let lap = 0; lap < 10; lap++) {
+      const sizes = new Set([0, 1, 2, 3, 4].map((pos) => {
+        const r = watchRecipe(key(17 + lap * 5 + pos, { curve: 'linear' }));
+        return `${r.w}x${r.h}`;
+      }));
+      expect(sizes).toEqual(new Set([lap < 2 ? '5x5' : lap < 5 ? '5x6' : '6x6']));
+    }
+  });
+
+  it('never grow past a 6x6 box', () => {
+    for (const index of [17, 100, 1000, 50_000, 1_000_000, MAX_WATCH_INDEX]) {
+      const r = watchRecipe(key(index));
+      expect(r.w).toBeLessThanOrEqual(6);
+      expect(r.h).toBeLessThanOrEqual(6);
+    }
+  });
+
+  it('use only mechanics from the key: none to two per board, at most one on the first board of a lap and on the breather, about a quarter with none', () => {
+    const used = (r: { mirrors: number; fog: number; bridges: number }): Mechanic[] =>
+      ALL.filter((m) => (m === 'mirror' ? r.mirrors : m === 'fog' ? r.fog : r.bridges) > 0);
+    let none = 0;
+    let two = 0;
+    const total = 2000;
+    for (let i = 0; i < total; i++) {
+      const index = 17 + i;
+      const mechanics = used(watchRecipe(key(index, { seedBase: 1000 + (i % 7) })));
+      expect(mechanics.length).toBeLessThanOrEqual(2);
+      const pos = (index - 17) % 5;
+      if (pos === 0 || pos === 4) expect(mechanics.length).toBeLessThanOrEqual(1);
+      if (mechanics.length === 0) none++;
+      if (mechanics.length === 2) two++;
+    }
+    expect(none / total).toBeGreaterThan(0.2);
+    expect(none / total).toBeLessThan(0.3);
+    expect(two).toBeGreaterThan(total / 10);
+
+    for (let index = 17; index < 217; index++) {
+      expect(used(watchRecipe(key(index, { mechanics: [] })))).toEqual([]);
+      expect(used(watchRecipe(key(index, { mechanics: ['fog'] }))).every((m) => m === 'fog')).toBe(true);
+      const pair = used(watchRecipe(key(index, { mechanics: ['mirror', 'bridge'] })));
+      expect(pair).not.toContain('fog');
+    }
+  });
+
+  it('use every mechanic of the key over a run', () => {
+    const seen = new Set<string>();
+    for (let index = 17; index < 117; index++) {
+      const r = watchRecipe(key(index));
+      if (r.mirrors) seen.add('mirror');
+      if (r.fog) seen.add('fog');
+      if (r.bridges) seen.add('bridge');
+    }
+    expect(seen.size).toBe(3);
+  });
+
+  it('carry 3 to 5 lanterns', () => {
+    for (let index = 17; index < 400; index++) {
+      const r = watchRecipe(key(index));
+      expect(r.lanterns).toBeGreaterThanOrEqual(3);
+      expect(r.lanterns).toBeLessThanOrEqual(5);
+    }
+  });
+
+  it('seeds depend on every part of the key and on nothing else', () => {
+    const base = watchSeed(key(20));
+    expect(watchSeed(key(20))).toBe(base);
+    expect(watchSeed(key(21))).not.toBe(base);
+    expect(watchSeed(key(20, { seedBase: 5 }))).not.toBe(base);
+    expect(watchSeed(key(20, { curve: 'linear' }))).not.toBe(base);
+    expect(watchSeed(key(20, { mechanics: ['fog'] }))).not.toBe(base);
+    expect(watchSeed(key(20, { mechanics: ['bridge', 'fog', 'mirror'] }))).toBe(base);
+  });
+});
+
+describe('watch key helpers', () => {
+  it('normalise keys', () => {
+    expect(normalizeWatchKey({ seedBase: -1, index: 3.7, mechanics: ['bridge', 'mirror', 'bridge'], curve: 'saw' })).toEqual({
+      seedBase: 0xffffffff,
+      index: 3,
+      mechanics: ['mirror', 'bridge'],
+      curve: 'saw',
+    });
+    expect(normalizeWatchKey({ seedBase: 1, index: -9, mechanics: [], curve: 'linear' }).index).toBe(0);
+    expect(normalizeWatchKey({ seedBase: 1, index: Number.NaN, mechanics: [], curve: 'linear' }).index).toBe(0);
+    expect(normalizeWatchKey({ seedBase: 1, index: 1e9, mechanics: [], curve: 'linear' }).index).toBe(MAX_WATCH_INDEX);
+    expect(normalizeWatchKey({ seedBase: 1, index: 0, mechanics: [], curve: 'zigzag' as 'saw' }).curve).toBe('saw');
+  });
+
+  it('turn mechanics into a mask and back', () => {
+    for (let mask = 0; mask < 8; mask++) expect(mechanicsMask(mechanicsFromMask(mask))).toBe(mask);
+    expect(mechanicsFromMask(5)).toEqual(['mirror', 'bridge']);
+    expect(mechanicsMask(['fog'])).toBe(2);
+  });
+
+  it('round the land target half up', () => {
+    expect(landTarget(4, 5, 83)).toBe(17);
+    expect(landTarget(6, 7, 100)).toBe(42);
+    expect(landTarget(5, 5, 78)).toBe(20);
+  });
+});

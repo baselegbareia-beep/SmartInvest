@@ -1,0 +1,659 @@
+import Phaser from 'phaser';
+import type { PopEffects, StepEffects, Verdict } from '../../core/rules';
+import type { UndoSource } from '../../core/run';
+import type { Dir, Hint } from '../../core/types';
+import type { BoardLook, BoardOptions, GameViewDeps, GameViewEvents } from '../contract';
+import { PALETTE, paletteFor } from '../palette';
+import type { Emitter } from '../shared/emitter';
+import { guard } from '../shared/guard';
+import { AtlasCache } from './atlas';
+import { BoardLayer } from './BoardLayer';
+import type { BoardLayout } from './layout';
+import { cellCentreX, cellCentreY, computeLayout, sameScale } from './layout';
+import { paintSwell } from './paint';
+import { StrokeController } from './stroke';
+
+/**
+ * The board scene: one island, the line on it, and everything the player feels while drawing.
+ *
+ * The scene owns no rules. Pointer positions and keys go to a StrokeController, which asks the
+ * LevelRun; what the run answers comes back here (stepped / undone / refused) and is turned into
+ * pictures (BoardLayer), sound, haptics and the view's events, in that order, at that instant.
+ *
+ * Per-frame work: update() advances the line's tip while it is moving and the ghost while it is
+ * out, and otherwise does nothing. All drawing is sprites from textures painted when a board is
+ * loaded; see BoardLayer.
+ */
+
+/** The canvas, in device pixels, and how many of them make a CSS pixel. */
+export interface StageSize {
+  width: number;
+  height: number;
+  dpr: number;
+}
+
+/** A fast swipe adds several tiles in one pointer sample: their sounds are spread out by this much each. */
+const STAGGER_MS = 28;
+/** No sound trails its step by more than this. */
+const STAGGER_MAX_MS = 150;
+
+const HINT_FORWARD_MS = 4000;
+const HINT_BACK_MS = 6000;
+/** After the player has touched the board the ghost stays away at least this long. */
+const GHOST_RETURN_MS = 1400;
+
+const SLOW_MS = 200;
+const SLOW_PACE = 0.15;
+const SHAKE_MS = 120;
+/** Camera shake, as a share of the stage size: about three CSS pixels on a phone. */
+const SHAKE_AMOUNT = 0.004;
+/** From `complete` to `celebrated`: the whole win beat. */
+const CELEBRATE_MS = 1000;
+/** The same, when there is no beat to wait for (minimal juice, reduced motion). */
+const CELEBRATE_QUIET_MS = 250;
+
+const GLIDE_OUT_MS = 260;
+const GLIDE_IN_MS = 340;
+/** How far a board travels as it glides, as a share of the stage width. */
+const GLIDE_REACH = 0.42;
+const FADE_MS = 200;
+
+const SWELL_KEY = 'board:swell';
+
+const DEPTH = { swell: 0, leaving: 1, board: 2 } as const;
+
+type Mechanic = BoardOptions['spotlight'][number];
+
+function sameLook(a: BoardLook, b: BoardLook): boolean {
+  return a.glass === b.glass && a.highContrast === b.highContrast && a.reduceMotion === b.reduceMotion && a.juice === b.juice;
+}
+
+export class BoardScene extends Phaser.Scene {
+  static readonly KEY = 'board';
+
+  private readonly deps: GameViewDeps;
+  private readonly emitter: Emitter<GameViewEvents>;
+
+  private atlases: AtlasCache | null = null;
+  private stage: StageSize | null = null;
+  /** The board on show, as it was given to loadBoard. Null until the first one. */
+  private options: BoardOptions | null = null;
+  private look: BoardLook = { glass: PALETTE.amber, highContrast: false, reduceMotion: false, juice: 'full' };
+  /** The layout the layer was last built or moved for. */
+  private layout: BoardLayout | null = null;
+  /** True while that layout fits the stage as it is now (false while the stage has no size). */
+  private placed = false;
+  private layer: BoardLayer | null = null;
+  /** The previous board, on its way out. */
+  private leaving: BoardLayer | null = null;
+  private glides: Phaser.Tweens.Tween[] = [];
+  private stroke: StrokeController | null = null;
+
+  private shown = true;
+  private inputEnabled = true;
+  /** The board on show can be played: not a review, not complete. */
+  private playable = false;
+  /** Goes up with every loadBoard, so that work left over from the previous board can tell. */
+  private generation = 0;
+  private firstMove = false;
+  private wasStuck = false;
+
+  private hint: Hint | null = null;
+  private hintTimer: Phaser.Time.TimerEvent | null = null;
+  private spotlight: number[] = [];
+  /** Milliseconds without input, and how many of them the ghost waits for. */
+  private ghostIdle = 0;
+  private ghostWait = 0;
+
+  /** Sounds waiting for their moment, in order. `clock` is this scene's time for them, in milliseconds. */
+  private cues: { at: number; play: () => void }[] = [];
+  private clock = 0;
+
+  private pace = 1;
+  private beat: Phaser.Time.TimerEvent | null = null;
+  private celebration: number | null = null;
+
+  private swell: Phaser.GameObjects.Image[] = [];
+  private swellTweens: Phaser.Tweens.Tween[] = [];
+
+  constructor(deps: GameViewDeps, emitter: Emitter<GameViewEvents>) {
+    super(BoardScene.KEY);
+    this.deps = deps;
+    this.emitter = emitter;
+  }
+
+  create(): void {
+    this.atlases = new AtlasCache(this.textures);
+    this.dress();
+    if (this.options) this.open(this.options.entrance);
+  }
+
+  override update(_time: number, delta: number): void {
+    if (this.cues.length) this.playCues(delta);
+    this.layer?.update(delta);
+    if (this.options?.ghost && this.layer && !this.layer.ghostShowing && this.accepting) this.waitForGhost(delta);
+  }
+
+  // --- What the game view asks for -----------------------------------------------------------------
+
+  /** The canvas has this size now. Null: it has none (a hidden tab), and nothing can be laid out. */
+  setStage(stage: StageSize | null): void {
+    this.stage = stage;
+    if (!this.atlases) return;
+    this.placeSwell();
+    this.relayout();
+  }
+
+  /** The scene is the one on show (true) or asleep (false). */
+  setShown(shown: boolean): void {
+    this.shown = shown;
+    if (!shown) this.letGo();
+  }
+
+  loadBoard(options: BoardOptions): void {
+    const entrance = options.entrance;
+    this.options = { ...options, look: { ...options.look }, spotlight: options.spotlight.slice() };
+    const lookChanged = !sameLook(this.look, this.options.look);
+    this.look = this.options.look;
+    if (!this.atlases) return;
+    if (lookChanged) this.dress();
+    this.open(entrance);
+  }
+
+  undo(source: 'button' | 'key'): boolean {
+    const run = this.options?.run;
+    if (!run || !this.playable) return false;
+    const popped = run.undo(source);
+    if (!popped) return false;
+    this.undone([popped], source);
+    return true;
+  }
+
+  restart(): boolean {
+    const run = this.options?.run;
+    if (!run || !this.playable) return false;
+    const removed = run.restart();
+    if (removed.length === 0) return false;
+    this.undone(removed, 'restart');
+    return true;
+  }
+
+  showHint(hint: Hint): void {
+    if (!this.playable || !this.options) return;
+    this.clearHint();
+    this.hint = hint.kind === 'forward' ? { kind: 'forward', cells: hint.cells.slice() } : { kind: 'step_back', keepLength: hint.keepLength, cells: hint.cells.slice() };
+    this.restGhost();
+    this.layer?.showHint(this.hint);
+    this.hintTimer = this.time.delayedCall(hint.kind === 'forward' ? HINT_FORWARD_MS : HINT_BACK_MS, () => {
+      this.hintTimer = null;
+      this.clearHint();
+    });
+  }
+
+  setLook(look: BoardLook): void {
+    if (sameLook(this.look, look)) return;
+    this.look = { ...look };
+    if (this.options) this.options = { ...this.options, look: this.look };
+    if (!this.atlases) return;
+    this.dress();
+    if (this.layer) {
+      this.endGlide();
+      this.rebuild();
+    }
+  }
+
+  setInputEnabled(enabled: boolean): void {
+    this.inputEnabled = enabled;
+    if (!enabled) this.letGo();
+  }
+
+  /** Centre of a tile in canvas pixels, or null when there is no board on the stage. */
+  cellCentre(cell: number): { x: number; y: number } | null {
+    const layout = this.layout;
+    if (!this.layer || !layout || !this.placed || !this.shown) return null;
+    if (!Number.isInteger(cell) || cell < 0 || cell >= layout.w * layout.h) return null;
+    return { x: cellCentreX(layout, cell), y: cellCentreY(layout, cell) };
+  }
+
+  // --- Input, in canvas pixels ----------------------------------------------------------------------
+
+  pointerDown(x: number, y: number): void {
+    if (!this.accepting || !this.stroke || !this.layout) return;
+    this.restGhost();
+    this.stroke.press(this.layout, x, y);
+  }
+
+  pointerMove(x: number, y: number): void {
+    if (!this.stroke?.down || !this.layout) return;
+    this.stroke.move(this.layout, x, y);
+  }
+
+  pointerUp(): void {
+    this.stroke?.release();
+  }
+
+  pointerCancel(): void {
+    this.stroke?.cancel();
+  }
+
+  /** An arrow key or WASD. False when the board is not taking input, so the key is left to the page. */
+  key(dir: Dir, repeat: boolean): boolean {
+    if (!this.accepting || !this.stroke) return false;
+    this.restGhost();
+    this.stroke.key(dir, repeat);
+    return true;
+  }
+
+  private get accepting(): boolean {
+    return this.shown && this.inputEnabled && this.playable && this.placed && this.layer !== null;
+  }
+
+  // --- Loading and laying out -----------------------------------------------------------------------
+
+  private open(entrance: BoardOptions['entrance']): void {
+    const options = this.options;
+    if (!options) return;
+    this.generation++;
+    this.stroke?.cancel();
+    this.cues.length = 0;
+    this.endBeat();
+    this.endGlide();
+    this.clearHint();
+
+    const run = options.run;
+    this.playable = !options.review && !run.complete;
+    this.firstMove = false;
+    this.wasStuck = run.stuck;
+    this.spotlight = this.playable ? spotlightCells(options.spotlight, run.level) : [];
+    this.ghostIdle = 0;
+    this.ghostWait = options.ghost ? Math.max(0, options.ghost.afterIdleMs) : 0;
+    this.stroke = new StrokeController(run, {
+      stepped: (effects, batch) => this.stepped(effects, batch),
+      undone: (removed, source) => this.undone(removed, source),
+      refused: (cell, verdict) => this.refused(cell, verdict),
+    });
+
+    const previous = this.layer;
+    this.layer = null;
+    this.layout = this.measure();
+    this.placed = this.layout !== null;
+    if (!this.layout) {
+      previous?.destroy();
+      return;
+    }
+    // The new board is built before the old one goes, so that two boards of one size share an atlas.
+    this.layer = this.build();
+    if (entrance === 'next' && previous && this.shown) this.glide(previous, this.layer);
+    else previous?.destroy();
+    if (options.ghost && this.ghostWait === 0 && this.accepting) this.showGhost();
+  }
+
+  private measure(): BoardLayout | null {
+    const { stage, options } = this;
+    return stage && options ? computeLayout(stage.width, stage.height, stage.dpr, options.run.board) : null;
+  }
+
+  /** A layer for the current board, layout and look, showing the run as it is now. */
+  private build(): BoardLayer {
+    const { options, atlases, layout } = this;
+    if (!options || !atlases || !layout) throw new Error('A board layer needs a board, a stage and a created scene');
+    const layer = new BoardLayer(this, atlases, { run: options.run, look: this.look, rare: options.rare, layout, interactive: this.playable });
+    layer.setDepth(DEPTH.board);
+    layer.setPace(this.pace);
+    if (options.run.complete) layer.setAllLit(false);
+    if (this.spotlight.length) layer.setSpotlight(this.spotlight);
+    if (this.hint) layer.showHint(this.hint);
+    return layer;
+  }
+
+  /** Replaces the layer with a fresh one: after the tile size or the look has changed. No sound, no events. */
+  private rebuild(): void {
+    const previous = this.layer;
+    const ghost = previous?.ghostShowing ?? false;
+    this.layer = this.build();
+    previous?.destroy();
+    if (ghost) this.showGhost();
+  }
+
+  private relayout(): void {
+    const layout = this.measure();
+    if (!layout) {
+      this.placed = false;
+      this.stroke?.cancel();
+      return;
+    }
+    this.endGlide();
+    this.placed = true;
+    if (this.layer && this.layout && sameScale(this.layout, layout)) {
+      // Same tiles, another place: move the board and keep every animation going.
+      this.layout = layout;
+      this.layer.shift(layout);
+      return;
+    }
+    this.layout = layout;
+    this.rebuild();
+  }
+
+  /** The previous board glides out to the left as the new one glides in from the right. */
+  private glide(out: BoardLayer, incoming: BoardLayer): void {
+    this.leaving = out;
+    out.setDepth(DEPTH.leaving);
+    out.setGhost(null);
+    const still = this.look.reduceMotion;
+    const reach = still || !this.stage ? 0 : this.stage.width * GLIDE_REACH;
+    incoming.setGlide(reach, 0);
+    this.glides = [
+      this.tweens.addCounter({
+        from: 0,
+        to: 1,
+        duration: still ? FADE_MS : GLIDE_OUT_MS,
+        ease: 'Cubic.easeIn',
+        onUpdate: (tween) => out.setGlide(-reach * (tween.getValue() ?? 1), 1 - (tween.getValue() ?? 1)),
+        onComplete: () => this.dropLeaving(),
+      }),
+      this.tweens.addCounter({
+        from: 0,
+        to: 1,
+        duration: still ? FADE_MS : GLIDE_IN_MS,
+        ease: 'Cubic.easeOut',
+        onUpdate: (tween) => incoming.setGlide(reach * (1 - (tween.getValue() ?? 1)), tween.getValue() ?? 1),
+        onComplete: () => incoming.setGlide(0, 1),
+      }),
+    ];
+  }
+
+  private dropLeaving(): void {
+    this.leaving?.destroy();
+    this.leaving = null;
+  }
+
+  /** Ends a board change at once: the new board is in place, the old one is gone. */
+  private endGlide(): void {
+    for (const tween of this.glides) tween.stop();
+    this.glides = [];
+    this.layer?.setGlide(0, 1);
+    this.dropLeaving();
+  }
+
+  // --- What the stroke reports -------------------------------------------------------------------------
+
+  private stepped(effects: StepEffects, batch: number): void {
+    const options = this.options;
+    if (!options) return;
+    const run = options.run;
+    const generation = this.generation;
+    const rareLit = effects.lanternOrdinal !== null && options.rare !== null && options.rare.cell === effects.cell;
+    const progress = run.progress;
+
+    this.layer?.follow();
+    this.clearHint();
+    this.restGhost();
+    if (this.spotlight.length) {
+      this.spotlight = [];
+      this.layer?.setSpotlight([]);
+    }
+    this.cue(batch * STAGGER_MS, () => this.playStep(effects, progress, rareLit));
+
+    if (!this.firstMove) {
+      this.firstMove = true;
+      this.emitter.emit('first_move', undefined);
+      if (generation !== this.generation) return;
+    }
+    this.emitter.emit('step', { cell: effects.cell, length: run.line.length, lanternOrdinal: effects.lanternOrdinal, rareLit });
+    if (generation !== this.generation) return;
+    this.noteStuck();
+    if (generation !== this.generation) return;
+    if (effects.complete) this.finish();
+  }
+
+  private undone(removed: PopEffects[], source: UndoSource | 'restart'): void {
+    const run = this.options?.run;
+    if (!run) return;
+    const generation = this.generation;
+    this.layer?.follow();
+    this.clearHint();
+    this.restGhost();
+    // Sounds still waiting belong to tiles that may just have been taken off again.
+    this.cues.length = 0;
+    guard(() => this.deps.sfx.undo());
+    if (removed.some((pop) => pop.fogReturned.length > 0)) guard(() => this.deps.sfx.fogReturn());
+    guard(() => this.deps.haptics.step());
+
+    this.emitter.emit('undo', { length: run.line.length, removed: removed.length, source });
+    if (generation !== this.generation) return;
+    this.noteStuck();
+  }
+
+  private refused(cell: number, verdict: Verdict): void {
+    const reason = verdict.reason;
+    if (!reason) return;
+    this.layer?.bump(cell, reason === 'mirror' || reason === 'bridge_exit');
+    guard(() => this.deps.sfx.bump());
+    guard(() => this.deps.haptics.bump());
+    this.emitter.emit('refused', { reason, cell, must: verdict.must });
+  }
+
+  private noteStuck(): void {
+    const stuck = this.options?.run.stuck ?? false;
+    if (stuck === this.wasStuck) return;
+    this.wasStuck = stuck;
+    this.emitter.emit('stuck', { stuck });
+  }
+
+  // --- Sound and haptics -----------------------------------------------------------------------------------
+
+  private playStep(effects: StepEffects, progress: number, rareLit: boolean): void {
+    const { sfx, haptics } = this.deps;
+    if (effects.lanternOrdinal !== null) {
+      const ordinal = effects.lanternOrdinal;
+      guard(() => (rareLit ? sfx.rareLantern() : sfx.lantern(ordinal)));
+      guard(() => haptics.lantern());
+    } else {
+      guard(() => {
+        if (effects.feature === 'mirror') sfx.mirror();
+        else if (effects.feature === 'bridge') sfx.bridge();
+        else sfx.step(progress);
+      });
+      guard(() => haptics.step());
+    }
+    if (effects.fogLifted.length > 0) guard(() => sfx.fogLift());
+  }
+
+  /** Plays `play` after `delay` milliseconds, and never before a cue that was asked for earlier. */
+  private cue(delay: number, play: () => void): void {
+    const last = this.cues[this.cues.length - 1];
+    const at = Math.min(this.clock + STAGGER_MAX_MS, Math.max(this.clock + delay, last ? last.at + STAGGER_MS : 0));
+    if (at <= this.clock) play();
+    else this.cues.push({ at, play });
+  }
+
+  private playCues(delta: number): void {
+    this.clock += delta;
+    while (this.cues.length > 0 && this.cues[0].at <= this.clock) this.cues.shift()?.play();
+  }
+
+  // --- The end of a board -------------------------------------------------------------------------------------
+
+  private finish(): void {
+    const options = this.options;
+    if (!options) return;
+    const generation = this.generation;
+    this.playable = false;
+    this.stroke?.cancel();
+    this.layer?.setInteractive(false);
+    // Whatever a fast last swipe still had to say is said now, so that the win has the last word.
+    for (const cue of this.cues.splice(0)) cue.play();
+    guard(() => this.deps.sfx.win(options.run.stars()));
+    guard(() => this.deps.haptics.win());
+
+    const quiet = this.look.juice === 'minimal' || this.look.reduceMotion;
+    if (quiet) {
+      this.layer?.setAllLit(true);
+    } else {
+      // The beat: a breath of slow motion with sparks flying, then a small jolt and the warm wash.
+      this.setPace(SLOW_PACE);
+      this.layer?.burstAll();
+      this.beat = this.time.delayedCall(SLOW_MS, () => {
+        this.beat = null;
+        this.setPace(1);
+        this.cameras.main.shake(SHAKE_MS, SHAKE_AMOUNT);
+        this.layer?.wash();
+      });
+    }
+    // On the wall clock, not the scene's: the app is told even if the canvas has stopped drawing meanwhile.
+    this.celebration = window.setTimeout(
+      () => {
+        this.celebration = null;
+        if (generation === this.generation) this.emitter.emit('celebrated', undefined);
+      },
+      quiet ? CELEBRATE_QUIET_MS : CELEBRATE_MS,
+    );
+
+    this.emitter.emit('complete', undefined);
+  }
+
+  private setPace(pace: number): void {
+    this.pace = pace;
+    this.tweens.timeScale = pace;
+    this.layer?.setPace(pace);
+  }
+
+  /** Stops a win beat that is still playing and the `celebrated` that would follow it. */
+  private endBeat(): void {
+    if (this.celebration !== null) {
+      window.clearTimeout(this.celebration);
+      this.celebration = null;
+    }
+    this.beat?.remove();
+    this.beat = null;
+    if (this.pace !== 1) this.setPace(1);
+    this.cameras.main.resetFX();
+  }
+
+  // --- Hints, the ghost, letting go ------------------------------------------------------------------------------
+
+  private clearHint(): void {
+    if (!this.hint) return;
+    this.hint = null;
+    this.hintTimer?.remove();
+    this.hintTimer = null;
+    this.layer?.clearHint();
+  }
+
+  private waitForGhost(delta: number): void {
+    if (this.stroke?.down) return;
+    this.ghostIdle += delta;
+    if (this.ghostIdle >= this.ghostWait) this.showGhost();
+  }
+
+  /** Sends the ghost along what is left of the reference line, if the player's line is still on it. */
+  private showGhost(): void {
+    const run = this.options?.run;
+    if (!run || !this.layer) return;
+    const path = run.line.path;
+    const solution = run.level.solution;
+    const onIt = path.length < solution.length && path.every((cell, i) => solution[i] === cell);
+    if (onIt) {
+      this.layer.setGhost(solution.slice(path.length - 1));
+    } else {
+      // Off the reference line: look again later, not on every frame.
+      this.ghostIdle = 0;
+      this.ghostWait = Math.max(this.ghostWait, GHOST_RETURN_MS);
+    }
+  }
+
+  /** The player did something: the ghost goes and stays away for a while. */
+  private restGhost(): void {
+    const ghost = this.options?.ghost;
+    if (!ghost) return;
+    this.ghostIdle = 0;
+    this.ghostWait = Math.max(ghost.afterIdleMs, GHOST_RETURN_MS);
+    this.layer?.setGhost(null);
+  }
+
+  /** Input stops here (hidden, or switched off): a stroke in progress ends and the ghost goes. */
+  private letGo(): void {
+    this.stroke?.cancel();
+    this.layer?.setGhost(null);
+    this.ghostIdle = 0;
+  }
+
+  // --- The sea ---------------------------------------------------------------------------------------------------------
+
+  /** Brings the background in line with the look: the sea colour, and the swell (none with reduced motion). */
+  private dress(): void {
+    const palette = paletteFor(this.look.highContrast);
+    this.cameras.main.setBackgroundColor(palette.sea);
+    if (this.textures.exists(SWELL_KEY)) {
+      this.clearSwell();
+      this.textures.remove(SWELL_KEY);
+    }
+    if (!this.look.reduceMotion) {
+      const texture = this.textures.createCanvas(SWELL_KEY, 256, 64);
+      if (texture) {
+        paintSwell(texture.getContext(), 256, 64, palette);
+        texture.refresh();
+      }
+    }
+    this.placeSwell();
+  }
+
+  private clearSwell(): void {
+    for (const tween of this.swellTweens) tween.stop();
+    for (const image of this.swell) image.destroy();
+    this.swellTweens = [];
+    this.swell = [];
+  }
+
+  /** Two long, faint bands of lighter water that drift slowly across the sea behind the island. */
+  private placeSwell(): void {
+    this.clearSwell();
+    const stage = this.stage;
+    if (!stage || !this.textures.exists(SWELL_KEY)) return;
+    const bands = [
+      { y: 0.2, width: 1.5, height: 0.2, from: -0.2, to: 0.15, ms: 17000 },
+      { y: 0.62, width: 1.8, height: 0.26, from: 0.3, to: -0.1, ms: 23000 },
+    ];
+    for (const band of bands) {
+      const image = this.add
+        .image(stage.width * (0.5 + band.from), stage.height * band.y, SWELL_KEY)
+        .setDisplaySize(stage.width * band.width, stage.height * band.height)
+        .setDepth(DEPTH.swell);
+      this.swell.push(image);
+      this.swellTweens.push(
+        this.tweens.add({ targets: image, x: stage.width * (0.5 + band.to), duration: band.ms, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' }),
+      );
+    }
+  }
+
+  // --- The end of the scene -----------------------------------------------------------------------------------------------
+
+  /** Frees everything the scene made. The game view calls this before it destroys the game. */
+  dispose(): void {
+    this.generation++;
+    this.playable = false;
+    this.clearSwell();
+    if (this.celebration !== null) window.clearTimeout(this.celebration);
+    this.celebration = null;
+    this.cues.length = 0;
+    this.stroke?.cancel();
+    this.stroke = null;
+    for (const tween of this.glides) tween.stop();
+    this.glides = [];
+    this.layer?.destroy();
+    this.leaving?.destroy();
+    this.layer = null;
+    this.leaving = null;
+    this.atlases?.destroy();
+    this.atlases = null;
+  }
+}
+
+/** The tiles that carry the given mechanics, each once. */
+function spotlightCells(mechanics: readonly Mechanic[], level: BoardOptions['run']['level']): number[] {
+  const cells = new Set<number>();
+  if (mechanics.includes('mirror')) for (const mirror of level.mirrors) cells.add(mirror.cell);
+  if (mechanics.includes('bridge')) for (const bridge of level.bridges) cells.add(bridge.cell);
+  if (mechanics.includes('fog')) for (const cell of level.fog) cells.add(cell);
+  return Array.from(cells);
+}

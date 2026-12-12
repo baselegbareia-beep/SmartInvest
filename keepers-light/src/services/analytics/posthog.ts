@@ -4,7 +4,7 @@ import type { AnalyticsSink } from './core';
  * PostHog, set up to collect the minimum: the game's own events and nothing else. No autocapture,
  * no page views, no session recording, no surveys, no feature-flag calls, no cookies and nothing
  * kept in the browser (identity lives in memory and is the game's own anonymous player id), no
- * person profiles, no page address and no referrer.
+ * person profiles, no page address, no referrer and no full user-agent string.
  *
  * Switching statistics off needs no call into the client: the facade stops forwarding events and
  * the client collects nothing by itself. (Its own opt-out would write a marker to localStorage.)
@@ -55,6 +55,7 @@ export function posthogConfig(host: string, playerId: string): Record<string, un
       '$initial_pathname',
       '$initial_referrer',
       '$initial_referring_domain',
+      '$raw_user_agent',
     ],
     bootstrap: { distinctID: playerId, isIdentifiedID: false },
   };

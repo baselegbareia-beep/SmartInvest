@@ -1,4 +1,4 @@
-import type { Dispatch, TabId } from '../../app/state';
+import type { TabId } from '../../app/state';
 
 /** Where a page card is shown. Its "Read more" state is remembered per scope. */
 export type CardScope = 'journal' | 'sheet';
@@ -32,7 +32,6 @@ export function expandedKey(scope: CardScope, readId: string): string {
  * reads what it needs from `data-*` attributes of the element it is bound to.
  */
 export interface Handlers {
-  readonly dispatch: Dispatch;
   readonly tab: (event: Event) => void;
   readonly control: (event: Event) => void;
   readonly streak: (event: Event) => void;
@@ -49,9 +48,9 @@ export interface Handlers {
   readonly reminderToggle: (event: Event) => void;
   readonly reminderTime: (event: Event) => void;
   readonly simple: (event: Event) => void;
+  /** First tap arms, second tap erases. */
   readonly eraseArm: (event: Event) => void;
   readonly eraseCancel: (event: Event) => void;
-  readonly eraseConfirm: (event: Event) => void;
   readonly debugToggle: (event: Event) => void;
   readonly debugAction: (event: Event) => void;
 }

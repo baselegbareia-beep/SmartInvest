@@ -1,0 +1,1042 @@
+import Phaser from 'phaser';
+import type { LevelRun } from '../../core/run';
+import type { Dir, Hint } from '../../core/types';
+import { DIR_DX, DIR_DY } from '../../core/types';
+import type { BoardLook } from '../contract';
+import { paletteFor } from '../palette';
+import type { AtlasCache } from './atlas';
+import { FRAME, PUFF_PX, STRIP_LENGTH } from './atlas';
+import type { BoardLayout, Metrics } from './layout';
+import { metricsFor } from './layout';
+import type { PaintLook } from './paint';
+import { BASE_PAD, GLOW_PX, GLOW_SPAN, LINE_GLOW_REACH, paintIsland, paintLineGlow } from './paint';
+
+/**
+ * Everything that is drawn for ONE board: the picture of the island, the line, the marks on the
+ * tiles, the fog, the head, hints and the ghost finger. During a board change two layers exist for
+ * a moment (the old one gliding out, the new one gliding in), each with its own textures.
+ *
+ * The layer does not decide anything. It reads the LevelRun and shows it:
+ *  - follow() is called after the run has changed. The line then GROWS toward the run's line (or
+ *    draws back to it) over the next frames, and the tiles answer as the visible tip reaches them:
+ *    a tile warms, a lantern lights, fog lifts. Undo plays the same things backwards.
+ *  - snap() shows the run's state at once, with no animation (first frame, restore, resize).
+ *
+ * Cost per frame: nothing is redrawn. The island is one textured quad, every other shape is a
+ * sprite from one atlas, and update() returns immediately unless the tip of the line is moving
+ * or the ghost is out. The only texture touched during play is the small, low-resolution glow
+ * under the line, and only on frames in which the line's length changes.
+ */
+
+/** Time for the line to grow by one tile, milliseconds. */
+const GROW_MS = 90;
+/** Time for the line to draw back by one tile, milliseconds. */
+const RETRACT_MS = 55;
+/** The ghost finger's pace: milliseconds per tile (four tiles a second). */
+const GHOST_TILE_MS = 250;
+const GHOST_FADE_IN_MS = 220;
+const GHOST_HOLD_MS = 650;
+const GHOST_FADE_OUT_MS = 320;
+const GHOST_REST_MS = 450;
+const GHOST_TRAIL = 9;
+/** Spacing of the ghost's trail dots, in tiles. */
+const GHOST_TRAIL_GAP = 0.3;
+
+export interface LayerConfig {
+  run: LevelRun;
+  look: BoardLook;
+  rare: { cell: number; color: number } | null;
+  layout: BoardLayout;
+  /** False for a board that only shows a finished line. */
+  interactive: boolean;
+}
+
+/** Most particles alive at once, the win's bursts included. */
+export const MAX_PARTICLES = 80;
+/** Most particles one lantern or the head throws at the win. */
+const BURST_EACH = 14;
+
+type Image = Phaser.GameObjects.Image;
+type Sparks = Phaser.GameObjects.Particles.ParticleEmitter;
+type Container = Phaser.GameObjects.Container;
+type Tween = Phaser.Tweens.Tween;
+type TweenConfig = Phaser.Types.Tweens.TweenBuilderConfig;
+
+let nextLayerId = 1;
+
+/** A small repeatable random source, so mist sits in the same place after a resize. */
+function seeded(seed: number): () => number {
+  let state = (seed * 2654435761) >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+export class BoardLayer {
+  readonly run: LevelRun;
+  private readonly scene: Phaser.Scene;
+  private readonly atlases: AtlasCache;
+  private readonly look: BoardLook;
+  private readonly rare: { cell: number; color: number } | null;
+  private layout: BoardLayout;
+  private readonly m: Metrics;
+  private readonly atlas: string;
+  private readonly baseKey: string;
+  private readonly glowKey: string;
+  private interactive: boolean;
+
+  private readonly root: Container;
+  private readonly hintBox: Container;
+  private readonly topBox: Container;
+  private glideX = 0;
+  /** Particle emitters, made the first time they are needed. Each recycles its own particles. */
+  private sparks: Sparks | null = null;
+  private glints: Sparks | null = null;
+  /** 1 normally; below 1 during the win's moment of slow motion. Scales the line's growth and the particles. */
+  private pace = 1;
+
+  // The line. Index i of these arrays belongs to the i-th tile of the path.
+  private readonly warm: Image[] = [];
+  private readonly seg: Image[] = [];
+  private readonly joint: Image[] = [];
+  private readonly segCore: Image[] = [];
+  private readonly jointCore: Image[] = [];
+  private readonly segEdge: Image[] = [];
+  private readonly jointEdge: Image[] = [];
+  private readonly glowCanvas: HTMLCanvasElement;
+  private readonly glowCtx: CanvasRenderingContext2D;
+  private readonly glowTexture: Phaser.Textures.CanvasTexture;
+  /** Glow-canvas pixels per device pixel. */
+  private readonly glowScale: number;
+  private readonly glowPad: number;
+  private readonly glowPoints: number[] = [];
+
+  // Marks on tiles.
+  private readonly lit: Image[] = [];
+  private readonly glow: Image[] = [];
+  private readonly ripples: Image[] = [];
+  private readonly fog = new Map<number, Container>();
+  private readonly head: Image;
+  private readonly chevron: Image;
+  private readonly backRing: Image;
+  private readonly flash: Image;
+  private readonly hintSprites: Image[] = [];
+  private readonly spotSprites: Image[] = [];
+  private readonly ghost: Image;
+  private readonly ghostTrail: Image[] = [];
+
+  /**
+   * The line as it is drawn. `cells` is the path on screen: the run's path, plus, while the line
+   * is drawing back, the tiles that are still on their way out. `tip` is how far along it the
+   * drawn line reaches (2.4 = four tenths of the way from the third tile to the fourth) and
+   * `goal` is where it is heading: the last index of the run's path.
+   */
+  private cells: number[] = [];
+  private tip = 0;
+  private goal = 0;
+  /** Index of the last tile that has answered the line (warm, lantern lit). */
+  private shown = 0;
+  /** Per lantern: 1 when it is drawn lit. */
+  private readonly litNow: Uint8Array;
+  /** Per cell: how many lanterns that are drawn lit reach it. Fog shows where this is zero. */
+  private readonly lightNow: Uint8Array;
+  /** Indices from here on are drawn dim (a hint says this tail cannot be finished). */
+  private dimFrom = Number.POSITIVE_INFINITY;
+  /** True once the board is lit: every tile wears the full warm wash. */
+  private allLit = false;
+
+  private readonly nudge = { v: 0, dx: 0, dy: 0 };
+  private readonly bob = { v: 0 };
+  private ghostRoute: number[] | null = null;
+  private ghostTime = 0;
+
+  private readonly tweens = new Set<Tween>();
+  private readonly slots = new Map<string, Tween>();
+  private destroyed = false;
+
+  constructor(scene: Phaser.Scene, atlases: AtlasCache, config: LayerConfig) {
+    this.scene = scene;
+    this.atlases = atlases;
+    this.run = config.run;
+    this.look = config.look;
+    this.rare = config.rare && config.run.board.lanternIndex[config.rare.cell] >= 0 ? config.rare : null;
+    this.layout = config.layout;
+    this.interactive = config.interactive;
+    this.m = metricsFor(config.layout.tile, config.layout.dpr, config.look.highContrast);
+
+    const { board } = this.run;
+    const m = this.m;
+    const t = m.tile;
+    const id = nextLayerId++;
+    this.baseKey = `board:island:${id}`;
+    this.glowKey = `board:lineglow:${id}`;
+    this.atlas = atlases.acquire({
+      tile: t,
+      dpr: m.dpr,
+      glass: config.look.glass & 0xffffff,
+      highContrast: config.look.highContrast,
+      rare: this.rare ? this.rare.color & 0xffffff : null,
+    });
+
+    this.root = new Phaser.GameObjects.Container(scene, this.layout.x, this.layout.y);
+    scene.add.existing(this.root);
+
+    // 1. The picture of the island.
+    const pad = Math.ceil(t * BASE_PAD);
+    const baseCanvas = document.createElement('canvas');
+    baseCanvas.width = board.w * t + 2 * pad;
+    baseCanvas.height = board.h * t + 2 * pad;
+    const baseCtx = baseCanvas.getContext('2d');
+    if (!baseCtx) throw new Error('Canvas 2D is not available: the board cannot be drawn');
+    baseCtx.translate(pad, pad);
+    paintIsland(baseCtx, board, this.paintLook(), this.rare);
+    scene.textures.addCanvas(this.baseKey, baseCanvas);
+    this.root.add(new Phaser.GameObjects.Image(scene, -pad, -pad, this.baseKey).setOrigin(0, 0));
+
+    // 2. The warm wash of covered tiles.
+    const count = board.landCount;
+    for (let i = 0; i < count; i++) this.warm.push(this.sprite(this.root, FRAME.warm));
+
+    // 3. Tile outlines for hints and the spotlight; created as they are needed.
+    this.hintBox = new Phaser.GameObjects.Container(scene, 0, 0);
+    this.root.add(this.hintBox);
+    this.flash = this.sprite(this.hintBox, FRAME.ring);
+
+    // 4. The glow of lit lanterns, and the glow under the line.
+    board.level.lanterns.forEach((cell) => {
+      const glow = this.sprite(this.root, this.isRare(cell) ? FRAME.rareGlow : FRAME.glow);
+      glow.setBlendMode(Phaser.BlendModes.ADD).setPosition(this.cx(cell), this.cy(cell));
+      this.glow.push(glow);
+    });
+    this.glowScale = Math.min(0.5, Math.max(0.1, 7 / m.line));
+    this.glowPad = Math.ceil(m.line * (LINE_GLOW_REACH + 0.3));
+    this.glowCanvas = document.createElement('canvas');
+    this.glowCanvas.width = Math.ceil((board.w * t + 2 * this.glowPad) * this.glowScale);
+    this.glowCanvas.height = Math.ceil((board.h * t + 2 * this.glowPad) * this.glowScale);
+    const glowCtx = this.glowCanvas.getContext('2d');
+    if (!glowCtx) throw new Error('Canvas 2D is not available: the board cannot be drawn');
+    this.glowCtx = glowCtx;
+    const glowTexture = scene.textures.addCanvas(this.glowKey, this.glowCanvas);
+    if (!glowTexture) throw new Error('The glow texture could not be created');
+    this.glowTexture = glowTexture;
+    this.root.add(
+      new Phaser.GameObjects.Image(scene, -this.glowPad, -this.glowPad, this.glowKey)
+        .setOrigin(0, 0)
+        .setScale(1 / this.glowScale)
+        .setBlendMode(Phaser.BlendModes.ADD),
+    );
+
+    // 5. The line: a dark rim (high contrast only), the line itself, then its bright core.
+    if (config.look.highContrast) {
+      for (let i = 0; i < count; i++) this.segEdge.push(this.sprite(this.root, FRAME.segEdge).setOrigin(0, 0.5));
+      for (let i = 0; i < count; i++) this.jointEdge.push(this.sprite(this.root, FRAME.jointEdge));
+    }
+    for (let i = 0; i < count; i++) this.seg.push(this.sprite(this.root, FRAME.seg).setOrigin(0, 0.5));
+    for (let i = 0; i < count; i++) this.joint.push(this.sprite(this.root, FRAME.joint));
+    for (let i = 0; i < count; i++) this.segCore.push(this.sprite(this.root, FRAME.segCore).setOrigin(0, 0.5));
+    for (let i = 0; i < count; i++) this.jointCore.push(this.sprite(this.root, FRAME.jointCore));
+
+    // 6. Marks that stay readable on top of the line: mirrors, the keeper, lit lanterns.
+    for (const mirror of board.level.mirrors) {
+      this.sprite(this.root, FRAME.mirror)
+        .setPosition(this.cx(mirror.cell), this.cy(mirror.cell))
+        .setFlipX(mirror.kind === '\\')
+        .setVisible(true);
+    }
+    this.sprite(this.root, FRAME.keeper).setPosition(this.cx(board.start), this.cy(board.start)).setVisible(true);
+    for (let i = 0; i < 2; i++) this.ripples.push(this.sprite(this.root, FRAME.ripple));
+    board.level.lanterns.forEach((cell) => {
+      this.lit.push(this.sprite(this.root, this.isRare(cell) ? FRAME.rare : FRAME.lantern).setPosition(this.cx(cell), this.cy(cell)));
+    });
+
+    // 7. Fog: a veil with the fog sign, and two blobs of mist that drift.
+    for (const cell of board.level.fog) {
+      if (!board.land[cell] || this.fog.has(cell)) continue;
+      this.fog.set(cell, this.buildFog(cell));
+    }
+
+    // 8. The head of the line and the chevron that shows a forced way out.
+    this.head = this.sprite(this.root, FRAME.head).setVisible(true);
+    this.chevron = this.sprite(this.root, FRAME.chevron);
+
+    // 9. On top of everything: the hint's "step back to here" ring and the ghost finger.
+    this.topBox = new Phaser.GameObjects.Container(scene, 0, 0);
+    this.root.add(this.topBox);
+    this.backRing = this.sprite(this.topBox, FRAME.backRing);
+    for (let i = 0; i < GHOST_TRAIL; i++) this.ghostTrail.push(this.sprite(this.topBox, FRAME.trail));
+    this.ghost = this.sprite(this.topBox, FRAME.ghost);
+
+    this.litNow = new Uint8Array(board.level.lanterns.length);
+    this.lightNow = new Uint8Array(board.size);
+
+    if (!config.look.reduceMotion) {
+      // The chevron breathes toward the way out. One endless tween, alive only while it shows.
+      this.slot('bob', { targets: this.bob, v: 1, duration: 620, yoyo: true, repeat: -1, ease: 'Sine.easeInOut', paused: true, onUpdate: () => this.placeHead() });
+    }
+    this.snap();
+  }
+
+  // --- Reading the layer ---------------------------------------------------------------------------
+
+  /** True while the line is still growing or drawing back toward the run's line. */
+  get moving(): boolean {
+    return this.tip !== this.goal;
+  }
+
+  get ghostShowing(): boolean {
+    return this.ghostRoute !== null;
+  }
+
+  // --- Following the run ---------------------------------------------------------------------------
+
+  /** The run's line has changed: head for it. */
+  follow(): void {
+    const path = this.run.line.path;
+    let same = 0;
+    while (same < this.cells.length && same < path.length && this.cells[same] === path[same]) same++;
+    if (same < this.cells.length && same < path.length) {
+      // The line turned off a tail that was still drawing back: that tail goes at once.
+      this.cutTo(same);
+    }
+    if (path.length >= this.cells.length) this.cells = path.slice();
+    this.goal = path.length - 1;
+    if (this.look.reduceMotion) {
+      this.tip = this.goal;
+      this.settle();
+      return;
+    }
+    this.refreshChevron();
+  }
+
+  /** Shows the run's state at once. */
+  snap(): void {
+    const { board, line } = this.run;
+    this.stopAll();
+    this.litNow.fill(0);
+    this.lightNow.fill(0);
+    this.cells = line.path.slice();
+    this.goal = this.cells.length - 1;
+    this.tip = this.goal;
+    this.shown = this.goal;
+    this.nudge.v = 0;
+
+    const total = board.landCount;
+    for (let i = 0; i < total; i++) {
+      const on = i <= this.goal;
+      const cell = on ? this.cells[i] : -1;
+      this.warm[i].setVisible(on);
+      if (on) this.warm[i].setPosition(this.cx(cell), this.cy(cell)).setAlpha(this.warmAlpha()).setScale(1);
+    }
+    this.drawSegments(1, total - 1);
+    this.applyDim();
+
+    board.level.lanterns.forEach((cell, li) => {
+      const on = line.isLit(cell);
+      this.litNow[li] = on ? 1 : 0;
+      this.lit[li].setVisible(on).setAlpha(1).setScale(1);
+      this.glow[li].setVisible(on).setAlpha(this.glowAlpha()).setScale(this.glowSize());
+      if (on) {
+        for (const reached of board.glow[li]) this.lightNow[reached]++;
+        this.breathe(li);
+      }
+    });
+    for (const [cell, group] of this.fog) {
+      const up = this.lightNow[cell] === 0;
+      group.setVisible(up).setAlpha(1).setScale(1);
+    }
+    for (const ripple of this.ripples) ripple.setVisible(false);
+    this.flash.setVisible(false);
+    this.drawGlow();
+    this.placeHead();
+    this.refreshChevron();
+  }
+
+  /** Advances the line toward its goal, and the ghost along its route. `dt` is frame time in milliseconds. */
+  update(dt: number): void {
+    if (this.tip !== this.goal) {
+      const from = this.tip;
+      const step = dt * this.pace;
+      if (this.tip < this.goal) {
+        this.tip = Math.min(this.goal, this.tip + (Math.max(1, this.goal - this.tip) / GROW_MS) * step);
+      } else {
+        this.tip = Math.max(this.goal, this.tip - (Math.max(1, (this.tip - this.goal) * 1.6) / RETRACT_MS) * step);
+      }
+      this.drawSegments(Math.floor(Math.min(from, this.tip)) + 1, Math.ceil(Math.max(from, this.tip)));
+      this.settle();
+    }
+    if (this.ghostRoute) this.advanceGhost(dt);
+  }
+
+  /** The stage moved the board without changing its size. */
+  shift(layout: BoardLayout): void {
+    this.layout = layout;
+    this.root.setPosition(layout.x + this.glideX, layout.y);
+  }
+
+  /** Offsets and fades the whole board: the glide of a board change. */
+  setGlide(dx: number, alpha: number): void {
+    this.glideX = dx;
+    this.root.setPosition(this.layout.x + dx, this.layout.y).setAlpha(alpha);
+  }
+
+  setDepth(depth: number): void {
+    this.root.setDepth(depth);
+  }
+
+  setInteractive(interactive: boolean): void {
+    this.interactive = interactive;
+    this.refreshChevron();
+  }
+
+  /** Slows the line's growth and the particles (1 = normal). The scene slows the tweens itself. */
+  setPace(pace: number): void {
+    this.pace = pace;
+    if (this.sparks) this.sparks.timeScale = pace;
+    if (this.glints) this.glints.timeScale = pace;
+  }
+
+  // --- Answers to the player -------------------------------------------------------------------------
+
+  /** A refused step: the head leans toward the tile it may not enter, and comes back. */
+  bump(toCell: number, flashWayOut: boolean): void {
+    const { board, line } = this.run;
+    const dir = board.dirBetween(line.head, toCell);
+    if (this.look.reduceMotion || dir === -1) {
+      this.head.setScale(1.22);
+      this.slot('head', { targets: this.head, scale: 1, duration: 200, ease: 'Sine.easeOut' });
+    } else {
+      this.nudge.dx = DIR_DX[dir];
+      this.nudge.dy = DIR_DY[dir];
+      this.nudge.v = 0;
+      this.slot('nudge', {
+        targets: this.nudge,
+        v: 1,
+        duration: 75,
+        yoyo: true,
+        ease: 'Sine.easeOut',
+        onUpdate: () => this.placeHead(),
+        onComplete: () => {
+          this.nudge.v = 0;
+          this.placeHead();
+        },
+      });
+    }
+
+    if (flashWayOut && this.chevron.visible) {
+      this.chevron.setScale(1.8);
+      this.slot('chevron', { targets: this.chevron, scale: 1, duration: 360, ease: 'Back.easeOut' });
+    } else if (!flashWayOut) {
+      // Point at the tile that said no; fog on it stirs.
+      this.flash.setPosition(this.cx(toCell), this.cy(toCell)).setVisible(true).setAlpha(1);
+      this.slot('flash', { targets: this.flash, alpha: 0, duration: 420, ease: 'Sine.easeIn', onComplete: () => this.flash.setVisible(false) });
+      const mist = this.fog.get(toCell);
+      if (mist && mist.visible && !this.look.reduceMotion) {
+        this.slot(`fog${toCell}`, { targets: mist, scale: { from: 1.1, to: 1 }, duration: 300, ease: 'Sine.easeOut' });
+      }
+    }
+  }
+
+  showHint(hint: Hint): void {
+    this.clearHint();
+    const path = this.run.line.path;
+    if (hint.kind === 'step_back') {
+      const keep = Math.min(path.length, Math.max(1, Math.floor(hint.keepLength)));
+      this.dimFrom = keep;
+      this.applyDim();
+      this.drawGlow();
+      const cell = path[keep - 1];
+      this.backRing.setPosition(this.cx(cell), this.cy(cell)).setVisible(true).setAlpha(1).setScale(1);
+      if (!this.look.reduceMotion) {
+        this.slot('backRing', { targets: this.backRing, scale: { from: 0.86, to: 1.08 }, duration: 620, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+      }
+      this.pulse(hint.cells, 0.5);
+    } else {
+      this.pulse(hint.cells, 1);
+    }
+  }
+
+  clearHint(): void {
+    for (let i = 0; i < this.hintSprites.length; i++) {
+      this.drop(`hint${i}`);
+      this.hintSprites[i].setVisible(false);
+    }
+    this.drop('backRing');
+    this.backRing.setVisible(false);
+    if (this.dimFrom !== Number.POSITIVE_INFINITY) {
+      this.dimFrom = Number.POSITIVE_INFINITY;
+      this.applyDim();
+      this.drawGlow();
+    }
+  }
+
+  /** Tiles the player is meeting for the first time pulse gently. An empty list turns it off. */
+  setSpotlight(cells: readonly number[]): void {
+    for (let i = 0; i < this.spotSprites.length; i++) {
+      this.drop(`spot${i}`);
+      this.spotSprites[i].setVisible(false);
+    }
+    cells.forEach((cell, i) => {
+      if (!this.spotSprites[i]) this.spotSprites.push(this.sprite(this.hintBox, FRAME.ring));
+      const sprite = this.spotSprites[i].setPosition(this.cx(cell), this.cy(cell)).setVisible(true);
+      if (this.look.reduceMotion) {
+        sprite.setAlpha(0.8);
+      } else {
+        sprite.setAlpha(0.2);
+        this.slot(`spot${i}`, { targets: sprite, alpha: 0.95, duration: 900, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+      }
+    });
+  }
+
+  /**
+   * The ghost finger traces `route` (tiles, the head first) at a calm pace, rests, and starts
+   * again. Null puts it away.
+   */
+  setGhost(route: number[] | null): void {
+    const showing = route !== null && route.length > 1;
+    if (!showing) {
+      if (this.ghostRoute) {
+        this.ghostRoute = null;
+        this.ghost.setVisible(false);
+        for (const dot of this.ghostTrail) dot.setVisible(false);
+      }
+      return;
+    }
+    this.ghostRoute = route;
+    this.ghostTime = 0;
+    this.advanceGhost(0);
+  }
+
+  // --- The end of a board -----------------------------------------------------------------------------
+
+  /** Every tile takes the full warm wash at once (a finished board, or a win without the beat). */
+  setAllLit(fade: boolean): void {
+    this.allLit = true;
+    const target = this.warmAlpha();
+    for (let i = 0; i <= this.shown && i < this.warm.length; i++) {
+      const warm = this.warm[i];
+      if (!warm.visible) continue;
+      if (fade) this.slot(`warm${i}`, { targets: warm, alpha: target, duration: 240, ease: 'Sine.easeOut' });
+      else warm.setAlpha(target);
+    }
+  }
+
+  /** The win's bursts: sparks from every lantern and from the head, never more than MAX_PARTICLES alive. */
+  burstAll(): void {
+    const cells = this.run.level.lanterns.concat(this.run.line.head);
+    const alive = (this.sparks?.getAliveParticleCount() ?? 0) + (this.glints?.getAliveParticleCount() ?? 0);
+    const each = Math.min(BURST_EACH, Math.floor((MAX_PARTICLES - alive) / cells.length));
+    if (each < 1) return;
+    cells.forEach((cell, i) => this.burst(cell, each, i < cells.length - 1 && this.isRare(cell)));
+  }
+
+  /** The win: warmth spreads over the tiles in rings from the last tile of the line. */
+  wash(): void {
+    this.allLit = true;
+    const { board } = this.run;
+    const last = this.cells[this.cells.length - 1];
+    const target = this.warmAlpha();
+    for (let i = 0; i < this.cells.length && i < this.warm.length; i++) {
+      const cell = this.cells[i];
+      const ring = Math.round(Math.hypot(board.x(cell) - board.x(last), board.y(cell) - board.y(last)));
+      const warm = this.warm[i].setPosition(this.cx(cell), this.cy(cell)).setVisible(true);
+      this.slot(`warm${i}`, {
+        targets: warm,
+        alpha: [warm.alpha, Math.min(0.72, target + 0.34), target],
+        scale: [1, 1.06, 1],
+        duration: 460,
+        delay: ring * 70,
+        ease: 'Sine.easeOut',
+      });
+    }
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.stopAll();
+    this.root.destroy(true);
+    const textures = this.scene.textures;
+    if (textures.exists(this.baseKey)) textures.remove(this.baseKey);
+    if (textures.exists(this.glowKey)) textures.remove(this.glowKey);
+    this.atlases.release(this.atlas);
+  }
+
+  // --- Building blocks ---------------------------------------------------------------------------------
+
+  private paintLook(): PaintLook {
+    return { palette: paletteFor(this.look.highContrast), glass: this.look.glass & 0xffffff, highContrast: this.look.highContrast, m: this.m };
+  }
+
+  private sprite(parent: Container, frame: string): Image {
+    const image = new Phaser.GameObjects.Image(this.scene, 0, 0, this.atlas, frame).setVisible(false);
+    parent.add(image);
+    return image;
+  }
+
+  private buildFog(cell: number): Container {
+    const t = this.m.tile;
+    const group = new Phaser.GameObjects.Container(this.scene, this.cx(cell), this.cy(cell));
+    this.root.add(group);
+    const random = seeded(cell + 1);
+    for (let i = 0; i < 2; i++) {
+      const size = t * (1.05 + random() * 0.35);
+      const puff = this.sprite(group, FRAME.puff)
+        .setVisible(true)
+        .setScale(size / PUFF_PX)
+        .setAlpha(this.look.highContrast ? 0.5 : 0.7)
+        .setPosition((random() - 0.5) * t * 0.36, (i === 0 ? -1 : 1) * t * (0.08 + random() * 0.12));
+      if (!this.look.reduceMotion) {
+        this.tween({
+          targets: puff,
+          x: puff.x + (i === 0 ? 1 : -1) * t * (0.14 + random() * 0.1),
+          duration: 4200 + random() * 2600,
+          delay: random() * 800,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.easeInOut',
+        });
+      }
+    }
+    this.sprite(group, FRAME.fog).setVisible(true);
+    return group;
+  }
+
+  /** Throws `count` particles outward from the centre of a tile. */
+  private burst(cell: number, count: number, rare: boolean): void {
+    let emitter = rare ? this.glints : this.sparks;
+    if (!emitter) {
+      const t = this.m.tile;
+      emitter = new Phaser.GameObjects.Particles.ParticleEmitter(this.scene, 0, 0, this.atlas, {
+        frame: rare ? FRAME.glint : FRAME.spark,
+        lifespan: { min: 420, max: 760 },
+        speed: { min: t * 1.1, max: t * 3.4 },
+        angle: { min: 0, max: 360 },
+        scale: { start: 1, end: 0.25 },
+        alpha: { start: 1, end: 0, ease: 'Quad.easeIn' },
+        gravityY: t * 2.4,
+        blendMode: Phaser.BlendModes.ADD,
+        emitting: false,
+        maxAliveParticles: MAX_PARTICLES,
+      });
+      emitter.timeScale = this.pace;
+      this.root.add(emitter);
+      if (rare) this.glints = emitter;
+      else this.sparks = emitter;
+    }
+    emitter.emitParticleAt(this.cx(cell), this.cy(cell), count);
+  }
+
+  private isRare(cell: number): boolean {
+    return this.rare !== null && this.rare.cell === cell;
+  }
+
+  /** Centre of a tile, relative to the top-left corner of cell 0. */
+  private cx(cell: number): number {
+    return (cell % this.layout.w) * this.m.tile + this.m.tile / 2;
+  }
+
+  private cy(cell: number): number {
+    return Math.floor(cell / this.layout.w) * this.m.tile + this.m.tile / 2;
+  }
+
+  private warmAlpha(): number {
+    if (this.allLit) return this.look.highContrast ? 0.4 : 0.36;
+    return this.look.highContrast ? 0.24 : 0.17;
+  }
+
+  private glowAlpha(): number {
+    return this.look.highContrast ? 0.75 : 1;
+  }
+
+  private glowSize(): number {
+    return (GLOW_SPAN * this.m.tile) / GLOW_PX;
+  }
+
+  // --- The line ----------------------------------------------------------------------------------------
+
+  /** Places segment and joint sprites for path indices `from`..`to` according to the tip. */
+  private drawSegments(from: number, to: number): void {
+    const t = this.m.tile;
+    const last = Math.min(to, this.seg.length - 1);
+    for (let i = Math.max(1, from); i <= last; i++) {
+      const drawn = i < this.cells.length ? Math.min(1, Math.max(0, this.tip - (i - 1))) : 0;
+      const on = drawn > 0;
+      const whole = drawn >= 1;
+      this.seg[i].setVisible(on);
+      this.segCore[i].setVisible(on);
+      this.joint[i].setVisible(whole);
+      this.jointCore[i].setVisible(whole);
+      if (this.segEdge.length) {
+        this.segEdge[i].setVisible(on);
+        this.jointEdge[i].setVisible(whole);
+      }
+      if (!on) continue;
+      const a = this.cells[i - 1];
+      const b = this.cells[i];
+      const ax = this.cx(a);
+      const ay = this.cy(a);
+      const rotation = Math.atan2(this.cy(b) - ay, this.cx(b) - ax);
+      const stretch = (drawn * t) / STRIP_LENGTH;
+      this.seg[i].setPosition(ax, ay).setRotation(rotation).setScale(stretch, 1);
+      this.segCore[i].setPosition(ax, ay).setRotation(rotation).setScale(stretch, 1);
+      this.joint[i].setPosition(this.cx(b), this.cy(b));
+      this.jointCore[i].setPosition(this.cx(b), this.cy(b));
+      if (this.segEdge.length) {
+        this.segEdge[i].setPosition(ax, ay).setRotation(rotation).setScale(stretch, 1);
+        this.jointEdge[i].setPosition(this.cx(b), this.cy(b));
+      }
+    }
+  }
+
+  /** After the tip has moved: let tiles answer, redraw the glow, place the head. */
+  private settle(): void {
+    const reach = Math.min(this.cells.length - 1, Math.floor(this.tip + 0.5));
+    while (this.shown < reach) this.reveal(++this.shown, true);
+    while (this.shown > reach) this.conceal(this.shown--, true);
+    if (this.tip === this.goal && this.cells.length > this.goal + 1) this.cells.length = this.goal + 1;
+    this.drawGlow();
+    this.placeHead();
+    if (this.tip === this.goal) this.refreshChevron();
+  }
+
+  /** Drops everything drawn past path index `keep - 1` at once. */
+  private cutTo(keep: number): void {
+    while (this.shown >= keep) this.conceal(this.shown--, false);
+    this.tip = Math.min(this.tip, keep - 1);
+    const until = this.cells.length - 1;
+    this.cells.length = keep;
+    this.drawSegments(keep, until);
+  }
+
+  private reveal(index: number, animate: boolean): void {
+    const cell = this.cells[index];
+    const warm = this.warm[index].setPosition(this.cx(cell), this.cy(cell)).setVisible(true).setScale(1);
+    const dim = index >= this.dimFrom;
+    if (animate) {
+      warm.setAlpha(0);
+      this.slot(`warm${index}`, { targets: warm, alpha: this.warmAlpha(), duration: 200, ease: 'Sine.easeOut' });
+      if (!dim) {
+        // The new stretch of line brightens: its core fades up after the line has arrived.
+        const core = [this.segCore[index], this.jointCore[index]];
+        for (const sprite of core) sprite.setAlpha(0);
+        this.slot(`core${index}`, { targets: core, alpha: 1, duration: 260, ease: 'Sine.easeIn' });
+      }
+      this.head.setScale(1.16);
+      this.slot('head', { targets: this.head, scale: 1, duration: 180, ease: 'Sine.easeOut' });
+    } else {
+      this.drop(`warm${index}`);
+      warm.setAlpha(this.warmAlpha());
+    }
+    const lantern = this.run.board.lanternIndex[cell];
+    if (lantern >= 0) this.light(lantern, animate);
+  }
+
+  private conceal(index: number, animate: boolean): void {
+    const warm = this.warm[index];
+    this.drop(`core${index}`);
+    this.segCore[index].setAlpha(1);
+    this.jointCore[index].setAlpha(1);
+    if (animate) {
+      this.slot(`warm${index}`, { targets: warm, alpha: 0, duration: 140, ease: 'Sine.easeIn', onComplete: () => warm.setVisible(false) });
+    } else {
+      this.drop(`warm${index}`);
+      warm.setVisible(false);
+    }
+    const lantern = this.run.board.lanternIndex[this.cells[index]];
+    if (lantern >= 0) this.unlight(lantern, animate);
+  }
+
+  private applyDim(): void {
+    for (let i = 1; i < this.seg.length; i++) {
+      const dim = i >= this.dimFrom;
+      const alpha = dim ? 0.32 : 1;
+      this.seg[i].setAlpha(alpha);
+      this.joint[i].setAlpha(alpha);
+      if (dim) this.drop(`core${i}`);
+      this.segCore[i].setAlpha(dim ? 0.12 : 1);
+      this.jointCore[i].setAlpha(dim ? 0.12 : 1);
+    }
+  }
+
+  private drawGlow(): void {
+    const scale = this.glowScale;
+    const points = this.glowPoints;
+    const whole = Math.min(Math.floor(this.tip), this.cells.length - 1);
+    let count = 0;
+    for (let i = 0; i <= whole; i++) {
+      points[count * 2] = (this.cx(this.cells[i]) + this.glowPad) * scale;
+      points[count * 2 + 1] = (this.cy(this.cells[i]) + this.glowPad) * scale;
+      count++;
+    }
+    const part = this.tip - whole;
+    if (part > 0 && whole + 1 < this.cells.length) {
+      const a = this.cells[whole];
+      const b = this.cells[whole + 1];
+      points[count * 2] = (this.cx(a) + (this.cx(b) - this.cx(a)) * part + this.glowPad) * scale;
+      points[count * 2 + 1] = (this.cy(a) + (this.cy(b) - this.cy(a)) * part + this.glowPad) * scale;
+      count++;
+    }
+    this.glowCtx.clearRect(0, 0, this.glowCanvas.width, this.glowCanvas.height);
+    paintLineGlow(this.glowCtx, points, count, this.m.line * scale, this.look.glass & 0xffffff, this.look.highContrast ? 0.5 : 1, this.dimFrom);
+    this.glowTexture.refresh();
+  }
+
+  private placeHead(): void {
+    const t = this.m.tile;
+    const whole = Math.min(Math.floor(this.tip), this.cells.length - 1);
+    const a = this.cells[whole];
+    const b = this.cells[Math.min(whole + 1, this.cells.length - 1)];
+    const part = this.tip - whole;
+    const lean = this.nudge.v * t * 0.17;
+    const x = this.cx(a) + (this.cx(b) - this.cx(a)) * part + this.nudge.dx * lean;
+    const y = this.cy(a) + (this.cy(b) - this.cy(a)) * part + this.nudge.dy * lean;
+    this.head.setPosition(x, y);
+    if (this.chevron.visible) {
+      const out = this.run.line.requiredExit();
+      if (out !== null) this.placeChevron(out, x, y);
+    }
+  }
+
+  private placeChevron(out: Dir, headX: number, headY: number): void {
+    const reach = this.m.tile * (0.4 + 0.05 * this.bob.v);
+    this.chevron.setPosition(headX + DIR_DX[out] * reach, headY + DIR_DY[out] * reach).setRotation(Math.atan2(DIR_DY[out], DIR_DX[out]));
+  }
+
+  /** The chevron shows while the head rests on a mirror or a bridge of a board that can still be played. */
+  private refreshChevron(): void {
+    const out = this.interactive && !this.run.complete && this.tip === this.goal ? this.run.line.requiredExit() : null;
+    const show = out !== null;
+    const bob = this.slots.get('bob');
+    if (show !== this.chevron.visible) {
+      this.chevron.setVisible(show).setScale(1);
+      if (bob) {
+        if (show) bob.resume();
+        else bob.pause();
+      }
+    }
+    if (out !== null) this.placeChevron(out, this.head.x, this.head.y);
+  }
+
+  // --- Lanterns and fog ----------------------------------------------------------------------------------
+
+  private light(lantern: number, animate: boolean): void {
+    if (this.litNow[lantern]) return;
+    this.litNow[lantern] = 1;
+    const { board } = this.run;
+    const cell = board.level.lanterns[lantern];
+    const lit = this.lit[lantern].setVisible(true);
+    const glow = this.glow[lantern].setVisible(true);
+    const size = this.glowSize();
+    if (animate && !this.look.reduceMotion) {
+      // The lantern pops alight and its glow spreads out over the tiles around it.
+      lit.setAlpha(1).setScale(0.35);
+      this.slot(`lit${lantern}`, { targets: lit, scale: 1, duration: 340, ease: 'Back.easeOut', easeParams: [2.6] });
+      glow.setAlpha(0).setScale(size * 0.3);
+      this.slot(`glow${lantern}`, {
+        targets: glow,
+        alpha: this.glowAlpha(),
+        scale: size,
+        duration: 460,
+        ease: 'Cubic.easeOut',
+        onComplete: () => this.breathe(lantern),
+      });
+      const ripple = this.ripples[lantern % this.ripples.length];
+      ripple.setPosition(this.cx(cell), this.cy(cell)).setVisible(true).setAlpha(0.9).setScale(0.5);
+      this.slot(`ripple${lantern % this.ripples.length}`, {
+        targets: ripple,
+        scale: 2.3,
+        alpha: 0,
+        duration: 520,
+        ease: 'Cubic.easeOut',
+        onComplete: () => ripple.setVisible(false),
+      });
+      if (this.isRare(cell) && this.look.juice === 'full') this.burst(cell, 12, true);
+    } else if (animate) {
+      lit.setScale(1).setAlpha(0);
+      glow.setScale(size).setAlpha(0);
+      this.slot(`lit${lantern}`, { targets: lit, alpha: 1, duration: 200 });
+      this.slot(`glow${lantern}`, { targets: glow, alpha: this.glowAlpha(), duration: 240 });
+    } else {
+      lit.setScale(1).setAlpha(1);
+      glow.setScale(size).setAlpha(this.glowAlpha());
+      this.breathe(lantern);
+    }
+    for (const reached of board.glow[lantern]) {
+      if (++this.lightNow[reached] === 1) this.moveFog(reached, false, animate);
+    }
+  }
+
+  private unlight(lantern: number, animate: boolean): void {
+    if (!this.litNow[lantern]) return;
+    this.litNow[lantern] = 0;
+    const lit = this.lit[lantern];
+    const glow = this.glow[lantern];
+    if (animate) {
+      this.slot(`lit${lantern}`, { targets: lit, alpha: 0, duration: 140, onComplete: () => lit.setVisible(false) });
+      this.slot(`glow${lantern}`, { targets: glow, alpha: 0, duration: 220, onComplete: () => glow.setVisible(false) });
+    } else {
+      this.drop(`lit${lantern}`);
+      this.drop(`glow${lantern}`);
+      lit.setVisible(false);
+      glow.setVisible(false);
+    }
+    for (const reached of this.run.board.glow[lantern]) {
+      if (--this.lightNow[reached] === 0) this.moveFog(reached, true, animate);
+    }
+  }
+
+  /** A lit lantern's glow breathes, very slightly. Not with reduced motion. */
+  private breathe(lantern: number): void {
+    if (this.look.reduceMotion || !this.litNow[lantern]) return;
+    const glow = this.glow[lantern];
+    const size = this.glowSize();
+    glow.setScale(size).setAlpha(this.glowAlpha());
+    this.slot(`glow${lantern}`, {
+      targets: glow,
+      scale: size * 1.05,
+      alpha: this.glowAlpha() * 0.86,
+      duration: 1900 + (lantern % 3) * 260,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+  }
+
+  /** Fog rolls back over a tile (`up`) or dissolves from it. */
+  private moveFog(cell: number, up: boolean, animate: boolean): void {
+    const group = this.fog.get(cell);
+    if (!group) return;
+    const key = `fog${cell}`;
+    if (!animate) {
+      this.drop(key);
+      group.setVisible(up).setAlpha(1).setScale(1);
+      return;
+    }
+    const still = this.look.reduceMotion;
+    if (up) {
+      group.setVisible(true).setScale(still ? 1 : 1.14);
+      this.slot(key, { targets: group, alpha: 1, scale: 1, duration: 340, ease: 'Sine.easeOut' });
+    } else {
+      this.slot(key, {
+        targets: group,
+        alpha: 0,
+        scale: still ? 1 : 1.2,
+        duration: 400,
+        ease: 'Sine.easeOut',
+        onComplete: () => group.setVisible(false),
+      });
+    }
+  }
+
+  // --- Hints and the ghost ---------------------------------------------------------------------------------
+
+  private pulse(cells: readonly number[], strength: number): void {
+    cells.forEach((cell, i) => {
+      if (!this.run.board.land[cell]) return;
+      if (!this.hintSprites[i]) this.hintSprites.push(this.sprite(this.hintBox, FRAME.hint));
+      const sprite = this.hintSprites[i].setPosition(this.cx(cell), this.cy(cell)).setVisible(true);
+      if (this.look.reduceMotion) {
+        sprite.setAlpha(0.9 * strength);
+        return;
+      }
+      // One after another, outward from the head, again and again.
+      sprite.setAlpha(0.14 * strength);
+      this.slot(`hint${i}`, {
+        targets: sprite,
+        alpha: strength,
+        duration: 420,
+        delay: i * 190,
+        yoyo: true,
+        repeat: -1,
+        repeatDelay: Math.max(0, cells.length - 1) * 190 + 160,
+        ease: 'Sine.easeInOut',
+      });
+    });
+  }
+
+  private advanceGhost(dt: number): void {
+    const route = this.ghostRoute;
+    if (!route) return;
+    const travel = (route.length - 1) * GHOST_TILE_MS;
+    const whole = travel + GHOST_HOLD_MS + GHOST_FADE_OUT_MS + GHOST_REST_MS;
+    this.ghostTime = (this.ghostTime + dt) % whole;
+    const time = this.ghostTime;
+
+    let alpha = Math.min(1, time / GHOST_FADE_IN_MS);
+    if (time > travel + GHOST_HOLD_MS) alpha = Math.max(0, 1 - (time - travel - GHOST_HOLD_MS) / GHOST_FADE_OUT_MS);
+    let at = Math.min(route.length - 1, time / GHOST_TILE_MS);
+    // With reduced motion the finger does not glide: it shows on one tile after another.
+    if (this.look.reduceMotion) at = Math.floor(at);
+
+    this.ghost.setVisible(alpha > 0).setAlpha(alpha);
+    this.placeOnRoute(this.ghost, route, at);
+    for (let i = 0; i < this.ghostTrail.length; i++) {
+      const dot = this.ghostTrail[i];
+      const behind = at - (i + 1) * (this.look.reduceMotion ? 1 : GHOST_TRAIL_GAP);
+      const show = behind >= 0 && alpha > 0;
+      dot.setVisible(show);
+      if (!show) continue;
+      dot.setAlpha(alpha * 0.6 * (1 - (i + 1) / (this.ghostTrail.length + 1)));
+      this.placeOnRoute(dot, route, behind);
+    }
+  }
+
+  private placeOnRoute(sprite: Image, route: number[], at: number): void {
+    const whole = Math.min(route.length - 1, Math.floor(at));
+    const a = route[whole];
+    const b = route[Math.min(route.length - 1, whole + 1)];
+    const part = at - whole;
+    sprite.setPosition(this.cx(a) + (this.cx(b) - this.cx(a)) * part, this.cy(a) + (this.cy(b) - this.cy(a)) * part);
+  }
+
+  // --- Tweens ------------------------------------------------------------------------------------------------
+
+  /** Starts a tween that this layer owns and stops when it is destroyed or snapped. */
+  private tween(config: TweenConfig): Tween {
+    const done = config.onComplete;
+    const tween: Tween = this.scene.tweens.add({
+      ...config,
+      onComplete: (...args) => {
+        this.tweens.delete(tween);
+        if (typeof done === 'function') done(...args);
+      },
+    });
+    this.tweens.add(tween);
+    return tween;
+  }
+
+  /** Starts a tween in a named slot, replacing whatever was playing there. */
+  private slot(key: string, config: TweenConfig): void {
+    this.drop(key);
+    const tween = this.tween({
+      ...config,
+      onComplete: (...args) => {
+        if (this.slots.get(key) === tween) this.slots.delete(key);
+        if (typeof config.onComplete === 'function') config.onComplete(...args);
+      },
+    });
+    this.slots.set(key, tween);
+  }
+
+  private drop(key: string): void {
+    const tween = this.slots.get(key);
+    if (!tween) return;
+    this.slots.delete(key);
+    this.tweens.delete(tween);
+    tween.stop();
+  }
+
+  /** Stops every tween of the layer except the ambient ones that never end (mist, the chevron's bob). */
+  private stopAll(): void {
+    if (this.destroyed) {
+      for (const tween of this.tweens) tween.stop();
+      this.tweens.clear();
+      this.slots.clear();
+      return;
+    }
+    for (const key of Array.from(this.slots.keys())) {
+      if (key !== 'bob') this.drop(key);
+    }
+  }
+}

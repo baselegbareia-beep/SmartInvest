@@ -55,8 +55,9 @@ export function buildShell(root: HTMLElement): Shell {
   const cover = el('div', 'kl-cover', stagewrap);
   const below = el('div', 'kl-below', play);
   const live = el('p', 'kl-live sr-only', play, { role: 'status', 'aria-live': 'polite' });
-  const journal = el('div', 'kl-scroll kl-scroll--journal', main, { hidden: '', tabindex: '-1' });
-  const more = el('div', 'kl-scroll kl-scroll--more', main, { hidden: '', tabindex: '-1' });
+  // The scrolling tabs take the focus themselves, so the keyboard can scroll text that holds no button.
+  const journal = el('div', 'kl-scroll kl-scroll--journal', main, { hidden: '', tabindex: '0', role: 'region', 'aria-label': 'Journal' });
+  const more = el('div', 'kl-scroll kl-scroll--more', main, { hidden: '', tabindex: '0', role: 'region', 'aria-label': 'More' });
   const tabs = el('nav', 'kl-tabs', frame, { 'aria-label': 'Sections' });
   const layer = el('div', 'kl-layer', app);
   return { el: app, frame, header, play, hud, stage, cover, below, live, journal, more, tabs, layer };

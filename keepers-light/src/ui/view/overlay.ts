@@ -1,4 +1,5 @@
 import { html, nothing } from 'lit-html';
+import { keyed } from 'lit-html/directives/keyed.js';
 import type { TemplateResult } from 'lit-html';
 import type { AppState, DebugAction, DebugVM, ToastVM } from '../../app/state';
 import { clockStamp, compactProps } from '../lib/format';
@@ -70,6 +71,8 @@ function debugView(debug: DebugVM | null, local: LocalState, on: Handlers): Temp
 export function layerView(state: AppState, sheet: AppState['sheet'], local: LocalState, on: Handlers): TemplateResult {
   return html`${streakPopover(state, local)}
     ${sheetView(sheet, local, on)}
-    <div class="toasts ${sheet !== null && !local.sheetLeaving ? 'toasts--top' : ''}" aria-live="polite">${toastView(state.toast, on)}</div>
+    <div class="toasts ${sheet !== null && !local.sheetLeaving ? 'toasts--top' : ''}" aria-live="polite">
+      ${keyed(state.toast?.id ?? 0, toastView(state.toast, on))}
+    </div>
     ${debugView(state.debug, local, on)}`;
 }

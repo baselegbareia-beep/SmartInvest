@@ -1,9 +1,9 @@
 import { html, nothing } from 'lit-html';
 import type { TemplateResult } from 'lit-html';
-import { styleMap } from 'lit-html/directives/style-map.js';
 import type { AppState, GlassVM, MoreVM, ReminderVM, ToggleVM } from '../../app/state';
 import type { Handlers, LocalState } from './context';
 import { checkIcon } from './icons';
+import { cssProps } from './style';
 
 function section(id: string, title: string, body: TemplateResult): TemplateResult {
   return html`<section class="more__section" aria-labelledby="kl-more-${id}">
@@ -13,7 +13,7 @@ function section(id: string, title: string, body: TemplateResult): TemplateResul
 }
 
 function swatch(glass: GlassVM, on: Handlers): TemplateResult {
-  const disc = html`<span class="glass__disc" style=${styleMap({ '--swatch': glass.color })}>${glass.equipped ? checkIcon() : nothing}</span>`;
+  const disc = html`<span class="glass__disc" ${cssProps({ '--swatch': glass.color })}>${glass.equipped ? checkIcon() : nothing}</span>`;
   if (!glass.owned) {
     return html`<li class="glass glass--locked">
       ${disc}
@@ -67,12 +67,17 @@ function prose(lines: string[]): TemplateResult {
   return html`<div class="prose">${lines.map((line) => html`<p>${line}</p>`)}</div>`;
 }
 
+/**
+ * Two steps, in place. The same button turns from "Erase progress" into "Erase everything?", so
+ * the keyboard focus stays on it, and Cancel appears beside it.
+ */
 function erase(local: LocalState, on: Handlers): TemplateResult {
   return html`<div class="erase">
+    <button class="btn btn--danger ${local.eraseArmed ? 'is-armed' : ''}" type="button" data-erase=${local.eraseArmed ? 'confirm' : 'arm'}
+      @click=${on.eraseArm}>${local.eraseArmed ? 'Erase everything?' : 'Erase progress'}</button>
     ${local.eraseArmed
-      ? html`<button class="btn btn--danger is-armed" type="button" data-erase="confirm" @click=${on.eraseConfirm}>Erase everything?</button>
-          <button class="btn btn--plain" type="button" data-erase="cancel" @click=${on.eraseCancel}>Cancel</button>`
-      : html`<button class="btn btn--danger" type="button" data-erase="arm" @click=${on.eraseArm}>Erase progress</button>`}
+      ? html`<button class="btn btn--plain" type="button" data-erase-cancel @click=${on.eraseCancel}>Cancel</button>`
+      : nothing}
   </div>`;
 }
 
@@ -92,7 +97,7 @@ export function moreView(state: AppState, local: LocalState, on: Handlers): Temp
     ${section(
       'nights',
       'Your nights',
-      html`<dl class="card stats">
+      html`<dl class="card">
         ${more.stats.map(
           (stat) => html`<div class="row row--stat ${stat.highlight ? 'is-highlight' : ''}"><dt>${stat.label}</dt><dd>${stat.value}</dd></div>`,
         )}

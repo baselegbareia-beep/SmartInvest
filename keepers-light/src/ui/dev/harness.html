@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1420" />
+    <title>Keeper's Light: interface harness</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b1420;
+        color-scheme: dark;
+      }
+
+      /* Harness only: a stand-in for the canvas, low in the stage like the real board. */
+      .stand-in {
+        position: absolute;
+        left: 50%;
+        bottom: 6%;
+        display: grid;
+        gap: 6px;
+        width: min(78%, 62vh);
+        transform: translateX(-50%);
+      }
+
+      .stand-in[data-kind='board'] {
+        grid-template-columns: repeat(5, 1fr);
+      }
+
+      .stand-in[data-kind='island'] {
+        grid-template-columns: repeat(7, 1fr);
+        gap: 14px;
+        bottom: 22%;
+      }
+
+      .stand-in i {
+        aspect-ratio: 1;
+        border-radius: 22%;
+        background: #1b2b42;
+      }
+
+      .stand-in i.on {
+        background: color-mix(in srgb, var(--glass, #ffbf5e) 38%, #16233a);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="./harness.ts"></script>
+  </body>
+</html>

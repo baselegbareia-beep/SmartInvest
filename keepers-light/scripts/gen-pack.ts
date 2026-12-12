@@ -1,0 +1,200 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { packLevel, unpackLevel, type PackedLevel } from '../src/core/codec';
+import { gradeLevel } from '../src/core/difficulty';
+import { generateCandidate } from '../src/core/generator';
+import type { Recipe } from '../src/core/recipes';
+import { isSolution, mechanicsOf } from '../src/core/rules';
+import { solve } from '../src/core/solver';
+import type { Level } from '../src/core/types';
+
+/**
+ * The workbench for src/data/first-nights.json, the 20 hand-checked boards.
+ *
+ * The boards are chosen and adjusted by hand; this script only searches, draws and verifies.
+ *
+ *   npm run gen:pack -- --check      verify the committed file; exits 1 on any fault
+ *   npm run gen:pack -- --list       draw the committed boards with their grades
+ *   npm run gen:pack -- --regrade    recompute every stored grade after a hand edit, rewrite the file
+ *   npm run gen:pack -- [search]     draw candidates, one per seed, with a line to paste into the file
+ *
+ * Search options:
+ *   --w 5 --h 5              the box (default 4x4)
+ *   --coverage 80            land as a percentage of the box (default 85; ignored with --shape)
+ *   --shape "..../.~~./...." a hand-drawn silhouette, rows separated by '/', '~' for sea
+ *   --lanterns 3             (default 2)
+ *   --seeds 1..40            seeds to try (default 1..20)
+ *   --wins 60..119           keep only candidates whose casual wins (of 200) fall in this range
+ */
+
+const FILE = fileURLToPath(new URL('../src/data/first-nights.json', import.meta.url));
+const BOARDS = 20;
+
+function option(name: string): string | undefined {
+  const at = process.argv.indexOf(`--${name}`);
+  return at >= 0 ? process.argv[at + 1] : undefined;
+}
+
+function range(text: string | undefined, fallback: [number, number]): [number, number] {
+  if (!text) return fallback;
+  const [from, to] = text.split('..').map(Number);
+  if (!Number.isInteger(from) || (to !== undefined && !Number.isInteger(to))) throw new Error(`Not a range: ${text}`);
+  return [from!, to ?? from!];
+}
+
+function readPack(): PackedLevel[] {
+  return (JSON.parse(readFileSync(FILE, 'utf8')) as { boards: PackedLevel[] }).boards;
+}
+
+function writePack(boards: PackedLevel[]): void {
+  writeFileSync(FILE, `{\n"boards": [\n${boards.map((board) => JSON.stringify(board)).join(',\n')}\n]\n}\n`);
+}
+
+/** The island next to the order in which the reference line visits it (0-9, then a-z). */
+function draw(level: Level): string {
+  const packed = packLevel(level);
+  const order: string[] = new Array<string>(level.w * level.h).fill('~');
+  level.solution.forEach((cell, step) => {
+    order[cell] = step.toString(36);
+  });
+  return packed.rows.map((row, y) => `    ${row}    ${order.slice(y * level.w, (y + 1) * level.w).join('')}`).join('\n');
+}
+
+function gradeLine(level: Level): string {
+  const g = level.grade;
+  return `${g.tier}, casual wins ${g.casualWins}/${g.playouts}, ${g.solutions}${g.solutionsCapped ? '+' : ''} solutions, ${g.forcedSteps} forced steps, ${g.cells} tiles, ${level.lanterns.length} lanterns`;
+}
+
+function search(): void {
+  const w = Number(option('w') ?? 4);
+  const h = Number(option('h') ?? 4);
+  const shape = option('shape')?.split('/');
+  const [firstSeed, lastSeed] = range(option('seeds'), [1, 20]);
+  const [minWins, maxWins] = range(option('wins'), [0, 200]);
+  const recipe: Recipe = {
+    w,
+    h,
+    coverage: Number(option('coverage') ?? 85),
+    lanterns: Number(option('lanterns') ?? 2),
+    mirrors: 0,
+    bridges: 0,
+    fog: 0,
+    tiers: [],
+    attempts: 1,
+    ...(shape ? { shape } : {}),
+  };
+  let shown = 0;
+  for (let seed = firstSeed; seed <= lastSeed; seed++) {
+    const level = generateCandidate(recipe, seed, 0, 'candidate');
+    if (!level || level.grade.casualWins < minWins || level.grade.casualWins > maxWins) continue;
+    shown++;
+    console.log(`seed ${seed}: ${gradeLine(level)}`);
+    console.log(draw(level));
+    console.log(`    ${JSON.stringify(packLevel(level))}\n`);
+  }
+  console.log(`${shown} candidates from seeds ${firstSeed}..${lastSeed}`);
+}
+
+function list(): void {
+  readPack().forEach((packed, i) => {
+    const level = unpackLevel(packed);
+    console.log(`${String(i + 1).padStart(2)}  ${level.id}  ${level.w}x${level.h}: ${gradeLine(level)}`);
+    console.log(`${draw(level)}\n`);
+  });
+}
+
+function regrade(): void {
+  const boards = readPack().map((packed) => {
+    const level = unpackLevel(packed);
+    return packLevel({ ...level, grade: gradeLevel(level) });
+  });
+  writePack(boards);
+  console.log(`Regraded ${boards.length} boards in ${FILE}`);
+}
+
+/** A silhouette in the one of its eight rotations and reflections that sorts first, so equal shapes compare equal. */
+function canonicalSilhouette(level: Level): string {
+  const { w, h, land } = level;
+  const variants: string[] = [];
+  for (let turn = 0; turn < 8; turn++) {
+    const swap = turn >= 4;
+    const flipX = (turn & 1) === 1;
+    const flipY = (turn & 2) === 2;
+    const rows: string[] = [];
+    for (let y = 0; y < (swap ? w : h); y++) {
+      let row = '';
+      for (let x = 0; x < (swap ? h : w); x++) {
+        const sx = flipX ? (swap ? h : w) - 1 - x : x;
+        const sy = flipY ? (swap ? w : h) - 1 - y : y;
+        row += land[swap ? sx * w + sy : sy * w + sx] ? '#' : '~';
+      }
+      rows.push(row);
+    }
+    variants.push(rows.join('/'));
+  }
+  return variants.sort()[0]!;
+}
+
+function check(): void {
+  const faults: string[] = [];
+  const boards = readPack();
+  if (boards.length !== BOARDS) faults.push(`expected ${BOARDS} boards, found ${boards.length}`);
+
+  const silhouettes = new Map<string, string>();
+  boards.forEach((packed, i) => {
+    const number = i + 1;
+    const fault = (what: string): void => {
+      faults.push(`board ${number} (${packed.id}): ${what}`);
+    };
+    let level: Level;
+    try {
+      level = unpackLevel(packed);
+    } catch (error) {
+      fault(error instanceof Error ? error.message : String(error));
+      return;
+    }
+
+    const wantedId = number <= 3 ? `ftue-${number}` : `pack-${number}`;
+    if (level.id !== wantedId) fault(`id should be ${wantedId}`);
+    if (mechanicsOf(level).length > 0) fault('base rules only: no mirrors, bridges or fog');
+    if (!isSolution(level, level.solution)) fault('the stored solution is not a legal complete line');
+    const solved = solve(level);
+    if (!solved.first || !isSolution(level, solved.first)) fault('the solver finds no solution');
+    if (JSON.stringify(gradeLevel(level)) !== JSON.stringify(level.grade)) fault('stored grade differs from the recomputed grade (run --regrade)');
+
+    const g = level.grade;
+    const lanterns = level.lanterns.length;
+    if (number === 1) {
+      if (level.w !== 3 || level.h !== 3 || g.cells !== 9) fault('must be the full 3x3 box');
+      if (level.start !== 4) fault('the keeper must stand in the centre');
+      if (lanterns !== 1 || ![0, 2, 6, 8].includes(level.lanterns[0]!)) fault('must have one lantern, on a corner');
+      if (g.casualWins !== g.playouts) fault('must be impossible to lose');
+    } else if (number === 2) {
+      if (level.w !== 4 || level.h !== 4 || g.cells < 12) fault('must be 12 to 16 tiles in a 4x4 box');
+      if (lanterns !== 2) fault('must have 2 lanterns');
+      if (g.casualWins < 150) fault('casual wins must be at least 150');
+    } else if (number === 3) {
+      if (level.w !== 4 || (level.h !== 4 && level.h !== 5)) fault('must sit in a 4x4 or 4x5 box');
+      if (lanterns < 2 || lanterns > 3) fault('must have 2 or 3 lanterns');
+      if (g.casualWins < 50 || g.casualWins > 110) fault('casual wins must be between 50 and 110');
+    } else {
+      if (level.w < 4 || level.h < 4 || level.w > 5 || level.h > 5) fault('must sit in a 4x4 to 5x5 box');
+      if (lanterns < 2 || lanterns > 4) fault('must have 2 to 4 lanterns');
+      const silhouette = canonicalSilhouette(level);
+      const twin = silhouettes.get(silhouette);
+      if (twin) fault(`same silhouette as ${twin}`);
+      silhouettes.set(silhouette, level.id);
+    }
+  });
+
+  if (faults.length > 0) {
+    for (const line of faults) console.error(`FAULT  ${line}`);
+    process.exit(1);
+  }
+  console.log(`${boards.length} boards verified: unpacked, solution legal, solved independently, grades match.`);
+}
+
+if (process.argv.includes('--check')) check();
+else if (process.argv.includes('--list')) list();
+else if (process.argv.includes('--regrade')) regrade();
+else search();

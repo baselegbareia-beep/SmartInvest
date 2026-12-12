@@ -1,0 +1,553 @@
+/* The column: one phone-width strip, as tall as the screen. The play screens never scroll. */
+.kl {
+  position: relative;
+  width: 100%;
+  max-width: 520px;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0 auto;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.kl-frame {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+/*
+ * Until the first board is on screen there is nothing but the night: no splash, no logo. The
+ * stage is not held back, so the board shows the instant it is drawn.
+ */
+.kl-header,
+.kl-hud,
+.kl-below,
+.kl-cover,
+.kl-tabs,
+.kl-scroll {
+  transition: opacity var(--t-slow) var(--ease);
+}
+
+.kl:not(.is-ready) :is(.kl-header, .kl-hud, .kl-below, .kl-cover, .kl-tabs, .kl-scroll, .kl-layer) {
+  visibility: hidden;
+  opacity: 0;
+}
+
+/* The first-night boards: the tab bar keeps its place (the board must not jump later) but is not shown. */
+.kl.is-bare .kl-tabs {
+  visibility: hidden;
+  opacity: 0;
+}
+
+/* --- Header ------------------------------------------------------------------------------------ */
+
+.kl-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: calc(env(safe-area-inset-top) + 14px) var(--pad) 8px;
+}
+
+.kl-header__text {
+  min-width: 0;
+}
+
+.kl-title {
+  font-family: var(--font-serif);
+  font-size: var(--fs-xl);
+  font-weight: 520;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+
+.kl-subtitle {
+  margin-top: 2px;
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: var(--tap);
+  min-height: 36px;
+  padding: 0 14px 0 11px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  color: var(--glass);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: border-color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
+}
+
+/* 36 px to the eye, 48 px to the thumb. */
+.chip::before {
+  content: '';
+  position: absolute;
+  inset: -6px -2px;
+}
+
+.chip__n {
+  color: var(--text);
+}
+
+.chip--cold {
+  color: var(--text-dim);
+}
+
+.chip[aria-expanded='true'] {
+  border-color: var(--outline);
+  background: var(--surface);
+}
+
+/* --- Main: the play column and the two scrolling tabs ------------------------------------------- */
+
+.kl-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.kl-play {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/*
+ * On the Journal and More tabs the play column is hidden but stays laid out, so the canvas keeps
+ * its size and is ready the moment the player comes back.
+ */
+.kl-play.is-away {
+  visibility: hidden;
+}
+
+.kl-hud {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  height: calc(26px * var(--ts));
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  word-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+}
+
+.kl-play[data-panel='island'] .kl-hud {
+  display: none;
+}
+
+.hud__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hud__item b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.hud__item .icon .fill {
+  color: var(--glass);
+}
+
+.kl-stagewrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.kl-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.kl .kl-stage:focus-visible {
+  outline-offset: -3px;
+  border-radius: var(--r-md);
+}
+
+.kl-cover:empty {
+  display: none;
+}
+
+.kl-cover {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--pad);
+  background: var(--sea);
+}
+
+.locked {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 30ch;
+  text-align: center;
+}
+
+.locked__title {
+  font-family: var(--font-serif);
+  font-size: var(--fs-xl);
+  font-weight: 480;
+  line-height: 1.2;
+}
+
+.locked__body {
+  color: var(--text-dim);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+}
+
+.locked__action {
+  margin-top: 10px;
+  flex: none;
+  min-width: 12em;
+}
+
+.kl-below {
+  flex: none;
+  padding: 0 var(--pad);
+}
+
+/* --- Caption ------------------------------------------------------------------------------------- */
+
+/* Room for two lines, or stars and a line, is always kept, so no caption resizes the board above it. */
+.caption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: calc(3.3em + 10px);
+  padding: 5px 0;
+  color: var(--text-dim);
+  font-size: var(--fs-md);
+  line-height: 1.4;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.caption--notice {
+  color: var(--text);
+}
+
+.caption--notice .caption__text::before {
+  content: '';
+  display: inline-block;
+  width: 0.5em;
+  height: 0.5em;
+  margin-right: 0.6em;
+  border: 1.5px solid var(--glass);
+  transform: translateY(-0.08em) rotate(45deg);
+}
+
+.caption--result,
+.caption--done {
+  color: var(--text);
+}
+
+.caption--result {
+  gap: 4px;
+}
+
+.caption__next {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.stars {
+  display: inline-flex;
+  gap: 3px;
+  color: var(--glass);
+  font-size: var(--fs-md);
+}
+
+.stars .star:not(.star--earned) {
+  color: var(--text-dim);
+}
+
+.stars--large {
+  gap: 6px;
+  font-size: calc(1.5rem * var(--ts));
+}
+
+/* --- Controls -------------------------------------------------------------------------------------- */
+
+/* The row keeps its height when it is empty, for the same reason as the caption. */
+.controls {
+  display: flex;
+  gap: 8px;
+  min-height: calc(var(--tap) + 14px);
+  padding: 2px 0 12px;
+}
+
+.controls .btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* --- Island panel ---------------------------------------------------------------------------------- */
+
+/*
+ * The panel is as tall as the counters, caption and controls of the play tabs together, so the
+ * canvas keeps one size when the player moves between the board and the map.
+ */
+.island {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: calc(26px * var(--ts) + 3.3 * var(--fs-md) + 10px + var(--tap) + 14px);
+  padding: 4px 0 12px;
+}
+
+.island__head,
+.house__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.island__name {
+  font-family: var(--font-serif);
+  font-size: var(--fs-lg);
+  font-weight: 500;
+}
+
+.island__tools {
+  display: flex;
+  flex: none;
+  margin-right: -10px;
+}
+
+.island__caption {
+  min-height: 2.9em;
+  color: var(--text-dim);
+  font-size: var(--fs-md);
+  text-wrap: pretty;
+}
+
+.island:has(.house) > :not(.house) {
+  visibility: hidden;
+}
+
+/* The card lies over the panel and grows upward over the foot of the map; the map never moves. */
+.house {
+  position: absolute;
+  right: -6px;
+  bottom: 8px;
+  left: -6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: calc(100% - 4px);
+  padding: 6px 16px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  animation: rise var(--t-mid) var(--ease);
+}
+
+.house__title {
+  font-family: var(--font-serif);
+  font-size: var(--fs-lg);
+  font-weight: 500;
+}
+
+.house__detail {
+  color: var(--text-dim);
+  font-size: var(--fs-md);
+}
+
+.house__read {
+  align-self: flex-start;
+  margin-top: auto;
+  min-height: 44px;
+}
+
+.house__detail + .house__read {
+  margin-top: 10px;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* --- Season bar -------------------------------------------------------------------------------------- */
+
+.season {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.season__bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--slate-light);
+  overflow: hidden;
+}
+
+.season__fill {
+  height: 100%;
+  min-width: 6px;
+  border-radius: 3px;
+  background: var(--glass);
+  transition: width 600ms var(--ease);
+}
+
+.season__label {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+body.hc .season__bar {
+  outline: 1px solid var(--outline);
+}
+
+/* --- Tab bar ------------------------------------------------------------------------------------------ */
+
+.kl-tabs {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  padding: 0 2px env(safe-area-inset-bottom);
+  border-top: 1px solid var(--hairline);
+}
+
+.tab {
+  position: relative;
+  padding: 9px 2px 7px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  min-width: 0;
+  min-height: 56px;
+  color: var(--text-dim);
+  transition: color var(--t-fast) var(--ease);
+}
+
+.tab__icon {
+  position: relative;
+  font-size: 0.9375rem;
+}
+
+.tab__label {
+  /* Large text grows the labels only as far as five of them still fit side by side. */
+  font-size: calc(0.6875rem * min(var(--ts), 1.1));
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.15;
+  text-align: center;
+}
+
+/* The current tab: brighter, the icon in the lamp colour, and a short bar above it (not colour alone). */
+.tab.is-current {
+  color: var(--text);
+}
+
+.tab.is-current .tab__icon {
+  color: var(--glass);
+}
+
+.tab.is-current .tab__label {
+  font-weight: 650;
+}
+
+.tab::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 50%;
+  width: 22px;
+  height: 2px;
+  margin-left: -11px;
+  border-radius: 0 0 2px 2px;
+  background: var(--glass);
+  opacity: 0;
+  transform: scaleX(0.4);
+  transition: opacity var(--t-mid) var(--ease), transform var(--t-mid) var(--ease);
+}
+
+.tab.is-current::before {
+  opacity: 1;
+  transform: none;
+}
+
+.tab__dot {
+  position: absolute;
+  top: -2px;
+  right: -6px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--sea);
+  border-radius: 50%;
+  background: var(--glass);
+  box-sizing: content-box;
+}
+
+.kl .tab:focus-visible {
+  outline-offset: -4px;
+  border-radius: var(--r-md);
+}
+
+@media (max-width: 350px) {
+  .tab__label {
+    font-size: calc(0.625rem * min(var(--ts), 1.1));
+    letter-spacing: 0;
+  }
+}
+
+/* Very short screens (a phone on its side): give the board the room. */
+@media (max-height: 460px) {
+  .kl-header {
+    padding-top: calc(env(safe-area-inset-top) + 6px);
+    padding-bottom: 2px;
+  }
+
+  .kl-subtitle,
+  .tab__label {
+    display: none;
+  }
+
+  .tab {
+    min-height: 44px;
+    justify-content: center;
+  }
+}

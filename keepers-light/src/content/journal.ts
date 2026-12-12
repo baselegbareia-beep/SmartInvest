@@ -1,7 +1,7 @@
 /**
  * Chapter One of the keeper's journal: a prologue and 28 pages.
  *
- * Rules the plan sets for this text, enforced by tests/unit/content.test.ts:
+ * Rules the plan sets for this text, enforced by tests/unit/meta/content.test.ts:
  *  - `short` is two or three sentences and ends with a question (the curiosity gap).
  *  - `more` is optional extra reading for those who want it; it never answers the question.
  * Pages are personal and in order: the player's Nth lit daily puzzle opens page N, whatever the

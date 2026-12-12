@@ -1,0 +1,287 @@
+import { GAME, type Mechanic } from '../config/game';
+import type { DifficultyTier } from '../contracts/events';
+import type { WatchKey } from '../contracts/levels';
+import { hash32 } from './rng';
+
+/**
+ * What to ask the generator for: the daily puzzle of each night and every Night Watch board.
+ * Everything here is a pure integer function of the night number or the watch key, so every
+ * device asks for exactly the same board.
+ */
+
+export interface Recipe {
+  w: number;
+  h: number;
+  /** Land tiles as a percentage of the box, 60..100. */
+  coverage: number;
+  lanterns: number;
+  mirrors: number;
+  bridges: number;
+  /** Tiles under fog. */
+  fog: number;
+  /** Acceptable tiers, most wanted first. */
+  tiers: DifficultyTier[];
+  /** Rejection-sampling limit. */
+  attempts: number;
+  /**
+   * Debut boards: every requested lantern, mirror, bridge and fogged tile must be placed, and each
+   * mechanic on the board must matter (the solver finds strictly fewer solutions with it than
+   * with it removed).
+   */
+  strict?: boolean;
+  /**
+   * A fixed silhouette instead of a carved island: one string per row, '~' for sea and any other
+   * character for land. `coverage` is ignored. Used by scripts/gen-pack.ts for hand-drawn islands.
+   */
+  shape?: string[];
+}
+
+/** Night Watch boards 0..16 of every run are the hand-checked boards 3..19 of first-nights.json. */
+export const WATCH_PACK_BOARDS = 17;
+
+/** Mechanics in the one order used everywhere: watch keys, codes, analytics. */
+export const MECHANIC_ORDER: readonly Mechanic[] = ['mirror', 'fog', 'bridge'];
+
+const DAILY_SEED_SALT = 0x4b4c4401;
+const DAILY_STYLE_SALT = 0x4b4c4402;
+const DAILY_MIX_SALT = 0x4b4c4403;
+const WATCH_SEED_SALT = 0x4b4c5701;
+const WATCH_STYLE_SALT = 0x4b4c5702;
+
+/** The six orders of three things, for choosing one by hash. */
+const ORDERS: readonly (readonly [number, number, number])[] = [
+  [0, 1, 2],
+  [0, 2, 1],
+  [1, 0, 2],
+  [1, 2, 0],
+  [2, 0, 1],
+  [2, 1, 0],
+];
+
+/** The three pairs of mechanics, each named by the one it leaves out. */
+function pairWithout(left: number): Mechanic[] {
+  return MECHANIC_ORDER.filter((_, i) => i !== left);
+}
+
+function nightOf(night: number): number {
+  return Number.isFinite(night) && night >= 1 ? Math.floor(night) : 1;
+}
+
+/** 0 = Monday .. 6 = Sunday. Night 1 is a Monday. */
+export function weekdayOf(night: number): number {
+  return (nightOf(night) - 1) % 7;
+}
+
+/**
+ * Mechanics on the daily board of a night, in the order mirror, fog, bridge.
+ *
+ * Nights 1-7 none; 8-14 mirrors; 15-21 fog, with mirrors from Thursday; 22-28 bridges, with one
+ * earlier mechanic from Thursday. From night 29 every week deals Monday to Wednesday one mechanic
+ * each (all three, in an order chosen by a hash of the week), Thursday to Saturday the three
+ * pairs (in a hashed order) and Sunday all three. Every mechanic therefore appears four times a
+ * week, and at least twice in ANY seven consecutive nights: a window that straddles two weeks
+ * still holds a whole Sunday or a whole Thursday-to-Saturday run, plus enough of the rest.
+ */
+export function dailyMechanics(night: number): Mechanic[] {
+  const n = nightOf(night);
+  const dow = (n - 1) % 7;
+  if (n < GAME.mechanicDebutNight.mirror) return [];
+  if (n < GAME.mechanicDebutNight.fog) return ['mirror'];
+  if (n < GAME.mechanicDebutNight.bridge) return dow >= 3 ? ['mirror', 'fog'] : ['fog'];
+  if (n < GAME.mechanicDebutNight.bridge + 7) {
+    if (dow < 3) return ['bridge'];
+    return dow % 2 === 1 ? ['mirror', 'bridge'] : ['fog', 'bridge'];
+  }
+  if (dow === 6) return MECHANIC_ORDER.slice();
+  const week = Math.floor((n - 1) / 7);
+  const mix = hash32(DAILY_MIX_SALT, week);
+  if (dow < 3) return [MECHANIC_ORDER[ORDERS[mix % 6]![dow]!]!];
+  return pairWithout(ORDERS[(mix >>> 8) % 6]![dow - 3]!);
+}
+
+interface DailyShape {
+  w: number;
+  h: number;
+  /** Coverage is drawn from base .. base + spread - 1 by a hash of the night. */
+  coverageBase: number;
+  coverageSpread: number;
+  tiers: DifficultyTier[];
+}
+
+/** Monday to Sunday. The box grows and the wanted tier rises through the week. */
+const DAILY_SHAPES: readonly DailyShape[] = [
+  { w: 4, h: 5, coverageBase: 76, coverageSpread: 16, tiers: ['gentle', 'easy'] },
+  { w: 5, h: 5, coverageBase: 72, coverageSpread: 14, tiers: ['easy', 'gentle'] },
+  { w: 5, h: 5, coverageBase: 74, coverageSpread: 14, tiers: ['easy', 'medium'] },
+  { w: 5, h: 6, coverageBase: 74, coverageSpread: 14, tiers: ['medium', 'easy'] },
+  { w: 6, h: 6, coverageBase: 76, coverageSpread: 13, tiers: ['medium'] },
+  { w: 6, h: 6, coverageBase: 80, coverageSpread: 13, tiers: ['medium', 'hard'] },
+  { w: 6, h: 7, coverageBase: 78, coverageSpread: 13, tiers: ['hard', 'medium', 'expert'] },
+];
+
+const DAILY_ATTEMPTS = 48;
+
+/** Land tiles a recipe asks for (the generator rounds the same way). */
+export function landTarget(w: number, h: number, coverage: number): number {
+  return Math.floor((w * h * coverage + 50) / 100);
+}
+
+/** About one lantern per six tiles, between 3 and 7. */
+function lanternsFor(land: number): number {
+  return Math.min(7, Math.max(3, Math.floor((land + 3) / 6)));
+}
+
+/** How much of each mechanic a board of `land` tiles carries; `variety` (any integer) moves the counts by one. */
+function mechanicCounts(mechanics: readonly Mechanic[], land: number, variety: number): Pick<Recipe, 'mirrors' | 'bridges' | 'fog'> {
+  const large = land >= 26 ? 1 : 0;
+  return {
+    mirrors: mechanics.includes('mirror') ? 2 + large + (variety % 2) : 0,
+    fog: mechanics.includes('fog') ? 3 + large + ((variety >>> 1) % 2) : 0,
+    bridges: mechanics.includes('bridge') ? 1 + large + ((variety >>> 2) % 2) : 0,
+  };
+}
+
+export function dailyRecipe(night: number): Recipe {
+  const n = nightOf(night);
+  const dow = (n - 1) % 7;
+  const shape = DAILY_SHAPES[dow]!;
+  const style = hash32(DAILY_STYLE_SALT, n);
+  const mechanics = dailyMechanics(n);
+  const debut = n === GAME.mechanicDebutNight.mirror || n === GAME.mechanicDebutNight.fog || n === GAME.mechanicDebutNight.bridge;
+  const coverage = shape.coverageBase + (style % shape.coverageSpread);
+  const land = landTarget(shape.w, shape.h, coverage);
+  const recipe: Recipe = {
+    w: shape.w,
+    h: shape.h,
+    coverage,
+    lanterns: lanternsFor(land),
+    ...mechanicCounts(mechanics, land, style >>> 8),
+    tiers: shape.tiers.slice(),
+    attempts: DAILY_ATTEMPTS,
+  };
+  if (debut) {
+    // A small board built around the newcomer: at least 2 mirrors, 3 fogged tiles or 1 bridge.
+    recipe.mirrors = mechanics.includes('mirror') ? 2 : 0;
+    recipe.fog = mechanics.includes('fog') ? 3 : 0;
+    recipe.bridges = mechanics.includes('bridge') ? 1 : 0;
+    recipe.strict = true;
+    recipe.attempts = DAILY_ATTEMPTS * 4;
+  }
+  return recipe;
+}
+
+export function dailySeed(night: number): number {
+  return hash32(DAILY_SEED_SALT, nightOf(night));
+}
+
+/** The key with its fields in range and its mechanics de-duplicated in the order mirror, fog, bridge. */
+export function normalizeWatchKey(key: WatchKey): WatchKey {
+  const index = Number.isFinite(key.index) ? Math.min(MAX_WATCH_INDEX, Math.max(0, Math.floor(key.index))) : 0;
+  return {
+    seedBase: key.seedBase >>> 0,
+    index,
+    mechanics: MECHANIC_ORDER.filter((m) => key.mechanics.includes(m)),
+    curve: key.curve === 'linear' ? 'linear' : 'saw',
+  };
+}
+
+/** The largest board index a watch code can carry (24 bits). */
+export const MAX_WATCH_INDEX = 0xffffff;
+
+/** Bit 0 mirror, bit 1 fog, bit 2 bridge. */
+export function mechanicsMask(mechanics: readonly Mechanic[]): number {
+  let mask = 0;
+  MECHANIC_ORDER.forEach((m, bit) => {
+    if (mechanics.includes(m)) mask |= 1 << bit;
+  });
+  return mask;
+}
+
+export function mechanicsFromMask(mask: number): Mechanic[] {
+  return MECHANIC_ORDER.filter((_, bit) => (mask & (1 << bit)) !== 0);
+}
+
+interface WatchSlot {
+  tiers: DifficultyTier[];
+  /** One size down from the lap's box. */
+  smaller: boolean;
+  /** At most one mechanic on this board. */
+  light: boolean;
+}
+
+/** The saw: easy, easy, a little harder, hard, breather. */
+const SAW: readonly WatchSlot[] = [
+  { tiers: ['easy', 'gentle'], smaller: false, light: true },
+  { tiers: ['easy', 'gentle'], smaller: false, light: false },
+  { tiers: ['medium', 'easy'], smaller: false, light: false },
+  { tiers: ['hard', 'medium'], smaller: false, light: false },
+  { tiers: ['gentle', 'easy'], smaller: true, light: true },
+];
+
+/** Boxes from small to large; a lap's box is capped at 6x6 so a board stays 30 to 90 seconds long. */
+const WATCH_BOXES: readonly (readonly [number, number])[] = [
+  [4, 5],
+  [5, 5],
+  [5, 6],
+  [6, 6],
+];
+
+function watchBoxIndex(lap: number): number {
+  if (lap < 2) return 1;
+  if (lap < 5) return 2;
+  return 3;
+}
+
+function linearTiers(lap: number, step: number): DifficultyTier[] {
+  if (lap < 2) return ['easy', 'gentle'];
+  if (lap < 6) return ['medium', 'easy'];
+  return step % 2 === 0 ? ['medium', 'easy'] : ['hard', 'medium'];
+}
+
+const WATCH_ATTEMPTS = 40;
+
+/**
+ * The recipe of a generated Night Watch board (index 17 and later; earlier indices come from the
+ * pack and are treated here as the first generated board).
+ */
+export function watchRecipe(key: WatchKey): Recipe {
+  const k = normalizeWatchKey(key);
+  const step = Math.max(0, k.index - WATCH_PACK_BOARDS);
+  const lap = Math.floor(step / 5);
+  const pos = step % 5;
+  const saw = k.curve === 'saw';
+  const slot: WatchSlot = saw ? SAW[pos]! : { tiers: linearTiers(lap, step), smaller: false, light: false };
+  const [w, h] = WATCH_BOXES[watchBoxIndex(lap) - (slot.smaller ? 1 : 0)]!;
+
+  const style = hash32(WATCH_STYLE_SALT, k.seedBase, k.index);
+  // Easier boards want a more broken island (more forced steps); a large box needs it more.
+  const aim = slot.tiers[0]!;
+  const coverageBase = (aim === 'hard' ? 80 : aim === 'medium' ? 76 : 70) - (w * h >= 36 ? 4 : 0) + (w * h <= 20 ? 6 : 0);
+  const coverage = coverageBase + (style % 13);
+  const land = landTarget(w, h, coverage);
+
+  // About one board in four has no mechanic; the others one or two of those the player knows.
+  const roll = (style >>> 8) % 8;
+  let mechanics: Mechanic[] = [];
+  if (k.mechanics.length > 0 && roll >= 2) {
+    const wanted = slot.light || roll < 5 ? 1 : 2;
+    const from = (style >>> 12) % k.mechanics.length;
+    const rotated = k.mechanics.slice(from).concat(k.mechanics.slice(0, from)).slice(0, wanted);
+    mechanics = MECHANIC_ORDER.filter((m) => rotated.includes(m));
+  }
+
+  return {
+    w,
+    h,
+    coverage,
+    lanterns: Math.min(5, lanternsFor(land)),
+    ...mechanicCounts(mechanics, land, style >>> 16),
+    tiers: slot.tiers.slice(),
+    attempts: WATCH_ATTEMPTS,
+  };
+}
+
+export function watchSeed(key: WatchKey): number {
+  const k = normalizeWatchKey(key);
+  return hash32(WATCH_SEED_SALT, k.seedBase, k.index, mechanicsMask(k.mechanics), k.curve === 'saw' ? 0 : 1);
+}

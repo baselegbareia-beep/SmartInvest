@@ -1,0 +1,111 @@
+/*
+ * Design tokens. The colours are the ones in src/game/palette.ts, so the page and the canvas are
+ * one surface. One night theme, by choice.
+ */
+:root {
+  color-scheme: dark;
+
+  --sea: #0b1420;
+  --slate: #1b2b42;
+  --slate-light: #27405f;
+  --slate-deep: #16233a;
+  --fog: #e1e8ee;
+  --fog-dim: #8fa0b3;
+  --teal: #7ec4b8;
+  --amber: #ffbf5e;
+  --coral: #ef7d6a;
+}
+
+/*
+ * Everything derived from the palette is declared on <body>, not on :root: a custom property is
+ * worked out where it is declared, and it is <body> that carries the high-contrast and large-text
+ * classes and the lamp-glass colour.
+ */
+body {
+  /* The lamp-glass colour. The interface sets it on <body> from the glass the player wears. */
+  --glass: var(--amber);
+  --on-glass: #0b1420;
+
+  --text: var(--fog);
+  /* Quiet text: a shade brighter than the canvas's dim marks, because it is small type. */
+  --text-dim: #9aabbd;
+  --hairline: rgba(225, 232, 238, 0.13);
+  --outline: rgba(225, 232, 238, 0.3);
+  --surface: var(--slate);
+  --surface-raised: var(--slate-light);
+  --glass-wash: rgba(255, 191, 94, 0.1);
+  --scrim: rgba(4, 8, 14, 0.66);
+
+  --font-ui: 'Figtree Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-serif: 'Fraunces Variable', 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+
+  /* Type scale. `--ts` is 1.2 with large text; sizes are in rem so the browser's own setting counts too. */
+  --ts: 1;
+  --fs-2xs: calc(0.6875rem * var(--ts));
+  --fs-xs: calc(0.75rem * var(--ts));
+  --fs-sm: calc(0.8125rem * var(--ts));
+  --fs-md: calc(0.9375rem * var(--ts));
+  --fs-read: calc(1.0625rem * var(--ts));
+  --fs-lg: calc(1.25rem * var(--ts));
+  --fs-xl: calc(1.5rem * var(--ts));
+
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 20px;
+  --r-xl: 26px;
+
+  --pad: 20px;
+  --tap: 48px;
+
+  --ease: cubic-bezier(0.25, 0.6, 0.3, 1);
+  --t-fast: 150ms;
+  --t-mid: 200ms;
+  --t-slow: 250ms;
+}
+
+@supports (color: color-mix(in srgb, red 10%, transparent)) {
+  body {
+    --glass-wash: color-mix(in srgb, var(--glass) 10%, transparent);
+  }
+}
+
+/* High contrast: darker ground, brighter text, solid outlines (the canvas makes the same change). */
+body.hc {
+  --sea: #05090f;
+  --slate: #22364f;
+  --slate-light: #3a5a80;
+  --slate-deep: #101a2b;
+  --fog: #ffffff;
+  --fog-dim: #c4d0dc;
+  --text-dim: #d3dde7;
+  --hairline: rgba(255, 255, 255, 0.5);
+  --outline: rgba(255, 255, 255, 0.85);
+  --scrim: rgba(0, 0, 0, 0.8);
+}
+
+html:has(body.hc) {
+  background: #05090f;
+}
+
+body.large-text {
+  --ts: 1.2;
+}
+
+/* Reduced motion, asked for in the game or in the system: no transitions, no pulses. */
+body.reduce-motion *,
+body.reduce-motion *::before,
+body.reduce-motion *::after {
+  transition: none !important;
+  animation: none !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

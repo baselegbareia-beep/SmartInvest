@@ -73,6 +73,8 @@ export interface LaunchParams {
   /** True when the game was opened by tapping a reminder notification. */
   fromNotification: boolean;
   debug: boolean;
+  /** `?e2e=1`: the end-to-end tests ask for the test hook (window.__kl). */
+  e2e: boolean;
   /** Where the visit came from, for acquisition analytics: 'direct', 'share', 'notification', 'installed', 'crazygames', ... */
   source: string;
 }

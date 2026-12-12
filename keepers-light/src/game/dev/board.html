@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Board harness</title>
+    <style>
+      html, body { height: 100%; margin: 0; background: #0b1420; color: #e1e8ee; font: 13px/1.35 system-ui, sans-serif; overflow: hidden; }
+      #app { display: flex; flex-direction: column; height: 100%; }
+      #panel { flex: none; max-height: 38vh; overflow: auto; padding: 6px 8px 2px; border-bottom: 1px solid #27405f; }
+      #panel.hidden, #log.hidden { display: none; }
+      .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 4px; }
+      .row > span { color: #8fa0b3; min-width: 44px; }
+      button { background: #1b2b42; color: #e1e8ee; border: 1px solid #27405f; border-radius: 6px; padding: 4px 8px; font: inherit; }
+      button[aria-pressed='true'] { border-color: #ffbf5e; color: #ffbf5e; }
+      /* Stands in for the game's #stage: it takes the room that is left, and may have none. */
+      #stage { flex: 1; min-height: 0; overflow: hidden; }
+      #stage.hidden { display: none; }
+      #log { flex: none; height: 58px; margin: 0; padding: 4px 8px; overflow: hidden; background: #101d2e; color: #8fa0b3; font: 11px/1.3 ui-monospace, monospace; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div id="panel"></div>
+      <div id="stage"></div>
+      <pre id="log"></pre>
+    </div>
+    <script type="module" src="./board.ts"></script>
+  </body>
+</html>

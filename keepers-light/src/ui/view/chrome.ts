@@ -41,11 +41,11 @@ export function tabsView(state: AppState, on: Handlers): TemplateResult {
   return html`${TABS.map((tab) => {
     const current = state.tab === tab.id;
     const badge = state.badges.includes(tab.id);
+    // The name is given outright: on a very short screen the visible label is dropped.
     return html`<button class="tab ${current ? 'is-current' : ''}" type="button" data-tab=${tab.id}
-      aria-current=${current ? 'page' : 'false'} @click=${on.tab}>
+      aria-label=${badge ? `${tab.label}, something new` : tab.label} aria-current=${current ? 'page' : nothing} @click=${on.tab}>
       <span class="tab__icon">${tabIcon(tab.id)}${badge ? html`<span class="tab__dot"></span>` : nothing}</span>
-      <span class="tab__label">${tab.label}</span>
-      ${badge ? html`<span class="sr-only">, something new</span>` : nothing}
+      <span class="tab__label" aria-hidden="true">${tab.label}</span>
     </button>`;
   })}`;
 }

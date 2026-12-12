@@ -1,0 +1,109 @@
+/*
+ * Resets are written with :where() so that they carry no weight: any component rule wins over
+ * them without having to repeat `.kl`.
+ */
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+html {
+  background: var(--sea);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  background: var(--sea);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  line-height: 1.45;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.kl,
+.kl *,
+.kl *::before,
+.kl *::after {
+  box-sizing: border-box;
+}
+
+:where(.kl) :is(h1, h2, h3, p, ul, ol, dl, dd, dt) {
+  margin: 0;
+  padding: 0;
+}
+
+:where(.kl) :is(ul, ol) {
+  list-style: none;
+}
+
+:where(.kl) :is(button, input, textarea) {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+:where(.kl) button {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:where(.kl) button:disabled {
+  cursor: default;
+}
+
+.kl [hidden] {
+  display: none !important;
+}
+
+.kl :focus {
+  outline: none;
+}
+
+/* One focus ring everywhere: fog white, clear of the control, visible on every surface. */
+.kl :focus-visible {
+  outline: 2px solid var(--fog);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.icon {
+  display: block;
+  flex: none;
+  width: 1.5em;
+  height: 1.5em;
+}
+
+.icon .fill {
+  fill: currentColor;
+}
+
+.icon--mark {
+  width: 1.15em;
+  height: 1.15em;
+  stroke-width: 2;
+}

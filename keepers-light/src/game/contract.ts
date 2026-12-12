@@ -55,6 +55,11 @@ export interface IslandModel {
   justLit: number | null;
   /** True once the chapter is complete. */
   towerLit: boolean;
+  /**
+   * The house whose details are open in the interface (it wears the ring), or null for none.
+   * When left out, the map keeps the ring on whichever house was tapped last.
+   */
+  selected?: number | null;
   highContrast: boolean;
   reduceMotion: boolean;
 }

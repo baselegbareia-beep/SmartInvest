@@ -1,6 +1,5 @@
 import { html, nothing } from 'lit-html';
 import type { TemplateResult } from 'lit-html';
-import { styleMap } from 'lit-html/directives/style-map.js';
 import type { DiscoveryVM, PageVM, SeasonVM } from '../../app/state';
 import type { Stars } from '../../contracts/save';
 import { fillPercent } from '../lib/format';
@@ -8,6 +7,7 @@ import { discoveryReadId, pageReadId } from '../lib/reading';
 import { expandedKey } from './context';
 import type { CardScope, Handlers, LocalState } from './context';
 import { starIcon } from './icons';
+import { cssProps } from './style';
 
 export function stars(count: Stars, className = ''): TemplateResult {
   return html`<span class="stars ${className}" role="img" aria-label="${count} of 3 stars">
@@ -15,15 +15,12 @@ export function stars(count: Stars, className = ''): TemplateResult {
   </span>`;
 }
 
-/**
- * Chapter progress: a bar and its label. The width is set through the style object (never a
- * style attribute) so it also works under a strict content security policy.
- */
+/** Chapter progress: a bar and its label. */
 export function seasonBar(season: SeasonVM): TemplateResult {
   return html`<div class="season">
     <div class="season__bar" role="progressbar" aria-label=${season.label} aria-valuemin="0" aria-valuemax=${season.total}
       aria-valuenow=${season.lit}>
-      <div class="season__fill" style=${styleMap({ width: fillPercent(season.fill) })}></div>
+      <div class="season__fill" ${cssProps({ width: fillPercent(season.fill) })}></div>
     </div>
     <p class="season__label">${season.label}</p>
   </div>`;

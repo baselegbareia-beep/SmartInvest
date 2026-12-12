@@ -46,7 +46,12 @@ in code: no image files, no audio files.
 - A level has full information. Nothing is hidden, so a clean line is always earned by thinking.
 
 Stars: 3 = clean line (no undo, no hint). 2 = no hint and at most three undos. 1 = lit.
-Counting rules live in `src/core/run.ts`.
+Counting rules live in `src/core/run.ts`. A slip of the finger is forgiven: taking back the tile
+just drawn within 0.8 s is not an undo.
+
+**A doomed line shows at once.** When the line cuts tiles off from its head (`Line.stranded()`),
+those tiles shiver on the board straight away, so a fatal move is felt when it is made, not a
+dozen tiles later. It is feedback after the move, never advice before it.
 
 ## 4. Where boards come from
 
@@ -111,8 +116,9 @@ and show where to step back to. Budgeted; falls back to the reference solution's
 on a baseline that rises slowly and is capped so boards stay 30-90 seconds. `linear`: the same
 baseline without the saw. Boards 1-17 of a player's Night Watch come from the hand-checked pack.
 
-**Challenge codes** (`meta/challenge.ts`): a short string of ASCII letters, digits and hyphens
-that encodes generator version, recipe and seed (or a pack index). The link is `#watch-<code>`;
+**Challenge codes** (`LevelSource.watchCode` / `parseWatchCode`, in `src/core`): a short string of
+ASCII letters, digits and hyphens that encodes the generator version and the key of a Night Watch
+board (run seed, position, mechanics, curve), with a check character. The link is `#watch-<code>`;
 only a plain `#name` hash survives every host the game runs in.
 
 ## 6. Flows (src/app)
@@ -127,7 +133,7 @@ previous one is lit, with no sheet in between.
 
 | Board | Size | Shows | Teaches |
 |---|---|---|---|
-| 1 | 3x3 box, forced path, 1 lantern | board only: no counters, no buttons, no text. A ghost fingertip traces the path from the first frame. | drag through every tile |
+| 1 | 3x3 box, keeper in the centre, 1 lantern: every walk from the centre finishes, so it cannot be lost | board only: no counters, no buttons, no text, no tab bar (`AppState.bare`). A ghost fingertip traces a path from the first frame. | drag through every tile |
 | 2 | 4x4 box, 2 lanterns, almost forced | board only. Ghost only after 5 idle seconds. | longer line, more lanterns |
 | 3 | 4x4 box with a tempting dead end | the Undo button appears; it glows when the line is stuck. | mistakes are free |
 
@@ -229,7 +235,8 @@ puzzles, on a sheet that explains the value before any browser permission dialog
 most, at the time the player picks, worded neutrally ("Tonight's puzzle is ready."), never after
 tonight's puzzle is lit, and switchable off in Settings. A website cannot schedule an exact
 notification without a server, so the service states honestly what it can do: `best_effort` where
-Periodic Background Sync exists (the browser wakes the service worker around that time), `calendar`
+the browser has granted Periodic Background Sync (in practice an installed Chromium PWA: the
+browser wakes the service worker around that time, late or sometimes not at all), `calendar`
 elsewhere (a daily calendar entry file the player adds themselves), `none` where neither works
 (the feature is hidden). A native wrapper later provides `exact`. `notif_open` fires when the game
 is opened from a reminder.
@@ -290,7 +297,7 @@ with a ring; a small chevron shows the forced exit on a mirror or bridge.
 | Folder | Role |
 |---|---|
 | `src/core` | rules, run, generator, solver, difficulty, hints, level data access. Pure TypeScript, no DOM. |
-| `src/meta` | save, calendar, streak, progress, share text, challenge codes, stats, wellbeing. Pure. |
+| `src/meta` | save, calendar, streak, progress, share text, stats, wellbeing, reminder policy. Pure. |
 | `src/services` | storage, clock, analytics, remote config, platform, reminders, sound, haptics, PWA. |
 | `src/game` | the Phaser canvas: board scene, island scene, effects. Talks to the app through `contract.ts`. |
 | `src/ui` | the DOM interface. Renders `AppState`, emits `Intent`s (`src/app/state.ts`). |

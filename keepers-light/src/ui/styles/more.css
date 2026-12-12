@@ -1,0 +1,197 @@
+.more {
+  display: flex;
+  flex-direction: column;
+  gap: 30px;
+  padding: 14px var(--pad) 36px;
+}
+
+.more__section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.more__note {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.notice {
+  padding: 12px 16px;
+  border: 1px solid var(--outline);
+  border-radius: var(--r-md);
+  font-size: var(--fs-md);
+  line-height: 1.45;
+}
+
+/* --- Collection: lamp glass -------------------------------------------------------------------------- */
+
+.glasses {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.glasses li {
+  display: flex;
+}
+
+.glass {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 60px;
+  padding: 9px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  text-align: left;
+  transition: border-color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
+}
+
+.glass--owned {
+  background: var(--surface);
+}
+
+.glass--owned.is-worn {
+  border-color: var(--fog);
+}
+
+.glass__disc {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--swatch);
+  box-shadow: 0 0 0 4px rgba(225, 232, 238, 0.06), 0 0 16px -2px var(--swatch);
+  color: var(--on-glass);
+  font-size: 0.8125rem;
+}
+
+.glass__disc .icon {
+  stroke-width: 2.4;
+}
+
+/* Not found yet: an empty ring in the glass's colour, and how it is found. */
+.glass--locked .glass__disc {
+  border: 1.5px dashed var(--swatch);
+  background: none;
+  box-shadow: none;
+  opacity: 0.75;
+}
+
+.glass__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.glass__name {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.glass--locked .glass__name {
+  color: var(--text-dim);
+}
+
+.glass__hint {
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+}
+
+.glass:focus-visible {
+  outline-offset: 2px;
+}
+
+@media (max-width: 339px) {
+  .glasses {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+body.large-text .glasses {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* --- Your nights ------------------------------------------------------------------------------------- */
+
+.row--stat {
+  min-height: 48px;
+}
+
+.row--stat dt {
+  color: var(--text-dim);
+  font-size: var(--fs-md);
+}
+
+.row--stat dd {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.row--stat.is-highlight dt {
+  color: var(--text);
+}
+
+.row--stat.is-highlight dd {
+  color: var(--glass);
+}
+
+.row--stat.is-highlight dd::before {
+  content: '';
+  display: inline-block;
+  width: 0.5em;
+  height: 0.5em;
+  margin-right: 0.6em;
+  background: var(--glass);
+  transform: translateY(-0.1em) rotate(45deg);
+}
+
+/* --- Actions, reading matter, erase ---------------------------------------------------------------- */
+
+.more__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.more__actions .btn {
+  flex: 1 1 auto;
+}
+
+.prose {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--text);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  text-wrap: pretty;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.more__version {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.erase {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 22px;
+  border-top: 1px solid var(--hairline);
+}
