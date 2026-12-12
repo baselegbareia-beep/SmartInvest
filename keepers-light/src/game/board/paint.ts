@@ -2,6 +2,8 @@ import type { Board } from '../../core/rules';
 import type { Dir } from '../../core/types';
 import type { Palette } from '../palette';
 import { mix, rgba } from '../shared/color';
+import type { FadeSpan } from './edge';
+import { EDGE_FADE_STOPS } from './edge';
 import type { Metrics } from './layout';
 
 /**
@@ -525,28 +527,117 @@ export function chevronPainter(look: PaintLook): Painter {
 
 /**
  * The glow of a lit lantern: light that is strongest on the lantern's own tile and still plain on
- * its eight neighbours (the tiles whose fog it clears), and gone just past them. The frame stands
+ * its eight neighbours (the tiles whose fog it clears), and gone just past them. Its picture stands
  * for an area GLOW_SPAN tiles wide, no wider than it has to be: the glow is drawn with additive
  * blending, and every pixel of it costs fill rate on a phone. Painted small and stretched: it has
- * no detail to lose.
+ * no detail to lose. Every lantern has its own picture, because each stands somewhere else in the
+ * stage and loses a different part of its glow to the stage's edges.
  */
 export const GLOW_SPAN = 3.8;
 export const GLOW_PX = 128;
 
-export function glowPainter(color: number, highContrast: boolean): Painter {
+/** A lit lantern's glow breathes: it swells to this many times its size and back. */
+export const GLOW_BREATH = 1.05;
+
+/** For each side of the stage, where its fading band falls in a glow's picture (see edge.ts), or null where it does not. */
+export interface GlowFades {
+  left: FadeSpan | null;
+  top: FadeSpan | null;
+  right: FadeSpan | null;
+  bottom: FadeSpan | null;
+}
+
+/**
+ * Paints one lantern's glow into the square of GLOW_PX pixels at (x, y), replacing what was there:
+ * the round glow, then the stage's edges taken out of it, so that the light is gone where the
+ * canvas ends instead of being cut off there.
+ */
+export function paintLanternGlow(ctx: CanvasRenderingContext2D, x: number, y: number, color: number, highContrast: boolean, fades: GlowFades): void {
+  const size = GLOW_PX;
+  const half = size / 2;
+  ctx.save();
+  ctx.translate(x, y);
+  // Browsers disagree on how far 'destination-in' reaches outside the shape drawn; inside a clip they agree.
+  ctx.beginPath();
+  ctx.rect(0, 0, size, size);
+  ctx.clip();
+  ctx.clearRect(0, 0, size, size);
+
+  const strength = highContrast ? 0.6 : 1;
+  // Stops are in shares of the radius, which is GLOW_SPAN / 2 tiles: 0.53 is one tile out (the
+  // centre of a side neighbour) and 0.74 is the centre of a corner neighbour.
+  ctx.fillStyle = radial(ctx, half, half, half, [
+    [0, rgba(color, 0.52 * strength)],
+    [0.24, rgba(color, 0.3 * strength)],
+    [0.53, rgba(color, 0.15 * strength)],
+    [0.74, rgba(color, 0.075 * strength)],
+    [0.92, rgba(color, 0.015 * strength)],
+    [1, rgba(color, 0)],
+  ]);
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.globalCompositeOperation = 'destination-in';
+  const sides: [FadeSpan | null, boolean, number][] = [
+    [fades.left, true, -1],
+    [fades.right, true, 1],
+    [fades.top, false, -1],
+    [fades.bottom, false, 1],
+  ];
+  for (const [span, horizontal, toward] of sides) {
+    if (!span) continue;
+    const gone = half + toward * span.gone;
+    const whole = half + toward * span.whole;
+    const fade = horizontal ? ctx.createLinearGradient(gone, 0, whole, 0) : ctx.createLinearGradient(0, gone, 0, whole);
+    for (const [at, keep] of EDGE_FADE_STOPS) fade.addColorStop(at, rgba(0x000000, keep));
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, size, size);
+  }
+  ctx.restore();
+}
+
+/**
+ * What lies under a tile face: the shoal, as one flat patch a hair larger than the face. Laid over
+ * a tile in the island picture it hides that tile, so that a copy of it can move and dim on top.
+ */
+export function bedPainter(look: PaintLook): Painter {
   return (ctx, w, h) => {
-    const strength = highContrast ? 0.6 : 1;
-    // Stops are in shares of the radius, which is GLOW_SPAN / 2 tiles: 0.53 is one tile out (the
-    // centre of a side neighbour) and 0.74 is the centre of a corner neighbour.
-    ctx.fillStyle = radial(ctx, w / 2, h / 2, w / 2, [
-      [0, rgba(color, 0.52 * strength)],
-      [0.24, rgba(color, 0.3 * strength)],
-      [0.53, rgba(color, 0.15 * strength)],
-      [0.74, rgba(color, 0.075 * strength)],
-      [0.92, rgba(color, 0.015 * strength)],
-      [1, rgba(color, 0)],
-    ]);
-    ctx.fillRect(0, 0, w, h);
+    const { m, palette } = look;
+    const offX = (w - m.tile) / 2;
+    const offY = (h - m.tile) / 2;
+    const bleed = Math.min(m.gap / 2, Math.max(1, Math.round(m.dpr)));
+    roundedRect(ctx, offX + m.gap / 2 - bleed, offY + m.gap / 2 - bleed, m.face + 2 * bleed, m.face + 2 * bleed, m.radius + bleed);
+    // The colour the island picture's shoal has on screen (paintIsland lets a little sea through in high contrast).
+    ctx.fillStyle = rgba(look.highContrast ? mix(palette.sea, palette.seaSoft, 0.9) : palette.seaSoft);
+    ctx.fill();
+  };
+}
+
+/**
+ * The still mark of a tile the line has cut off: a dashed outline of the tile. Dashes set it
+ * apart from the solid outlines of hints and the spotlight, and it reads without colour or motion.
+ */
+export function cutOffPainter(look: PaintLook): Painter {
+  return (ctx, w, h) => {
+    const { m, palette } = look;
+    const line = m.stroke + (look.highContrast ? Math.round(m.dpr) : 0);
+    const inset = m.gap / 2 + line / 2 + Math.round(m.dpr * 2);
+    const side = w - 2 * inset;
+    const radius = Math.max(0, m.radius - line);
+    // Twelve dashes, sized so that the pattern closes on itself all the way round.
+    const period = (4 * (side - 2 * radius) + TAU * radius) / 12;
+    ctx.setLineDash([period * 0.56, period * 0.44]);
+    ctx.lineCap = 'butt';
+    if (look.highContrast) {
+      roundedRect(ctx, inset, inset, side, h - 2 * inset, radius);
+      ctx.strokeStyle = rgba(0x000000, 0.8);
+      ctx.lineWidth = line + 2 * Math.max(1, m.dpr);
+      ctx.stroke();
+    }
+    roundedRect(ctx, inset, inset, side, h - 2 * inset, radius);
+    ctx.strokeStyle = rgba(palette.fog, look.highContrast ? 1 : 0.9);
+    ctx.lineWidth = line;
+    ctx.stroke();
+    ctx.setLineDash([]);
   };
 }
 

@@ -34,6 +34,11 @@ import { pickCell, swipeCells } from './layout';
  * The board may move under a held finger (the stage is resized, the page shifts). That is never a
  * step or an undo: the next sample only says where the pointer now is. If that is away from the
  * head, the stroke lets go of the line until the pointer is back on the head.
+ *
+ * Time. Every step and every single-tile undo is handed to the run with the time it happened, read
+ * from the one clock the controller is given. The run needs it to forgive a slip of the finger
+ * (run.ts: SLIP_GRACE_MS). The end of a stroke is reported to the run as well (endDrag), so that
+ * the next drag back is counted as a new one.
  */
 
 export interface StrokeSink {
@@ -56,6 +61,8 @@ const WALK_STEP = 0.25;
 export class StrokeController {
   private readonly run: LevelRun;
   private readonly sink: StrokeSink;
+  /** A steady clock in milliseconds. Whoever else steps or undoes this run must read the same one. */
+  private readonly now: () => number;
 
   private active = false;
   /** The tile the pointer counts as being on (-1 off the board). */
@@ -77,9 +84,10 @@ export class StrokeController {
   /** The board moved the head away from the pointer: nothing is read until the pointer is on the head again. */
   private adrift = false;
 
-  constructor(run: LevelRun, sink: StrokeSink) {
+  constructor(run: LevelRun, sink: StrokeSink, now: () => number) {
     this.run = run;
     this.sink = sink;
+    this.now = now;
   }
 
   /** True between a press and its release or cancellation. */
@@ -89,6 +97,8 @@ export class StrokeController {
 
   press(layout: BoardLayout, x: number, y: number): void {
     const { board, line } = this.run;
+    // A new stroke: whatever drag came before it is over, even if its end was never seen.
+    this.run.endDrag();
     this.active = true;
     this.left = false;
     this.backPending = false;
@@ -135,14 +145,16 @@ export class StrokeController {
   release(): void {
     if (!this.active) return;
     this.active = false;
+    this.run.endDrag();
     if (this.left) return;
     const line = this.run.line;
     const index = this.downCell < 0 ? -1 : line.path.indexOf(this.downCell);
     if (index < 0 || index >= line.length - 1) return;
     if (index === line.length - 2) {
-      const popped = this.run.undo('tap');
+      const popped = this.run.undo('tap', this.now());
       if (popped) this.removed.push(popped);
     } else {
+      // A tap further back is a decision, never a slip: it carries no time.
       this.removed = this.run.rewindTo(index + 1);
     }
     this.flushUndo('tap');
@@ -158,7 +170,9 @@ export class StrokeController {
 
   /** Ends the stroke with nothing more happening: no tap is read from it. */
   cancel(): void {
+    if (!this.active) return;
     this.active = false;
+    this.run.endDrag();
   }
 
   /** An arrow key or WASD. `repeat` is true for the auto-repeat of a held key, which never bumps. */
@@ -167,12 +181,12 @@ export class StrokeController {
     const to = board.neighbour(line.head, dir);
     if (to < 0) return;
     if (to === line.previous) {
-      const popped = this.run.undo('key');
+      const popped = this.run.undo('key', this.now());
       if (popped) this.removed.push(popped);
       this.flushUndo('key');
       return;
     }
-    const outcome = this.run.step(to);
+    const outcome = this.run.step(to, this.now());
     if (outcome.ok) {
       this.told.clear();
       this.sink.stepped(outcome.effects, 0);
@@ -215,7 +229,7 @@ export class StrokeController {
         const { board, line } = this.run;
         const draggedBack = cell >= 0 && board.land[cell] === 1 && cell !== line.head && line.previous === this.downCell;
         if (draggedBack) {
-          const popped = this.run.undo('drag');
+          const popped = this.run.undo('drag', this.now());
           if (popped) this.removed.push(popped);
         }
       }
@@ -229,7 +243,7 @@ export class StrokeController {
     if (cell < 0 || !board.land[cell] || cell === line.head) return;
     for (const next of swipeCells(board.w, line.head, cell)) {
       if (next === line.previous) {
-        const popped = this.run.undo('drag');
+        const popped = this.run.undo('drag', this.now());
         if (!popped) return;
         this.removed.push(popped);
         continue;
@@ -242,7 +256,7 @@ export class StrokeController {
   private tryStep(cell: number): boolean {
     // Report what came off before anything goes on, so each report describes the line as it then is.
     this.flushUndo('drag');
-    const outcome = this.run.step(cell);
+    const outcome = this.run.step(cell, this.now());
     if (outcome.ok) {
       this.told.clear();
       this.sink.stepped(outcome.effects, this.batch++);

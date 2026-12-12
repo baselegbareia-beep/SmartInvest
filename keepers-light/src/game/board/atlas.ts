@@ -5,15 +5,15 @@ import type { Metrics } from './layout';
 import { metricsFor } from './layout';
 import type { PaintLook, Painter } from './paint';
 import {
-  GLOW_PX,
+  bedPainter,
   chevronPainter,
   circlePainter,
   coreColor,
+  cutOffPainter,
   discPainter,
   fogPainter,
   ghostPainter,
   glintPainter,
-  glowPainter,
   headPainter,
   headSize,
   hintPainter,
@@ -56,7 +56,9 @@ export const FRAME = {
   mirror: 'mirror',
   head: 'head',
   chevron: 'chevron',
-  glow: 'glow',
+  /** A tile the line has cut off: the patch that hides it in the island picture, and its dashed mark. */
+  bed: 'bed',
+  cutOff: 'cutOff',
   fog: 'fog',
   puff: 'puff',
   spark: 'spark',
@@ -66,7 +68,6 @@ export const FRAME = {
   ripple: 'ripple',
   /** Only when the board carries a rare lantern. */
   rare: 'rare',
-  rareGlow: 'rareGlow',
   glint: 'glint',
 } as const;
 
@@ -127,7 +128,8 @@ function plan(spec: AtlasSpec): FramePlan[] {
     { name: FRAME.mirror, w: t, h: t, paint: mirrorPainter(look) },
     { name: FRAME.head, w: headSize(m), h: headSize(m), paint: headPainter(look) },
     { name: FRAME.chevron, w: even(t * 0.4), h: even(t * 0.4), paint: chevronPainter(look) },
-    { name: FRAME.glow, w: GLOW_PX, h: GLOW_PX, paint: glowPainter(spec.glass, spec.highContrast) },
+    { name: FRAME.bed, w: t, h: t, paint: bedPainter(look) },
+    { name: FRAME.cutOff, w: t, h: t, paint: cutOffPainter(look) },
     { name: FRAME.fog, w: t, h: t, paint: fogPainter(look) },
     { name: FRAME.puff, w: PUFF_PX, h: PUFF_PX, paint: puffPainter(palette.fog, spec.highContrast ? 0.3 : 0.55) },
     { name: FRAME.spark, w: even(Math.max(8, t * 0.2)), h: even(Math.max(8, t * 0.2)), paint: sparkPainter(spec.glass) },
@@ -146,7 +148,6 @@ function plan(spec: AtlasSpec): FramePlan[] {
   if (spec.rare !== null) {
     frames.push(
       { name: FRAME.rare, w: t, h: t, paint: rarePainter(look, spec.rare) },
-      { name: FRAME.rareGlow, w: GLOW_PX, h: GLOW_PX, paint: glowPainter(spec.rare, spec.highContrast) },
       { name: FRAME.glint, w: even(Math.max(10, t * 0.26)), h: even(Math.max(10, t * 0.26)), paint: glintPainter(spec.rare) },
     );
   }
