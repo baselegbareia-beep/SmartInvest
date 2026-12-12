@@ -11,7 +11,8 @@ import { BoardLayer } from './BoardLayer';
 import { cueTime } from './juice';
 import type { BoardLayout } from './layout';
 import { cellCentreX, cellCentreY, computeLayout, sameScale } from './layout';
-import { paintSwell } from './paint';
+import { paintSeaVeil, paintSwell } from './paint';
+import { diffStranded } from './stranded';
 import { StrokeController } from './stroke';
 
 /**
@@ -20,6 +21,13 @@ import { StrokeController } from './stroke';
  * The scene owns no rules. Pointer positions and keys go to a StrokeController, which asks the
  * LevelRun; what the run answers comes back here (stepped / undone / refused) and is turned into
  * pictures (BoardLayer), sound, haptics and the view's events, in that order, at that instant.
+ *
+ * Every step and undo is given to the run with the time it happened, from ONE clock (`now`): the
+ * stroke controller's steps and the Undo button's undos must be measured alike, or the run could
+ * not tell a slip of the finger (forgiven, see run.ts) from a decision.
+ *
+ * After every change to the line the scene asks the run which tiles are now cut off
+ * (Line.stranded) and shows the difference: feedback after a move, never advice before one.
  *
  * Per-frame work: update() advances the line's tip while it is moving and the ghost while it is
  * out, and otherwise does nothing. All drawing is sprites from textures painted when a board is
@@ -55,8 +63,14 @@ const GLIDE_REACH = 0.42;
 const FADE_MS = 200;
 
 const SWELL_KEY = 'board:swell';
+const VEIL_KEY = 'board:veil';
+/** Width of the veil texture in pixels; it is always shown stretched. */
+const VEIL_PX = 32;
+/** How far in from each side of the stage the swell fades out: this share of the stage's width, and never less than VEIL_MIN_CSS. */
+const VEIL_WIDTH = 0.06;
+const VEIL_MIN_CSS = 16;
 
-const DEPTH = { swell: 0, leaving: 1, board: 2 } as const;
+const DEPTH = { swell: 0, veil: 1, leaving: 2, board: 3 } as const;
 
 type Mechanic = BoardOptions['spotlight'][number];
 
@@ -84,6 +98,8 @@ export class BoardScene extends Phaser.Scene {
   private leaving: BoardLayer | null = null;
   private glides: Phaser.Tweens.Tween[] = [];
   private stroke: StrokeController | null = null;
+  /** The one clock every step and undo on the board is timed with, in milliseconds. */
+  private readonly now = (): number => performance.now();
 
   private shown = true;
   private inputEnabled = true;
@@ -93,6 +109,8 @@ export class BoardScene extends Phaser.Scene {
   private generation = 0;
   private firstMove = false;
   private wasStuck = false;
+  /** The tiles the line has cut off, as the layer shows them. Always empty on a finished or review board. */
+  private stranded: number[] = [];
 
   private hint: Hint | null = null;
   private hintTimer: Phaser.Time.TimerEvent | null = null;
@@ -159,7 +177,7 @@ export class BoardScene extends Phaser.Scene {
   undo(source: 'button' | 'key'): boolean {
     const run = this.options?.run;
     if (!run || !this.playable) return false;
-    const popped = run.undo(source);
+    const popped = run.undo(source, this.now());
     if (!popped) return false;
     this.undone([popped], source);
     return true;
@@ -265,14 +283,20 @@ export class BoardScene extends Phaser.Scene {
     this.playable = !options.review && !run.complete;
     this.firstMove = false;
     this.wasStuck = run.stuck;
+    // A line that comes back already doomed shows it at once, and quietly: the cue belongs to the move, not to the reload.
+    this.stranded = this.playable ? run.line.stranded() : [];
     this.spotlight = this.playable ? spotlightCells(options.spotlight, run.level) : [];
     this.ghostIdle = 0;
     this.ghostWait = options.ghost ? Math.max(0, options.ghost.afterIdleMs) : 0;
-    this.stroke = new StrokeController(run, {
-      stepped: (effects, batch) => this.stepped(effects, batch),
-      undone: (removed, source) => this.undone(removed, source),
-      refused: (cell, verdict) => this.refused(cell, verdict),
-    });
+    this.stroke = new StrokeController(
+      run,
+      {
+        stepped: (effects, batch) => this.stepped(effects, batch),
+        undone: (removed, source) => this.undone(removed, source),
+        refused: (cell, verdict) => this.refused(cell, verdict),
+      },
+      this.now,
+    );
 
     const previous = this.layer;
     this.layer = null;
@@ -296,12 +320,13 @@ export class BoardScene extends Phaser.Scene {
 
   /** A layer for the current board, layout and look, showing the run as it is now. */
   private build(): BoardLayer {
-    const { options, atlases, layout } = this;
-    if (!options || !atlases || !layout) throw new Error('A board layer needs a board, a stage and a created scene');
-    const layer = new BoardLayer(this, atlases, { run: options.run, look: this.look, rare: options.rare, layout, interactive: this.playable });
+    const { options, atlases, layout, stage } = this;
+    if (!options || !atlases || !layout || !stage) throw new Error('A board layer needs a board, a stage and a created scene');
+    const layer = new BoardLayer(this, atlases, { run: options.run, look: this.look, rare: options.rare, layout, stage, interactive: this.playable });
     layer.setDepth(DEPTH.board);
     layer.setPace(this.pace);
     if (options.run.complete) layer.setAllLit(false);
+    if (this.stranded.length) layer.setStranded(this.stranded, false);
     if (this.spotlight.length) layer.setSpotlight(this.spotlight);
     if (this.hint) layer.showHint(this.hint);
     return layer;
@@ -318,7 +343,8 @@ export class BoardScene extends Phaser.Scene {
 
   private relayout(): void {
     const layout = this.measure();
-    if (!layout) {
+    const stage = this.stage;
+    if (!layout || !stage) {
       this.placed = false;
       this.stroke?.cancel();
       return;
@@ -329,7 +355,7 @@ export class BoardScene extends Phaser.Scene {
     if (this.layer && this.layout && sameScale(this.layout, layout)) {
       // Same tiles, another place: move the board and keep every animation going.
       this.layout = layout;
-      this.layer.shift(layout);
+      this.layer.shift(layout, stage);
       return;
     }
     this.layout = layout;
@@ -388,13 +414,14 @@ export class BoardScene extends Phaser.Scene {
     const progress = run.progress;
 
     this.layer?.follow();
+    const cutOff = this.noteStranded();
     this.clearHint();
     this.restGhost();
     if (this.spotlight.length) {
       this.spotlight = [];
       this.layer?.setSpotlight([]);
     }
-    this.cue(batch, () => this.playStep(effects, progress, rareLit));
+    this.cue(batch, () => this.playStep(effects, progress, rareLit, cutOff));
 
     if (!this.firstMove) {
       this.firstMove = true;
@@ -413,6 +440,8 @@ export class BoardScene extends Phaser.Scene {
     if (!run) return;
     const generation = this.generation;
     this.layer?.follow();
+    // Taking tiles off can only give cut-off tiles back: the tile uncovered is next to the new head.
+    this.noteStranded();
     this.clearHint();
     this.restGhost();
     // Sounds still waiting belong to tiles that may just have been taken off again.
@@ -442,23 +471,46 @@ export class BoardScene extends Phaser.Scene {
     this.emitter.emit('stuck', { stuck });
   }
 
+  /**
+   * Brings the cut-off tiles on show in line with the run, after any change to the line. Returns
+   * true when the change cut off tiles that could still be reached before it: the moment to be felt.
+   */
+  private noteStranded(): boolean {
+    const run = this.options?.run;
+    const stranded = run && this.playable ? run.line.stranded() : [];
+    const change = diffStranded(this.stranded, stranded);
+    if (change.started.length === 0 && change.stopped.length === 0) return false;
+    this.stranded = stranded;
+    this.layer?.setStranded(stranded, true);
+    return change.started.length > 0;
+  }
+
   // --- Sound and haptics -----------------------------------------------------------------------------------
 
-  private playStep(effects: StepEffects, progress: number, rareLit: boolean): void {
+  /**
+   * The sound and haptic of one step. `cutOff`: the step cut tiles off, which is told once, here,
+   * and not again while they stay cut off. Its double tap takes the place of the step's own tick:
+   * a device plays one vibration at a time, and a second request would only cut the first short.
+   */
+  private playStep(effects: StepEffects, progress: number, rareLit: boolean, cutOff: boolean): void {
     const { sfx, haptics } = this.deps;
     if (effects.lanternOrdinal !== null) {
       const ordinal = effects.lanternOrdinal;
       guard(() => (rareLit ? sfx.rareLantern() : sfx.lantern(ordinal)));
-      guard(() => haptics.lantern());
+      if (!cutOff) guard(() => haptics.lantern());
     } else {
       guard(() => {
         if (effects.feature === 'mirror') sfx.mirror();
         else if (effects.feature === 'bridge') sfx.bridge();
         else sfx.step(progress);
       });
-      guard(() => haptics.step());
+      if (!cutOff) guard(() => haptics.step());
     }
     if (effects.fogLifted.length > 0) guard(() => sfx.fogLift());
+    if (cutOff) {
+      guard(() => sfx.stranded());
+      guard(() => haptics.stranded());
+    }
   }
 
   /** Plays the feedback of a step: at once, or a moment later for the later tiles of a fast swipe (see cueTime). */
@@ -586,15 +638,18 @@ export class BoardScene extends Phaser.Scene {
   private dress(): void {
     const palette = paletteFor(this.look.highContrast);
     this.cameras.main.setBackgroundColor(palette.sea);
-    if (this.textures.exists(SWELL_KEY)) {
-      this.clearSwell();
-      this.textures.remove(SWELL_KEY);
+    this.clearSwell();
+    for (const key of [SWELL_KEY, VEIL_KEY]) {
+      if (this.textures.exists(key)) this.textures.remove(key);
     }
     if (!this.look.reduceMotion) {
-      const texture = this.textures.createCanvas(SWELL_KEY, 256, 64);
-      if (texture) {
-        paintSwell(texture.getContext(), 256, 64, palette);
-        texture.refresh();
+      const swell = this.textures.createCanvas(SWELL_KEY, 256, 64);
+      const veil = this.textures.createCanvas(VEIL_KEY, VEIL_PX, 2);
+      if (swell && veil) {
+        paintSwell(swell.getContext(), 256, 64, palette);
+        swell.refresh();
+        paintSeaVeil(veil.getContext(), VEIL_PX, 2, palette);
+        veil.refresh();
       }
     }
     this.placeSwell();
@@ -607,15 +662,21 @@ export class BoardScene extends Phaser.Scene {
     this.swell = [];
   }
 
-  /** Two long, faint bands of lighter water that drift slowly across the sea behind the island. */
+  /**
+   * Two long, faint bands of lighter water that drift slowly across the sea behind the island.
+   * They are wider than the stage, and the page beyond the canvas is plain sea: so that a band does
+   * not end in a straight line at the stage's sides, a veil of plain sea lies over each of its ends
+   * and thins out toward the middle.
+   */
   private placeSwell(): void {
     this.clearSwell();
     const stage = this.stage;
-    if (!stage || !this.textures.exists(SWELL_KEY)) return;
+    if (!stage || !this.textures.exists(SWELL_KEY) || !this.textures.exists(VEIL_KEY)) return;
     const bands = [
       { y: 0.2, width: 1.5, height: 0.2, from: -0.2, to: 0.15, ms: 17000 },
       { y: 0.62, width: 1.8, height: 0.26, from: 0.3, to: -0.1, ms: 23000 },
     ];
+    const veilWidth = Math.max(VEIL_MIN_CSS * stage.dpr, VEIL_WIDTH * stage.width);
     for (const band of bands) {
       const image = this.add
         .image(stage.width * (0.5 + band.from), stage.height * band.y, SWELL_KEY)
@@ -625,6 +686,15 @@ export class BoardScene extends Phaser.Scene {
       this.swellTweens.push(
         this.tweens.add({ targets: image, x: stage.width * (0.5 + band.to), duration: band.ms, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' }),
       );
+      for (const right of [false, true]) {
+        const veil = this.add
+          .image(right ? stage.width : 0, stage.height * band.y, VEIL_KEY)
+          .setOrigin(right ? 1 : 0, 0.5)
+          .setFlipX(right)
+          .setDisplaySize(veilWidth, stage.height * band.height)
+          .setDepth(DEPTH.veil);
+        this.swell.push(veil);
+      }
     }
   }
 

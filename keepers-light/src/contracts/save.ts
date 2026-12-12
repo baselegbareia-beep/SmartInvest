@@ -31,6 +31,8 @@ export interface RunSnapshot {
   attempts: number;
   moves: number;
   activeMs: number;
+  /** Slips of the finger already forgiven on this board (LevelRun.slips). Left out while there are none. */
+  slips?: number;
 }
 
 export interface StreakState {

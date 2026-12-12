@@ -48,7 +48,9 @@ in code: no image files, no audio files.
 Stars: 3 = clean line (no undo, no hint). 2 = no hint and at most three undos. 1 = lit.
 Counting rules live in `src/core/run.ts`. One continuous drag back is one undo however many tiles
 it removes; lifting the finger ends it. A slip of the finger is forgiven: taking back the tile
-just drawn within 0.8 s is not an undo.
+just drawn within 0.8 s is not an undo. A board forgives three slips (`FORGIVEN_SLIPS`); after
+that a quick step back counts like any other, so drawing a tile and taking it straight back is
+never a free look ahead. The count is kept with the line in progress.
 
 **A doomed line shows at once.** When the line cuts tiles off from its head (`Line.stranded()`),
 those tiles shiver on the board straight away, so a fatal move is felt when it is made, not a
@@ -122,7 +124,9 @@ and show where to step back to. Budgeted; falls back to the reference solution's
 
 **Night Watch curve.** `saw`: cycles of five boards (easy, easy, a little harder, hard, breather)
 on a baseline that rises slowly and is capped so boards stay 30-90 seconds. `linear`: the same
-baseline without the saw. Boards 1-17 of a player's Night Watch come from the hand-checked pack.
+baseline without the saw. Boards 1-17 of a player's Night Watch come from the hand-checked pack,
+in the same order whatever the curve: the two curves differ from board 18 on, so the `watch_curve`
+experiment can only be read for players who got that far.
 
 **Challenge codes** (`LevelSource.watchCode` / `parseWatchCode`, in `src/core`): a short string of
 ASCII letters, digits and hyphens that encodes the generator version and the key of a Night Watch

@@ -11,6 +11,8 @@
  *   renderer=canvas use Phaser's 2D canvas renderer instead of WebGL
  *
  * For tests: window.__view (the GameView), window.__run (the LevelRun on show) and window.__harness.
+ * The stand-in sound and haptics write down 'sfx.stranded()' and 'haptics.stranded()' like any
+ * other call; the 'cut' board is the one to hear them on.
  */
 import { LevelRun } from '../../core/run';
 import type { Hint } from '../../core/types';

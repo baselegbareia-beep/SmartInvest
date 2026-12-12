@@ -99,3 +99,18 @@ export function runOf(level: Level, path?: number[]): LevelRun {
   }
   return run;
 }
+
+/**
+ * A clock for tests that are not about time: every reading is a second after the one before, so
+ * no undo is ever taken for a slip of the finger (run.ts forgives only 0.8 s).
+ */
+export function slowClock(): () => number {
+  let ms = 0;
+  return () => (ms += 1000);
+}
+
+/** A clock that stands still until the test moves it. */
+export function handClock(): { now: () => number; ms: number } {
+  const clock = { ms: 0, now: () => clock.ms };
+  return clock;
+}

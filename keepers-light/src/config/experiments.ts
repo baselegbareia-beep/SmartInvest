@@ -45,7 +45,7 @@ export const EXPERIMENTS: Experiment[] = [
   },
   {
     key: 'watch_curve',
-    description: 'Saw-tooth difficulty versus a steady climb in Night Watch.',
+    description: 'Saw-tooth difficulty versus a steady climb in Night Watch. The first 17 boards are the same hand-checked ones in both arms: read it only for players past board 17.',
     enabled: false,
     variants: [
       { name: 'saw', weight: 50, set: { 'watch.curve': 'saw' } },

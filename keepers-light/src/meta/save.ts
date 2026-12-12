@@ -227,6 +227,8 @@ function parseSnapshot(value: unknown, path: string, repairs: string[]): RunSnap
     return null;
   }
   const fields = new Fields(value, path, repairs);
+  // Written only once a slip has been forgiven, so its absence is not a fault.
+  const slips = value.slips === undefined ? 0 : fields.take('slips', asCount, 0);
   return {
     levelId,
     path: cells.slice(),
@@ -235,6 +237,7 @@ function parseSnapshot(value: unknown, path: string, repairs: string[]): RunSnap
     attempts: fields.take('attempts', asInt(1, Number.MAX_SAFE_INTEGER), 1),
     moves: fields.take('moves', asCount, cells.length - 1),
     activeMs: fields.take('activeMs', asDuration, 0),
+    ...(slips > 0 ? { slips } : {}),
   };
 }
 

@@ -3,7 +3,7 @@ import { BoardScene } from './board/BoardScene';
 import { attachBoardInput } from './board/input';
 import type { CreateGameView, GameView, GameViewEvents } from './contract';
 import { IslandScene } from './island/IslandScene';
-import { PALETTE, cssColor } from './palette';
+import { PALETTE, cssColor, paletteFor } from './palette';
 import { Emitter } from './shared/emitter';
 import { guard } from './shared/guard';
 
@@ -16,7 +16,9 @@ import { guard } from './shared/guard';
  * with no size (a hidden tab) puts the loop to sleep; the board is laid out again when it has one.
  *
  * Rendering work. The loop runs only while a scene is on show AND the parent has a size. With
- * show('none') there is no animation frame request at all.
+ * show('none') there is no animation frame request at all, once the stage has been wiped: both
+ * scenes are put to sleep, one more frame is drawn (it holds nothing but the sea colour of the
+ * look in use, as the page around the canvas does), and then the loop sleeps.
  */
 
 /** Phones report 3 and more; past 2 the extra pixels cost frame time and battery and show nothing. */
@@ -52,6 +54,11 @@ export const createGameView: CreateGameView = (parent, deps) => {
   let sized = false;
   let dpr = 1;
   let detachInput: (() => void) | null = null;
+  /**
+   * With 'none' on show the stage has to be drawn empty once, or the canvas keeps its last picture:
+   * 'owed' until a frame begins after both scenes went to sleep, 'drawing' while that frame is drawn.
+   */
+  let wipe: 'no' | 'owed' | 'drawing' = 'no';
 
   const pixelRatio = (): number => Math.min(MAX_DPR, Math.max(1, window.devicePixelRatio || 1));
 
@@ -86,10 +93,10 @@ export const createGameView: CreateGameView = (parent, deps) => {
     },
   });
 
-  /** Runs the loop exactly when there is something to show and somewhere to show it. */
+  /** Runs the loop exactly when there is something to show (a scene, or an empty stage not yet drawn) and somewhere to show it. */
   function syncLoop(): void {
     if (!live || destroyed) return;
-    const run = shown !== 'none' && sized;
+    const run = sized && (shown !== 'none' || wipe !== 'no');
     if (run && !game.loop.running) game.loop.wake();
     else if (!run && game.loop.running) game.loop.sleep();
   }
@@ -104,9 +111,28 @@ export const createGameView: CreateGameView = (parent, deps) => {
       if (board.sys.isActive()) scenes.sleep(BoardScene.KEY);
       // run() would restart a scene that is already running, so it is only used to start or wake it.
       if (!island.sys.isActive()) scenes.run(IslandScene.KEY);
+    } else {
+      if (board.sys.isActive()) scenes.sleep(BoardScene.KEY);
+      if (island.sys.isActive()) scenes.sleep(IslandScene.KEY);
     }
+    wipe = shown === 'none' ? 'owed' : 'no';
     board.setShown(shown === 'board');
     syncLoop();
+  }
+
+  /**
+   * The colour an empty stage is cleared to: the sea of the look in use, which is also the colour
+   * of the page around the canvas. (The scenes paint their own sea; this is what shows without one.)
+   */
+  function setGround(highContrast: boolean): void {
+    const sea = paletteFor(highContrast).sea;
+    const ground = game.config.backgroundColor;
+    if (ground.color === sea) return;
+    ground.setTo((sea >> 16) & 0xff, (sea >> 8) & 0xff, sea & 0xff);
+    if (shown === 'none') {
+      wipe = 'owed';
+      syncLoop();
+    }
   }
 
   /** Reads the parent's size and makes the canvas match. Safe to call at any time, any number of times. */
@@ -132,9 +158,12 @@ export const createGameView: CreateGameView = (parent, deps) => {
     game.scale.resize(canvasWidth, canvasHeight);
     sized = true;
     board.setStage({ width: canvasWidth, height: canvasHeight, dpr: ratio });
+    // Resizing a canvas clears it (to black): an empty stage has to be drawn again as well.
+    if (shown === 'none') wipe = 'owed';
+    const asleep = !game.loop.running;
     syncLoop();
-    // Resizing a canvas clears it. Draw at once, so the cleared canvas is never what gets shown.
-    if (game.loop.running) game.loop.tick();
+    // Draw at once, so the cleared canvas is never what gets shown. A loop that has just woken has already drawn.
+    if (game.loop.running && !asleep) game.loop.tick();
   }
 
   const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => fit()) : null;
@@ -143,6 +172,14 @@ export const createGameView: CreateGameView = (parent, deps) => {
   function start(): void {
     if (destroyed) return;
     live = true;
+    game.events.on(Phaser.Core.Events.PRE_RENDER, () => {
+      if (wipe === 'owed' && shown === 'none') wipe = 'drawing';
+    });
+    game.events.on(Phaser.Core.Events.POST_RENDER, () => {
+      if (wipe !== 'drawing') return;
+      wipe = 'no';
+      syncLoop();
+    });
     const canvas = game.canvas;
     canvas.style.position = 'absolute';
     canvas.style.left = '0';
@@ -175,6 +212,7 @@ export const createGameView: CreateGameView = (parent, deps) => {
 
     loadBoard(options) {
       if (destroyed) return;
+      setGround(options.look.highContrast);
       board.loadBoard(options);
     },
 
@@ -186,7 +224,9 @@ export const createGameView: CreateGameView = (parent, deps) => {
     },
 
     setLook(look) {
-      if (!destroyed) board.setLook(look);
+      if (destroyed) return;
+      setGround(look.highContrast);
+      board.setLook(look);
     },
 
     setInputEnabled(enabled) {
@@ -194,7 +234,9 @@ export const createGameView: CreateGameView = (parent, deps) => {
     },
 
     setIsland(model) {
-      if (!destroyed) island.setModel(model);
+      if (destroyed) return;
+      setGround(model.highContrast);
+      island.setModel(model);
     },
 
     cellCenter(cell) {

@@ -222,6 +222,20 @@ describe('parseSave: round trip', () => {
     result.save.daily.progress!.path.push(99);
     expect(save.daily.progress!.path).toEqual([4, 5, 6]);
   });
+
+  it('keeps the forgiven slips of a line in progress, and drops a count that is not one', () => {
+    const save = busySave();
+    save.daily.progress = { ...save.daily.progress!, slips: 2 };
+    const kept = parseSave(JSON.stringify(save), NOW, seededRandom(8));
+    expect(kept.repairs).toEqual([]);
+    expect(kept.save.daily.progress).toEqual(save.daily.progress);
+
+    const stored = JSON.parse(JSON.stringify(save)) as { daily: { progress: Record<string, unknown> } };
+    stored.daily.progress.slips = 'many';
+    const damaged = parseSave(JSON.stringify(stored), NOW, seededRandom(8));
+    expect(damaged.repairs).toEqual(['daily.progress.slips']);
+    expect('slips' in damaged.save.daily.progress!).toBe(false);
+  });
 });
 
 describe('parseSave: unknown fields', () => {

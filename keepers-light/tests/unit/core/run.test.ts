@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CLEAN_LINE_MAX_UNDOS_FOR_TWO_STARS, LevelRun, SLIP_GRACE_MS } from '../../../src/core/run';
+import { CLEAN_LINE_MAX_UNDOS_FOR_TWO_STARS, FORGIVEN_SLIPS, LevelRun, SLIP_GRACE_MS } from '../../../src/core/run';
 import { drawn } from './helpers';
 
 //  K . .      cells 0 1 2
@@ -81,6 +81,21 @@ describe('LevelRun undo counting', () => {
     runThrough(run, [2]);
     run.undo('drag');
     expect(run.undos).toBe(2);
+  });
+
+  it('lifting the finger ends a backward drag: the next one counts again, and without the lift it would not', () => {
+    const lifted = new LevelRun(level);
+    runThrough(lifted, [1, 2, 5, 4]);
+    lifted.undo('drag');
+    lifted.endDrag();
+    lifted.undo('drag');
+    expect(lifted.undos).toBe(2);
+
+    const held = new LevelRun(level);
+    runThrough(held, [1, 2, 5, 4]);
+    held.undo('drag');
+    held.undo('drag');
+    expect(held.undos).toBe(1);
   });
 
   it('a button press ends the open drag, so the next drag counts again', () => {
@@ -183,6 +198,50 @@ describe('LevelRun slips of the finger', () => {
     backwards.step(1, 1000);
     backwards.undo('button', 900);
     expect(backwards.undos).toBe(1);
+  });
+
+  it('forgives only so many slips on one board: after that a quick step back is an undo', () => {
+    const run = new LevelRun(level);
+    let now = 1000;
+    for (let i = 0; i < FORGIVEN_SLIPS; i++) {
+      run.step(1, now);
+      run.undo('drag', now + 100);
+      run.endDrag();
+      now += 1000;
+    }
+    expect([run.slips, run.undos, run.attempts, run.stars()]).toEqual([FORGIVEN_SLIPS, 0, 1, 3]);
+
+    run.step(1, now);
+    run.undo('drag', now + 100);
+    expect([run.slips, run.undos, run.attempts, run.stars()]).toEqual([FORGIVEN_SLIPS, 1, 2, 2]);
+  });
+
+  it('a restart does not hand the forgiven slips back', () => {
+    const run = new LevelRun(level);
+    for (let i = 0; i < FORGIVEN_SLIPS; i++) {
+      run.step(1, 1000 * i);
+      run.undo('button', 1000 * i + 50);
+    }
+    runThrough(run, [1, 2]);
+    run.restart();
+    expect(run.undos).toBe(1);
+    run.step(3, 9000);
+    run.undo('button', 9050);
+    expect(run.undos).toBe(2);
+  });
+
+  it('keeps the count of forgiven slips in the snapshot, and leaves it out while there are none', () => {
+    const run = new LevelRun(level);
+    expect('slips' in run.snapshot()).toBe(false);
+    run.step(1, 1000);
+    run.undo('drag', 1100);
+    run.step(1, 2000);
+    expect(run.snapshot().slips).toBe(1);
+
+    const restored = new LevelRun(level, run.snapshot());
+    expect(restored.slips).toBe(1);
+    expect(new LevelRun(level, { ...run.snapshot(), slips: -4 }).slips).toBe(0);
+    expect(new LevelRun(level, { ...run.snapshot(), slips: Number.NaN }).slips).toBe(0);
   });
 
   it('a tap on an earlier tile is never a slip, and uses up the time of the last step', () => {

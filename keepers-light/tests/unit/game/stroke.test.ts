@@ -3,7 +3,7 @@ import type { LevelRun } from '../../../src/core/run';
 import { HYSTERESIS } from '../../../src/game/board/layout';
 import type { BoardLayout } from '../../../src/game/board/layout';
 import { StrokeController } from '../../../src/game/board/stroke';
-import { centre, gridLayout, makeLevel, openLevel, recorder, runOf } from './helpers';
+import { centre, gridLayout, makeLevel, openLevel, recorder, runOf, slowClock } from './helpers';
 import type { Heard } from './helpers';
 
 interface Rig {
@@ -21,7 +21,7 @@ interface Rig {
 function rig(run: LevelRun): Rig {
   const layout = gridLayout(run.board.w, run.board.h);
   const { sink, heard } = recorder();
-  const stroke = new StrokeController(run, sink);
+  const stroke = new StrokeController(run, sink, slowClock());
   let at = { x: 0, y: 0 };
   const api: Rig = {
     run,
@@ -380,13 +380,17 @@ describe('refused steps', () => {
     const run = runOf(mirrorLevel(), [0, 3, 4]);
     const { sink, heard } = recorder();
     const refusals: (number | null)[] = [];
-    const stroke = new StrokeController(run, {
-      ...sink,
-      refused(cell, verdict) {
-        sink.refused(cell, verdict);
-        refusals.push(verdict.must);
+    const stroke = new StrokeController(
+      run,
+      {
+        ...sink,
+        refused(cell, verdict) {
+          sink.refused(cell, verdict);
+          refusals.push(verdict.must);
+        },
       },
-    });
+      slowClock(),
+    );
     const layout = gridLayout(3, 3);
     const at = (cell: number) => centre(layout, cell);
     stroke.press(layout, at(4).x, at(4).y);
@@ -536,18 +540,22 @@ describe('the end of the board', () => {
     const level = makeLevel({ w: 3, h: 1, start: 0, solution: [0, 1, 2] });
     const run = runOf(level);
     const seen: number[] = [];
-    const stroke: StrokeController = new StrokeController(run, {
-      stepped(effects) {
-        seen.push(effects.cell);
-        if (effects.complete) stroke.cancel();
+    const stroke: StrokeController = new StrokeController(
+      run,
+      {
+        stepped(effects) {
+          seen.push(effects.cell);
+          if (effects.complete) stroke.cancel();
+        },
+        undone() {
+          throw new Error('nothing should be undone');
+        },
+        refused() {
+          throw new Error('nothing should be refused');
+        },
       },
-      undone() {
-        throw new Error('nothing should be undone');
-      },
-      refused() {
-        throw new Error('nothing should be refused');
-      },
-    });
+      slowClock(),
+    );
     const layout = gridLayout(3, 1);
     stroke.press(layout, 50, 50);
     stroke.move(layout, 250, 50);
@@ -565,7 +573,7 @@ describe('the board moving under the finger', () => {
   it('reads the next sample where it lands after relocate()', () => {
     const run = runOf(openLevel());
     const { sink, heard } = recorder();
-    const stroke = new StrokeController(run, sink);
+    const stroke = new StrokeController(run, sink, slowClock());
     const before = gridLayout(4, 4);
     const after: BoardLayout = { ...before, y: before.y - 60 };
     // The finger rests low on the keeper's tile; the canvas then moves up by 60 pixels.
@@ -582,14 +590,15 @@ describe('the board moving under the finger', () => {
 
   it('would otherwise step onto a tile the finger never touched, and pay for it with an undo', () => {
     const run = runOf(openLevel());
-    const stroke = new StrokeController(run, recorder().sink);
+    const stroke = new StrokeController(run, recorder().sink, slowClock());
     const before = gridLayout(4, 4);
     const after: BoardLayout = { ...before, y: before.y - 60 };
     stroke.press(before, 50, 80);
     stroke.move(after, 50, 20);
     // Without relocate() the path from the stale position crosses the tile below and comes back:
-    // a step and a counted undo that the player never made. The scene prevents this by calling
-    // relocate() whenever it lays the board out again.
+    // a step and an undo that the player never made (counted here, where the clock is slow; in
+    // real time the run would take it for a slip). The scene prevents this by calling relocate()
+    // whenever it lays the board out again.
     expect(run.line.path).toEqual([0]);
     expect(run.moves).toBe(1);
     expect(run.undos).toBe(1);
@@ -598,7 +607,7 @@ describe('the board moving under the finger', () => {
   it('never undoes because the board moved the tile before the head under the finger', () => {
     const run = runOf(openLevel(), [0, 1, 2]);
     const { sink, heard } = recorder();
-    const stroke = new StrokeController(run, sink);
+    const stroke = new StrokeController(run, sink, slowClock());
     const before = gridLayout(4, 4);
     // The board slides one tile to the right: the finger that held the head is now over tile 1.
     const after: BoardLayout = { ...before, x: before.x + 100 };
@@ -618,7 +627,7 @@ describe('the board moving under the finger', () => {
   it('takes no step because the board moved a free tile under the finger, and then carries on', () => {
     const run = runOf(openLevel(), [0, 1]);
     const { sink, heard } = recorder();
-    const stroke = new StrokeController(run, sink);
+    const stroke = new StrokeController(run, sink, slowClock());
     const before = gridLayout(4, 4);
     const after: BoardLayout = { ...before, x: before.x - 100 };
     stroke.press(before, 150, 50);
@@ -633,7 +642,7 @@ describe('the board moving under the finger', () => {
   it('lets go of the line when the finger lands away from the head, until it finds the head again', () => {
     const run = runOf(openLevel(), [0, 1]);
     const { sink, heard } = recorder();
-    const stroke = new StrokeController(run, sink);
+    const stroke = new StrokeController(run, sink, slowClock());
     const before = gridLayout(4, 4);
     // The board moves up by two tiles: the finger is now over tile 9, in the head's column.
     const after: BoardLayout = { ...before, y: before.y - 200 };
@@ -655,7 +664,7 @@ describe('the board moving under the finger', () => {
   it('reads no tap from a stroke the board moved away', () => {
     const run = runOf(openLevel(), [0, 1, 2, 3]);
     const { sink, heard } = recorder();
-    const stroke = new StrokeController(run, sink);
+    const stroke = new StrokeController(run, sink, slowClock());
     const before = gridLayout(4, 4);
     const after: BoardLayout = { ...before, y: before.y - 200 };
     // A press on the first tile would rewind to it when lifted; a press on tile 2 would undo once.
@@ -673,7 +682,7 @@ describe('the board moving under the finger', () => {
   it('still reads a tap when the finger is on the same tile after the move', () => {
     const run = runOf(openLevel(), [0, 1, 2]);
     const { sink, heard } = recorder();
-    const stroke = new StrokeController(run, sink);
+    const stroke = new StrokeController(run, sink, slowClock());
     const before = gridLayout(4, 4);
     const after: BoardLayout = { ...before, y: before.y - 30 };
     stroke.press(before, 150, 50);
@@ -686,7 +695,7 @@ describe('the board moving under the finger', () => {
 
   it('starts afresh at the next press', () => {
     const run = runOf(openLevel(), [0, 1]);
-    const stroke = new StrokeController(run, recorder().sink);
+    const stroke = new StrokeController(run, recorder().sink, slowClock());
     const before = gridLayout(4, 4);
     const after: BoardLayout = { ...before, y: before.y - 200 };
     stroke.press(before, 150, 50);

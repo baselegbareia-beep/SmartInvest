@@ -5,12 +5,14 @@ import { DIR_DX, DIR_DY } from '../../core/types';
 import type { BoardLook } from '../contract';
 import { paletteFor } from '../palette';
 import type { AtlasCache } from './atlas';
-import { FRAME, PUFF_PX, STRIP_LENGTH } from './atlas';
+import { FRAME, PUFF_PX, RIPPLE_RADIUS, STRIP_LENGTH } from './atlas';
+import { edgeBands, fadeSpan } from './edge';
 import { MAX_PARTICLES, burstShare } from './juice';
 import type { BoardLayout, Metrics } from './layout';
 import { metricsFor } from './layout';
 import type { PaintLook } from './paint';
-import { BASE_PAD, GLOW_PX, GLOW_SPAN, LINE_GLOW_REACH, paintIsland, paintLineGlow } from './paint';
+import { BASE_PAD, GLOW_BREATH, GLOW_PX, GLOW_SPAN, LINE_GLOW_REACH, paintIsland, paintLanternGlow, paintLineGlow } from './paint';
+import { STRANDED_DIM_MS, shiverDelay, shiverOffset, shiverReach } from './stranded';
 
 /**
  * Everything that is drawn for ONE board: the picture of the island, the line, the marks on the
@@ -23,11 +25,17 @@ import { BASE_PAD, GLOW_PX, GLOW_SPAN, LINE_GLOW_REACH, paintIsland, paintLineGl
  *    a tile warms, a lantern lights, fog lifts. Undo plays the same things backwards.
  *  - A new layer shows the run's state at once, with no animation (first frame, restore, a new
  *    tile size or look).
+ *  - setStranded() is told which tiles the line has cut off. Those tiles dim and shiver (or, with
+ *    reduced motion or minimal juice, dim and wear a dashed outline) until they are told otherwise.
  *
  * Cost per frame: nothing is redrawn. The island is one textured quad, every other shape is a
- * sprite from one atlas, and update() returns immediately unless the tip of the line is moving
- * or the ghost is out. The only texture touched during play is the small, low-resolution glow
- * under the line, and only on frames in which the line's length changes.
+ * sprite, and update() returns immediately unless the tip of the line is moving, the ghost is out
+ * or cut-off tiles are shivering (one shared clock moves their sprites; nothing is allocated).
+ * The only texture touched during play is the small, low-resolution glow under the line, and only
+ * on frames in which the line's length changes.
+ *
+ * Light never reaches the stage's edges: each lantern's glow is painted for the place the lantern
+ * has in the stage (see edge.ts), again whenever the board moves in it.
  */
 
 /** Time for the line to grow by one tile, milliseconds. */
@@ -45,12 +53,30 @@ const GHOST_TRAIL = 9;
 const GHOST_TRAIL_GAP = 0.3;
 /** Glints thrown by the rare lantern as it lights. */
 const RARE_SPARKLE = 12;
+/** A lantern's ripple starts at this scale of its frame and spreads to at most the second, room allowing. */
+const RIPPLE_FROM = 0.5;
+const RIPPLE_TO = 2.3;
+/** The pictures of the lanterns' glows sit in rows of this many in their sheet, this many clear pixels apart. */
+const LIGHTS_PER_ROW = 8;
+const LIGHT_GAP = 2;
+/** A cut-off tile keeps this share of its own colour; the rest is the shoal under it. */
+const STRANDED_FACE = 0.58;
+/** A mirror on a cut-off tile dims with it, less, so that it stays plain to read. */
+const STRANDED_MIRROR = 0.7;
+
+/** The size of the stage (the canvas) in device pixels. */
+export interface StageArea {
+  width: number;
+  height: number;
+}
 
 export interface LayerConfig {
   run: LevelRun;
   look: BoardLook;
   rare: { cell: number; color: number } | null;
   layout: BoardLayout;
+  /** The stage the board stands in: light fades out before its edges. */
+  stage: StageArea;
   /** False for a board that only shows a finished line. */
   interactive: boolean;
 }
@@ -60,6 +86,26 @@ type Sparks = Phaser.GameObjects.Particles.ParticleEmitter;
 type Container = Phaser.GameObjects.Container;
 type Tween = Phaser.Tweens.Tween;
 type TweenConfig = Phaser.Types.Tweens.TweenBuilderConfig;
+
+/** The sprites of one cut-off tile, and what else on that tile moves and dims with it. */
+interface Strand {
+  cell: number;
+  /** Hides the tile in the island picture. */
+  bed: Image;
+  /** The tile's own piece of the island picture, shown dimmed on the bed. This is what shivers. */
+  face: Image;
+  /** The dashed outline: the mark that needs neither motion nor colour. */
+  mark: Image;
+  mirror: Image | null;
+  fog: Container | null;
+  /** Centre of the tile, where everything rests. */
+  x: number;
+  /** The shiver clock when the tile was cut off, and how long after that its shivers begin. */
+  born: number;
+  delay: number;
+  /** True once the tile is as dim as it gets. */
+  dimmed: boolean;
+}
 
 let nextLayerId = 1;
 
@@ -79,13 +125,18 @@ export class BoardLayer {
   private readonly look: BoardLook;
   private readonly rare: { cell: number; color: number } | null;
   private layout: BoardLayout;
+  private stage: StageArea;
   private readonly m: Metrics;
   private readonly atlas: string;
   private readonly baseKey: string;
   private readonly glowKey: string;
+  private readonly lightKey: string;
   private interactive: boolean;
 
   private readonly root: Container;
+  private readonly baseTexture: Phaser.Textures.CanvasTexture;
+  /** Clear space around the grid in the island picture, in pixels. */
+  private readonly basePad: number;
   private readonly hintBox: Container;
   private readonly topBox: Container;
   private glideX = 0;
@@ -110,11 +161,16 @@ export class BoardLayer {
   private readonly glowScale: number;
   private readonly glowPad: number;
   private readonly glowPoints: number[] = [];
+  /** One picture per lantern of its glow, shaped to where the lantern stands in the stage. */
+  private readonly lightCanvas: HTMLCanvasElement;
+  private readonly lightCtx: CanvasRenderingContext2D;
+  private readonly lightTexture: Phaser.Textures.CanvasTexture;
 
   // Marks on tiles.
   private readonly lit: Image[] = [];
   private readonly glow: Image[] = [];
   private readonly ripples: Image[] = [];
+  private readonly mirrors = new Map<number, Image>();
   private readonly fog = new Map<number, Container>();
   private readonly head: Image;
   private readonly chevron: Image;
@@ -150,6 +206,19 @@ export class BoardLayer {
   private ghostRoute: number[] | null = null;
   private ghostTime = 0;
 
+  // Tiles the line has cut off. Their sprites are grouped by texture, so they cost three batches however many there are.
+  private readonly strandBeds: Container;
+  private readonly strandFaces: Container;
+  private readonly strandMarks: Container;
+  private readonly strands: Strand[] = [];
+  private readonly spareStrands: Strand[] = [];
+  /** Cut-off tiles shiver (full juice, motion allowed) or stand still. */
+  private readonly shivers: boolean;
+  /** Cut-off tiles wear the dashed outline: whenever they stand still, and in high contrast. */
+  private readonly outlined: boolean;
+  /** Milliseconds for which cut-off tiles have been shivering; it only runs while there are any. */
+  private shiverClock = 0;
+
   private readonly tweens = new Set<Tween>();
   private readonly slots = new Map<string, Tween>();
   private destroyed = false;
@@ -161,8 +230,11 @@ export class BoardLayer {
     this.look = config.look;
     this.rare = config.rare && config.run.board.lanternIndex[config.rare.cell] >= 0 ? config.rare : null;
     this.layout = config.layout;
+    this.stage = config.stage;
     this.interactive = config.interactive;
     this.m = metricsFor(config.layout.tile, config.layout.dpr, config.look.highContrast);
+    this.shivers = !config.look.reduceMotion && config.look.juice === 'full';
+    this.outlined = !this.shivers || config.look.highContrast;
 
     const { board } = this.run;
     const m = this.m;
@@ -170,6 +242,7 @@ export class BoardLayer {
     const id = nextLayerId++;
     this.baseKey = `board:island:${id}`;
     this.glowKey = `board:lineglow:${id}`;
+    this.lightKey = `board:lights:${id}`;
     this.atlas = atlases.acquire({
       tile: t,
       dpr: m.dpr,
@@ -190,24 +263,46 @@ export class BoardLayer {
     if (!baseCtx) throw new Error('Canvas 2D is not available: the board cannot be drawn');
     baseCtx.translate(pad, pad);
     paintIsland(baseCtx, board, this.paintLook(), this.rare);
-    scene.textures.addCanvas(this.baseKey, baseCanvas);
+    const baseTexture = scene.textures.addCanvas(this.baseKey, baseCanvas);
+    if (!baseTexture) throw new Error('The island texture could not be created');
+    this.baseTexture = baseTexture;
+    this.basePad = pad;
     this.root.add(new Phaser.GameObjects.Image(scene, -pad, -pad, this.baseKey).setOrigin(0, 0));
 
-    // 2. The warm wash of covered tiles.
+    // 2. Tiles the line has cut off, straight above the picture they are lifted from; made as they are needed.
+    this.strandBeds = new Phaser.GameObjects.Container(scene, 0, 0);
+    this.strandFaces = new Phaser.GameObjects.Container(scene, 0, 0);
+    this.strandMarks = new Phaser.GameObjects.Container(scene, 0, 0);
+    this.root.add([this.strandBeds, this.strandFaces, this.strandMarks]);
+
+    // 3. The warm wash of covered tiles.
     const count = board.landCount;
     for (let i = 0; i < count; i++) this.warm.push(this.sprite(this.root, FRAME.warm));
 
-    // 3. Tile outlines for hints and the spotlight; created as they are needed.
+    // 4. Tile outlines for hints and the spotlight; created as they are needed.
     this.hintBox = new Phaser.GameObjects.Container(scene, 0, 0);
     this.root.add(this.hintBox);
     this.flash = this.sprite(this.hintBox, FRAME.ring);
 
-    // 4. The glow of lit lanterns, and the glow under the line.
-    board.level.lanterns.forEach((cell) => {
-      const glow = this.sprite(this.root, this.isRare(cell) ? FRAME.rareGlow : FRAME.glow);
-      glow.setBlendMode(Phaser.BlendModes.ADD).setPosition(this.cx(cell), this.cy(cell));
+    // 5. The glow of lit lanterns, each from its own picture, and the glow under the line.
+    const lanterns = board.level.lanterns;
+    const pitch = GLOW_PX + LIGHT_GAP;
+    this.lightCanvas = document.createElement('canvas');
+    this.lightCanvas.width = Math.max(1, Math.min(lanterns.length, LIGHTS_PER_ROW)) * pitch;
+    this.lightCanvas.height = Math.max(1, Math.ceil(lanterns.length / LIGHTS_PER_ROW)) * pitch;
+    const lightCtx = this.lightCanvas.getContext('2d');
+    if (!lightCtx) throw new Error('Canvas 2D is not available: the board cannot be drawn');
+    this.lightCtx = lightCtx;
+    const lightTexture = scene.textures.addCanvas(this.lightKey, this.lightCanvas);
+    if (!lightTexture) throw new Error('The lantern glow texture could not be created');
+    this.lightTexture = lightTexture;
+    lanterns.forEach((cell, li) => {
+      lightTexture.add(`light${li}`, 0, (li % LIGHTS_PER_ROW) * pitch, Math.floor(li / LIGHTS_PER_ROW) * pitch, GLOW_PX, GLOW_PX);
+      const glow = new Phaser.GameObjects.Image(scene, this.cx(cell), this.cy(cell), this.lightKey, `light${li}`);
+      this.root.add(glow.setVisible(false).setBlendMode(Phaser.BlendModes.ADD));
       this.glow.push(glow);
     });
+    this.paintLights();
     this.glowScale = Math.min(0.5, Math.max(0.1, 7 / m.line));
     this.glowPad = Math.ceil(m.line * (LINE_GLOW_REACH + 0.3));
     this.glowCanvas = document.createElement('canvas');
@@ -226,7 +321,7 @@ export class BoardLayer {
         .setBlendMode(Phaser.BlendModes.ADD),
     );
 
-    // 5. The line: a dark rim (high contrast only), the line itself, then its bright core.
+    // 6. The line: a dark rim (high contrast only), the line itself, then its bright core.
     if (config.look.highContrast) {
       for (let i = 0; i < count; i++) this.segEdge.push(this.sprite(this.root, FRAME.segEdge).setOrigin(0, 0.5));
       for (let i = 0; i < count; i++) this.jointEdge.push(this.sprite(this.root, FRAME.jointEdge));
@@ -236,12 +331,13 @@ export class BoardLayer {
     for (let i = 0; i < count; i++) this.segCore.push(this.sprite(this.root, FRAME.segCore).setOrigin(0, 0.5));
     for (let i = 0; i < count; i++) this.jointCore.push(this.sprite(this.root, FRAME.jointCore));
 
-    // 6. Marks that stay readable on top of the line: mirrors, the keeper, lit lanterns.
+    // 7. Marks that stay readable on top of the line: mirrors, the keeper, lit lanterns.
     for (const mirror of board.level.mirrors) {
-      this.sprite(this.root, FRAME.mirror)
+      const bar = this.sprite(this.root, FRAME.mirror)
         .setPosition(this.cx(mirror.cell), this.cy(mirror.cell))
         .setFlipX(mirror.kind === '\\')
         .setVisible(true);
+      this.mirrors.set(mirror.cell, bar);
     }
     this.sprite(this.root, FRAME.keeper).setPosition(this.cx(board.start), this.cy(board.start)).setVisible(true);
     for (let i = 0; i < 2; i++) this.ripples.push(this.sprite(this.root, FRAME.ripple));
@@ -249,17 +345,17 @@ export class BoardLayer {
       this.lit.push(this.sprite(this.root, this.isRare(cell) ? FRAME.rare : FRAME.lantern).setPosition(this.cx(cell), this.cy(cell)));
     });
 
-    // 7. Fog: a veil with the fog sign, and two blobs of mist that drift.
+    // 8. Fog: a veil with the fog sign, and two blobs of mist that drift.
     for (const cell of board.level.fog) {
       if (!board.land[cell] || this.fog.has(cell)) continue;
       this.fog.set(cell, this.buildFog(cell));
     }
 
-    // 8. The head of the line and the chevron that shows a forced way out.
+    // 9. The head of the line and the chevron that shows a forced way out.
     this.head = this.sprite(this.root, FRAME.head).setVisible(true);
     this.chevron = this.sprite(this.root, FRAME.chevron);
 
-    // 9. On top of everything: the hint's "step back to here" ring and the ghost finger.
+    // 10. On top of everything: the hint's "step back to here" ring and the ghost finger.
     this.topBox = new Phaser.GameObjects.Container(scene, 0, 0);
     this.root.add(this.topBox);
     this.backRing = this.sprite(this.topBox, FRAME.backRing);
@@ -334,7 +430,7 @@ export class BoardLayer {
     this.refreshChevron();
   }
 
-  /** Advances the line toward its goal, and the ghost along its route. `dt` is frame time in milliseconds. */
+  /** Advances the line toward its goal, the ghost along its route and the shiver of cut-off tiles. `dt` is frame time in milliseconds. */
   update(dt: number): void {
     if (this.tip < this.goal) {
       // A backlog (a fast swipe) is caught up with faster, so the line never trails the finger for long.
@@ -343,6 +439,7 @@ export class BoardLayer {
       this.moveTip(Math.max(this.goal, this.tip - (Math.max(1, (this.tip - this.goal) * 1.6) / RETRACT_MS) * dt));
     }
     if (this.ghostRoute) this.advanceGhost(dt);
+    if (this.shivers && this.strands.length > 0) this.shiver(dt);
   }
 
   /** Puts the tip of the drawn line at `to` and brings everything that depends on it up to date. */
@@ -353,10 +450,12 @@ export class BoardLayer {
     this.settle();
   }
 
-  /** The stage moved the board without changing its size. */
-  shift(layout: BoardLayout): void {
+  /** The stage moved the board without changing its size: the lanterns now stand elsewhere between its edges. */
+  shift(layout: BoardLayout, stage: StageArea): void {
     this.layout = layout;
+    this.stage = stage;
     this.root.setPosition(layout.x + this.glideX, layout.y);
+    this.paintLights();
   }
 
   /** Offsets and fades the whole board: the glide of a board change. */
@@ -477,6 +576,20 @@ export class BoardLayer {
   }
 
   /**
+   * The tiles the line has cut off, all of them. Tiles new to the list dim and begin to shiver
+   * (softly when `animate` is true, at once when the layer is only catching up with a line that
+   * was already drawn); tiles that have left it are themselves again at once.
+   */
+  setStranded(cells: readonly number[], animate: boolean): void {
+    for (let i = this.strands.length - 1; i >= 0; i--) {
+      if (!cells.includes(this.strands[i].cell)) this.settleStrand(i);
+    }
+    for (const cell of cells) {
+      if (this.run.board.land[cell] && !this.strands.some((strand) => strand.cell === cell)) this.strand(cell, animate);
+    }
+  }
+
+  /**
    * The ghost finger traces `route` (tiles, the head first) at a calm pace, rests, and starts
    * again. Null puts it away.
    */
@@ -557,6 +670,7 @@ export class BoardLayer {
     const textures = this.scene.textures;
     if (textures.exists(this.baseKey)) textures.remove(this.baseKey);
     if (textures.exists(this.glowKey)) textures.remove(this.glowKey);
+    if (textures.exists(this.lightKey)) textures.remove(this.lightKey);
     this.atlases.release(this.atlas);
   }
 
@@ -846,10 +960,10 @@ export class BoardLayer {
         onComplete: () => this.breathe(lantern),
       });
       const ripple = this.ripples[lantern % this.ripples.length];
-      ripple.setPosition(this.cx(cell), this.cy(cell)).setVisible(true).setAlpha(0.9).setScale(0.5);
+      ripple.setPosition(this.cx(cell), this.cy(cell)).setVisible(true).setAlpha(0.9).setScale(RIPPLE_FROM);
       this.slot(`ripple${lantern % this.ripples.length}`, {
         targets: ripple,
-        scale: 2.3,
+        scale: this.rippleReach(cell),
         alpha: 0,
         duration: 520,
         ease: 'Cubic.easeOut',
@@ -893,6 +1007,39 @@ export class BoardLayer {
     }
   }
 
+  /** How far a lantern's ripple may spread, as a scale of its frame: it ends inside the stage. */
+  private rippleReach(cell: number): number {
+    const x = this.layout.x + this.cx(cell);
+    const y = this.layout.y + this.cy(cell);
+    const room = Math.min(x, y, this.stage.width - x, this.stage.height - y);
+    return Math.max(RIPPLE_FROM, Math.min(RIPPLE_TO, room / (RIPPLE_RADIUS * this.m.tile + this.m.stroke)));
+  }
+
+  /**
+   * Paints every lantern's glow for the place the lantern has in the stage: whole where there is
+   * room for it, fading out toward a stage edge that is near (see edge.ts). The fade is worked out
+   * for the glow at its largest, so a glow that is still spreading only ends sooner.
+   */
+  private paintLights(): void {
+    const { board } = this.run;
+    const { layout, stage } = this;
+    const bands = edgeBands(layout, stage.width, stage.height, board);
+    const largest = this.glowSize() * GLOW_BREATH;
+    const pitch = GLOW_PX + LIGHT_GAP;
+    board.level.lanterns.forEach((cell, li) => {
+      const x = layout.x + this.cx(cell);
+      const y = layout.y + this.cy(cell);
+      const color = this.rare !== null && this.rare.cell === cell ? this.rare.color : this.look.glass;
+      paintLanternGlow(this.lightCtx, (li % LIGHTS_PER_ROW) * pitch, Math.floor(li / LIGHTS_PER_ROW) * pitch, color & 0xffffff, this.look.highContrast, {
+        left: fadeSpan(x, bands.left, largest, GLOW_PX),
+        top: fadeSpan(y, bands.top, largest, GLOW_PX),
+        right: fadeSpan(stage.width - x, bands.right, largest, GLOW_PX),
+        bottom: fadeSpan(stage.height - y, bands.bottom, largest, GLOW_PX),
+      });
+    });
+    this.lightTexture.refresh();
+  }
+
   /** A lit lantern's glow breathes, very slightly. Not with reduced motion. */
   private breathe(lantern: number): void {
     if (this.look.reduceMotion || !this.litNow[lantern]) return;
@@ -901,7 +1048,7 @@ export class BoardLayer {
     glow.setScale(size).setAlpha(this.glowAlpha());
     this.slot(`glow${lantern}`, {
       targets: glow,
-      scale: size * 1.05,
+      scale: size * GLOW_BREATH,
       alpha: this.glowAlpha() * 0.86,
       duration: 1900 + (lantern % 3) * 260,
       yoyo: true,
@@ -933,6 +1080,108 @@ export class BoardLayer {
         ease: 'Sine.easeOut',
         onComplete: () => group.setVisible(false),
       });
+    }
+  }
+
+  // --- Tiles the line has cut off ---------------------------------------------------------------------------
+
+  /** Lifts a tile out of the island picture: a patch hides it there, and a dimmed copy of it lies on the patch. */
+  private strand(cell: number, animate: boolean): void {
+    const { board } = this.run;
+    const strand = this.spareStrands.pop() ?? this.newStrand();
+    const x = this.cx(cell);
+    const y = this.cy(cell);
+    const gradual = animate && this.shivers;
+    strand.cell = cell;
+    strand.x = x;
+    strand.born = this.shiverClock;
+    strand.delay = shiverDelay(board.x(cell), board.y(cell));
+    strand.dimmed = !gradual;
+    strand.mirror = this.mirrors.get(cell) ?? null;
+    strand.fog = this.fog.get(cell) ?? null;
+    strand.bed.setPosition(x, y).setVisible(true);
+    strand.face.setFrame(this.tileFrame(cell)).setPosition(x, y).setVisible(true);
+    strand.mark.setPosition(x, y).setVisible(this.outlined);
+    this.dimStrand(strand, gradual ? 0 : 1);
+    this.strands.push(strand);
+  }
+
+  private newStrand(): Strand {
+    const face = new Phaser.GameObjects.Image(this.scene, 0, 0, this.baseKey).setAlpha(STRANDED_FACE).setVisible(false);
+    this.strandFaces.add(face);
+    return {
+      cell: -1,
+      bed: this.sprite(this.strandBeds, FRAME.bed),
+      face,
+      mark: this.sprite(this.strandMarks, FRAME.cutOff),
+      mirror: null,
+      fog: null,
+      x: 0,
+      born: 0,
+      delay: 0,
+      dimmed: true,
+    };
+  }
+
+  /**
+   * The name of the frame that holds one tile's face in the island picture, added the first time
+   * it is asked for. The gap between tiles is left out: what reaches across it, the ends of a
+   * bridge's deck, belongs to two tiles that may shiver apart.
+   */
+  private tileFrame(cell: number): string {
+    const name = `tile${cell}`;
+    if (!this.baseTexture.has(name)) {
+      const { tile, gap, face } = this.m;
+      const x = this.basePad + (cell % this.layout.w) * tile + gap / 2;
+      const y = this.basePad + Math.floor(cell / this.layout.w) * tile + gap / 2;
+      this.baseTexture.add(name, 0, x, y, face, face);
+    }
+    return name;
+  }
+
+  /** How dim a cut-off tile is: 0 not at all (the island picture shows through), 1 fully. */
+  private dimStrand(strand: Strand, amount: number): void {
+    strand.bed.setAlpha(amount);
+    strand.mark.setAlpha(amount);
+    strand.mirror?.setAlpha(1 - (1 - STRANDED_MIRROR) * amount);
+  }
+
+  /** Puts everything on the tile `x` pixels from the left of the board. */
+  private placeStrand(strand: Strand, x: number): void {
+    strand.face.x = x;
+    strand.mark.x = x;
+    if (strand.mirror) strand.mirror.x = x;
+    if (strand.fog) strand.fog.x = x;
+  }
+
+  /** The tile is no longer cut off: it is itself again at once, and its sprites wait for the next one. */
+  private settleStrand(index: number): void {
+    const strand = this.strands[index];
+    this.strands.splice(index, 1);
+    this.dimStrand(strand, 0);
+    this.placeStrand(strand, strand.x);
+    strand.bed.setVisible(false);
+    strand.face.setVisible(false);
+    strand.mark.setVisible(false);
+    strand.mirror = null;
+    strand.fog = null;
+    this.spareStrands.push(strand);
+  }
+
+  /** One frame of the shared shiver: every cut-off tile takes its place for this moment. */
+  private shiver(dt: number): void {
+    this.shiverClock += dt;
+    const reach = shiverReach(this.m.tile, this.m.dpr);
+    for (let i = 0; i < this.strands.length; i++) {
+      const strand = this.strands[i];
+      const age = this.shiverClock - strand.born;
+      if (!strand.dimmed) {
+        const amount = Math.min(1, age / STRANDED_DIM_MS);
+        this.dimStrand(strand, amount);
+        strand.dimmed = amount === 1;
+      }
+      const x = strand.x + shiverOffset(age - strand.delay) * reach;
+      if (x !== strand.face.x) this.placeStrand(strand, x);
     }
   }
 

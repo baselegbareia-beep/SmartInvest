@@ -596,16 +596,14 @@ export function paintLanternGlow(ctx: CanvasRenderingContext2D, x: number, y: nu
 }
 
 /**
- * What lies under a tile face: the shoal, as one flat patch a hair larger than the face. Laid over
- * a tile in the island picture it hides that tile, so that a copy of it can move and dim on top.
+ * What lies under a tile: the shoal, as one flat patch over the tile's whole square (corners
+ * rounded like the shoal's own, so it never shows past the island's outline). Laid over a tile in
+ * the island picture it hides that tile, so that a copy of it can move and dim on top.
  */
 export function bedPainter(look: PaintLook): Painter {
   return (ctx, w, h) => {
     const { m, palette } = look;
-    const offX = (w - m.tile) / 2;
-    const offY = (h - m.tile) / 2;
-    const bleed = Math.min(m.gap / 2, Math.max(1, Math.round(m.dpr)));
-    roundedRect(ctx, offX + m.gap / 2 - bleed, offY + m.gap / 2 - bleed, m.face + 2 * bleed, m.face + 2 * bleed, m.radius + bleed);
+    roundedRect(ctx, (w - m.tile) / 2, (h - m.tile) / 2, m.tile, m.tile, m.radius + m.gap / 2);
     // The colour the island picture's shoal has on screen (paintIsland lets a little sea through in high contrast).
     ctx.fillStyle = rgba(look.highContrast ? mix(palette.sea, palette.seaSoft, 0.9) : palette.seaSoft);
     ctx.fill();
@@ -619,7 +617,7 @@ export function bedPainter(look: PaintLook): Painter {
 export function cutOffPainter(look: PaintLook): Painter {
   return (ctx, w, h) => {
     const { m, palette } = look;
-    const line = m.stroke + (look.highContrast ? Math.round(m.dpr) : 0);
+    const line = m.stroke;
     const inset = m.gap / 2 + line / 2 + Math.round(m.dpr * 2);
     const side = w - 2 * inset;
     const radius = Math.max(0, m.radius - line);
@@ -778,6 +776,18 @@ export function paintSwell(ctx: CanvasRenderingContext2D, w: number, h: number, 
   ]);
   ctx.fillRect(-w / 2, -w / 2, w, w);
   ctx.restore();
+}
+
+/**
+ * Plain sea that thins out from left to right. Laid over one end of a swell band (and mirrored
+ * over the other), it lets the band fade away before the side of the stage.
+ */
+export function paintSeaVeil(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Palette): void {
+  ctx.clearRect(0, 0, w, h);
+  const fade = ctx.createLinearGradient(0, 0, w, 0);
+  for (const [at, keep] of EDGE_FADE_STOPS) fade.addColorStop(at, rgba(palette.sea, 1 - keep));
+  ctx.fillStyle = fade;
+  ctx.fillRect(0, 0, w, h);
 }
 
 // --- The glow under the line -----------------------------------------------------------------------

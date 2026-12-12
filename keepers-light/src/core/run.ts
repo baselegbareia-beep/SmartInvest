@@ -13,6 +13,7 @@ import type { Level } from './types';
  *              A backward drag ends when the line next grows or the finger lifts (endDrag).
  *              A slip of the finger is forgiven: taking back the tile just drawn within
  *              SLIP_GRACE_MS is not an undo (callers pass the time of each step and undo for this).
+ *              A board forgives FORGIVEN_SLIPS of them; after that a quick step back counts like any other.
  *  - attempts: 1, plus one each time the line is sent all the way back to the keeper.
  *  - stars:    3 for a clean line (no undo, no hint), 2 for at most three undos and no hint, else 1.
  */
@@ -28,6 +29,12 @@ export const CLEAN_LINE_MAX_UNDOS_FOR_TWO_STARS = 3;
 /** A tile taken back this soon after it was drawn is a slip of the finger, not a decision. */
 export const SLIP_GRACE_MS = 800;
 
+/**
+ * How many slips one board forgives. Without a limit, drawing a tile and taking it straight back
+ * would be a free look ahead, as often as the player liked, on the way to three stars.
+ */
+export const FORGIVEN_SLIPS = 3;
+
 export class LevelRun {
   readonly level: Level;
   readonly board: Board;
@@ -39,6 +46,8 @@ export class LevelRun {
   attempts = 1;
   /** Milliseconds of play between the first move and completion, while the game was visible. */
   activeMs = 0;
+  /** Slips of the finger forgiven so far on this board. */
+  slips = 0;
 
   /** True while a backward drag that has already been counted is still going on. */
   private dragBackOpen = false;
@@ -56,6 +65,8 @@ export class LevelRun {
       this.hints = snapshot.hints;
       this.attempts = Math.max(1, snapshot.attempts);
       this.activeMs = snapshot.activeMs;
+      const slips = snapshot.slips;
+      this.slips = typeof slips === 'number' && slips > 0 ? Math.floor(slips) : 0;
     }
   }
 
@@ -116,7 +127,8 @@ export class LevelRun {
   /**
    * Step back one tile. Returns null when there is nothing to undo or the level is complete.
    * With `atMs`, taking back the tile just drawn within SLIP_GRACE_MS is a slip: it is not
-   * counted as an undo and does not start a new attempt. Only that one tile is forgiven.
+   * counted as an undo and does not start a new attempt. Only that one tile is forgiven, and only
+   * FORGIVEN_SLIPS times on one board.
    */
   undo(source: UndoSource, atMs?: number): PopEffects | null {
     if (this.complete) return null;
@@ -124,7 +136,9 @@ export class LevelRun {
     this.lastStepAt = null;
     const popped = this.line.pop();
     if (!popped) return null;
-    if (atMs !== undefined && drawnAt !== null && atMs >= drawnAt && atMs - drawnAt <= SLIP_GRACE_MS) {
+    const quick = atMs !== undefined && drawnAt !== null && atMs >= drawnAt && atMs - drawnAt <= SLIP_GRACE_MS;
+    if (quick && this.slips < FORGIVEN_SLIPS) {
+      this.slips++;
       this.dragBackOpen = false;
       return popped;
     }
@@ -197,6 +211,7 @@ export class LevelRun {
       attempts: this.attempts,
       moves: this.moves,
       activeMs: Math.round(this.activeMs),
+      ...(this.slips > 0 ? { slips: this.slips } : {}),
     };
   }
 

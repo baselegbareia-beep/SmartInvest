@@ -122,6 +122,31 @@ export const SAMPLES = {
       2, 1,
     ],
   }),
+
+  /**
+   * A full 6 x 7 board for cutting tiles off. Drag east from the keeper along its row (24 to 29)
+   * and step south (35): the four rows above, 24 tiles, can no longer be reached. Among them are
+   * lanterns, mirrors, bridges and fog, to see that all of them stay readable on a cut-off tile.
+   */
+  cut: level('sample-cut', ['######', '######', '######', '######', 'K#####', '######', '######'], {
+    lanterns: [39, 21, 14, 3, 33],
+    mirrors: [
+      { cell: 12, kind: '/' },
+      { cell: 17, kind: '/' },
+      { cell: 6, kind: '\\' },
+    ],
+    bridges: [
+      { cell: 20, axis: 'h' },
+      { cell: 15, axis: 'h' },
+      { cell: 9, axis: 'h' },
+      { cell: 2, axis: 'h' },
+    ],
+    fog: [15, 16, 7, 8],
+    solution: [
+      24, 30, 36, 37, 38, 39, 40, 41, 35, 34, 33, 32, 31, 25, 26, 27, 28, 29, 23, 22, 21, 20, 19, 18, 12, 13, 14, 15, 16, 17, 11, 10, 9, 8, 7, 6, 0,
+      1, 2, 3, 4, 5,
+    ],
+  }),
 } satisfies Record<string, Level>;
 
 export type SampleName = keyof typeof SAMPLES;

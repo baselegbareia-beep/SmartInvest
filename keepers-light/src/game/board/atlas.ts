@@ -71,6 +71,8 @@ export const FRAME = {
   glint: 'glint',
 } as const;
 
+/** Radius of a lantern's ripple as it is painted, in tiles. */
+export const RIPPLE_RADIUS = 0.44;
 /** Length in pixels of the strip frames the scene stretches into line segments. */
 export const STRIP_LENGTH = 16;
 /** Size in pixels of the mist frame; it is always shown stretched. */
@@ -136,7 +138,7 @@ function plan(spec: AtlasSpec): FramePlan[] {
     { name: FRAME.ghost, w: even(t * 0.66 + 6), h: even(t * 0.66 + 6), paint: ghostPainter(look) },
     { name: FRAME.trail, w: 32, h: 32, paint: puffPainter(palette.fog, 0.9) },
     { name: FRAME.backRing, w: t, h: t, paint: circlePainter(look, palette.fog, 0.4, true) },
-    { name: FRAME.ripple, w: t, h: t, paint: circlePainter(look, spec.glass, 0.44, false) },
+    { name: FRAME.ripple, w: t, h: t, paint: circlePainter(look, spec.glass, RIPPLE_RADIUS, false) },
   ];
   if (spec.highContrast) {
     const rim = m.line + 2 * edgeWidth(m);
