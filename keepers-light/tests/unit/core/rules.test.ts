@@ -283,6 +283,85 @@ describe('fog', () => {
   });
 });
 
+describe('stranded tiles', () => {
+  /** Can the line still be finished? Plain exhaustive search. */
+  function finishable(line: Line): boolean {
+    if (line.isComplete()) return true;
+    for (const to of line.legalMoves()) {
+      line.push(to);
+      const yes = finishable(line);
+      line.pop();
+      if (yes) return true;
+    }
+    return false;
+  }
+
+  it('are the uncovered tiles the line has cut off from its head, in cell order', () => {
+    //  K . .    0 1 2
+    //  . . .    3 4 5
+    //  . . .    6 7 8
+    const line = lineOn(['K..', '...', '...']);
+    expect(line.stranded()).toEqual([]);
+    walk(line, [1, 0], [1, 1], [1, 2]);
+    // Both sides still touch the head: the line is lost, but nothing is cut off yet.
+    expect(line.stranded()).toEqual([]);
+    walk(line, [2, 2]);
+    expect(line.stranded()).toEqual([3, 6]);
+    line.pop();
+    expect(line.stranded()).toEqual([]);
+    walk(line, [0, 2]);
+    expect(line.stranded()).toEqual([2, 5, 8]);
+  });
+
+  it('are none on a complete line and none on a line that is merely stuck beside its last tiles', () => {
+    const done = lineOn(['K.', '..']);
+    walk(done, [1, 0], [1, 1], [0, 1]);
+    expect(done.stranded()).toEqual([]);
+    const stuck = lineOn(['K..', '...']);
+    walk(stuck, [1, 0], [1, 1], [0, 1]);
+    expect(stuck.isStuck()).toBe(true);
+    expect(stuck.stranded()).toEqual([2, 5]);
+  });
+
+  it('look at covered tiles and sea only: fog, mirrors and bridges cut nothing off', () => {
+    const foggy = lineOn(['K..', '..o'], [1, 2]);
+    expect(foggy.stranded()).toEqual([]);
+    const mirrored = lineOn(['K/.', '...']);
+    walk(mirrored, [1, 0]);
+    // The mirror turns the line north, into the sea: it is stuck, yet no tile is cut off from its head.
+    expect(mirrored.isStuck()).toBe(true);
+    expect(mirrored.stranded()).toEqual([]);
+  });
+
+  it('are a certain "no": a line with stranded tiles can never be finished', () => {
+    const boards = [
+      ['K...', '....', '....'],
+      ['.K..', '..~.', '....', '.~..'],
+      ['..o.', '.K/.', '....'],
+      ['K.=.', '....', '.o..'],
+    ];
+    let seen = 0;
+    for (const rows of boards) {
+      const line = lineOn(rows);
+      const explore = (depth: number): void => {
+        if (line.stranded().length > 0) {
+          seen++;
+          expect(finishable(line)).toBe(false);
+          return;
+        }
+        if (depth === 7) return;
+        for (const to of line.legalMoves()) {
+          line.push(to);
+          explore(depth + 1);
+          line.pop();
+        }
+      };
+      explore(0);
+    }
+    expect(seen).toBeGreaterThan(50);
+  });
+});
+
 describe('stuck detection, replay and isSolution', () => {
   it('a line with no legal move is stuck unless the board is complete', () => {
     const line = lineOn(['K..', '...']);

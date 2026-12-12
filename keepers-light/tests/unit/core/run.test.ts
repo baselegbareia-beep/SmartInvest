@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CLEAN_LINE_MAX_UNDOS_FOR_TWO_STARS, LevelRun } from '../../../src/core/run';
+import { CLEAN_LINE_MAX_UNDOS_FOR_TWO_STARS, LevelRun, SLIP_GRACE_MS } from '../../../src/core/run';
 import { drawn } from './helpers';
 
 //  K . .      cells 0 1 2
@@ -123,6 +123,77 @@ describe('LevelRun undo counting', () => {
     const run = new LevelRun(level);
     expect(run.undo('button')).toBeNull();
     expect(run.undos).toBe(0);
+  });
+});
+
+describe('LevelRun slips of the finger', () => {
+  it('forgives taking back the tile just drawn within the grace time: no undo, no new attempt, still three stars', () => {
+    const run = new LevelRun(level);
+    expect(run.step(1, 1000).ok).toBe(true);
+    expect(run.undo('drag', 1000 + SLIP_GRACE_MS)).toMatchObject({ cell: 1 });
+    expect([run.undos, run.attempts, run.moves]).toEqual([0, 1, 1]);
+    expect(run.line.path).toEqual([0]);
+    expect(run.stars()).toBe(3);
+  });
+
+  it('counts the undo once the grace time has passed', () => {
+    const run = new LevelRun(level);
+    run.step(1, 1000);
+    run.undo('drag', 1000 + SLIP_GRACE_MS + 1);
+    expect([run.undos, run.attempts]).toEqual([1, 2]);
+  });
+
+  it('forgives only the newest tile: the next step back counts', () => {
+    const run = new LevelRun(level);
+    run.step(1, 1000);
+    run.step(2, 1100);
+    run.undo('drag', 1200);
+    expect(run.undos).toBe(0);
+    run.undo('drag', 1250);
+    expect(run.undos).toBe(1);
+    expect(run.line.path).toEqual([0]);
+  });
+
+  it('forgives a slip from any source, and a slip ends an open backward drag', () => {
+    const run = new LevelRun(level);
+    runThrough(run, [1, 2, 5]);
+    run.undo('drag');
+    expect(run.undos).toBe(1);
+    run.step(5, 2000);
+    run.undo('button', 2100);
+    expect(run.undos).toBe(1);
+    run.step(5, 3000);
+    run.undo('drag', 3100);
+    run.undo('drag', 3200);
+    expect(run.undos).toBe(2);
+  });
+
+  it('forgives nothing when either time is missing or the clock ran backwards', () => {
+    const untimedStep = new LevelRun(level);
+    untimedStep.step(1);
+    untimedStep.undo('button', 5);
+    expect(untimedStep.undos).toBe(1);
+
+    const untimedUndo = new LevelRun(level);
+    untimedUndo.step(1, 1000);
+    untimedUndo.undo('button');
+    expect(untimedUndo.undos).toBe(1);
+
+    const backwards = new LevelRun(level);
+    backwards.step(1, 1000);
+    backwards.undo('button', 900);
+    expect(backwards.undos).toBe(1);
+  });
+
+  it('a tap on an earlier tile is never a slip, and uses up the time of the last step', () => {
+    const run = new LevelRun(level);
+    run.step(1, 1000);
+    run.step(2, 1010);
+    run.step(5, 1020);
+    run.rewindTo(3);
+    expect(run.undos).toBe(1);
+    run.undo('button', 1030);
+    expect(run.undos).toBe(2);
   });
 });
 

@@ -41,6 +41,24 @@ function crazyGamesSdk(): Plugin {
   };
 }
 
+/**
+ * The sandboxed preview is published as a page whose host indexes it by a short description:
+ * a `claude:search` meta tag that must directly follow the title.
+ */
+const PREVIEW_DESCRIPTION =
+  "Keeper's Light is a calm one-line puzzle game for phones. " +
+  'Drag one unbroken line from the keeper over every tile of a small island to light its lanterns; ' +
+  'there is one puzzle each night, an endless Night Watch, and a keeper\u2019s journal that opens a page a day. ' +
+  'Dark sea-blue board with an amber glowing line. Also known as a one-stroke or Hamiltonian path puzzle.';
+
+function previewDescription(): Plugin {
+  return {
+    name: 'kl-preview-description',
+    transformIndexHtml: (html) =>
+      html.replace('</title>', `</title>\n    <meta name="claude:search" content="${PREVIEW_DESCRIPTION}" />`),
+  };
+}
+
 function pwa(): PluginOption {
   return VitePWA({
     strategies: 'injectManifest',
@@ -101,7 +119,11 @@ export default defineConfig(({ mode }) => {
   return {
     base: './',
     define,
-    plugins: [platform === 'web' ? pwa() : null, platform === 'crazygames' ? crazyGamesSdk() : null],
+    plugins: [
+      platform === 'web' ? pwa() : null,
+      platform === 'crazygames' ? crazyGamesSdk() : null,
+      platform === 'artifact' ? previewDescription() : null,
+    ],
     build: {
       target: 'es2022',
       outDir: OUT_DIR[platform] ?? 'dist',

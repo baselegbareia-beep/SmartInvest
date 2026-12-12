@@ -1,0 +1,92 @@
+import type { LoggedEvent } from '../contracts/events';
+import type { ComputeHint, LevelSource } from '../contracts/levels';
+import type { SaveData } from '../contracts/save';
+import type { Services } from '../contracts/services';
+import type { Level } from '../core/types';
+import type { GameView } from '../game/contract';
+import type { SaveStore } from '../meta/save';
+import type { AppState, AppStore, Dispatch } from './state';
+
+/**
+ * What the controller needs from outside itself. Everything arrives as a dependency, so the
+ * controller runs in plain Node with fakes; src/main.ts supplies the real things.
+ */
+
+/**
+ * The few browser features the controller uses directly. Every method must be safe where the
+ * feature is missing or refused (sandboxed frames, old browsers): report failure, never throw.
+ */
+export interface BrowserPort {
+  /**
+   * The system share sheet. 'cancelled': the player closed it, which is a choice, not a failure.
+   * 'failed': there is none here, or it refused.
+   */
+  share(text: string): Promise<'shared' | 'cancelled' | 'failed'>;
+  /** Copy text to the clipboard. False when the browser would not. */
+  copy(text: string): Promise<boolean>;
+  /** Hand a file to the player. Must be called inside a tap. False when it could not be offered. */
+  download(file: Blob, filename: string): boolean;
+  /** Remove the `watch-<code>` part of the address, so a reload does not replay the challenge. */
+  clearChallengeLink(): void;
+  /** The device's "reduce motion" preference. */
+  prefersReducedMotion(): boolean;
+  /** True when a service worker controls the page: this visit was served from the cache. */
+  servedByWorker(): boolean;
+}
+
+/** Timers and a stopwatch, so tests can run a session without waiting. */
+export interface Timers {
+  /** Monotonic milliseconds since the page was opened (performance.now()). For measuring, never for dates. */
+  now(): number;
+  /** Run once after `ms`. Returns a function that cancels it. */
+  after(run: () => void, ms: number): () => void;
+  /** Run every `ms`. Returns a function that stops it. */
+  every(run: () => void, ms: number): () => void;
+}
+
+export interface AppDeps {
+  services: Services;
+  saves: SaveStore;
+  levels: LevelSource;
+  computeHint: ComputeHint;
+  port: BrowserPort;
+  timers: Timers;
+  /** This session, as counted by noteSessionStart before the services were created. */
+  session: { session: number; daysSinceInstall: number };
+}
+
+/** The hook the end-to-end tests drive the game through (DESIGN.md section 10). */
+export interface TestApi {
+  /** Resolves when the first board is on screen. */
+  readonly ready: Promise<void>;
+  state(): AppState;
+  /** The board on screen, or null on a tab without one. */
+  level(): Level | null;
+  /** The line on that board, keeper first. */
+  path(): number[];
+  /** Centre of a tile in client coordinates. */
+  cellCenter(cell: number): { x: number; y: number } | null;
+  events(): LoggedEvent[];
+  /** Move the game clock by whole days from the real date, then apply the new-night rules. */
+  setDayOffset(days: number): void;
+  /** Finish the board on screen with its reference solution. */
+  solve(): void;
+  /** A copy of the save as it is now. */
+  save(): SaveData;
+}
+
+export type Shortcut = 'undo' | 'restart' | 'hint';
+
+export interface App extends AppStore {
+  readonly dispatch: Dispatch;
+  /** Attach the canvas. The first board is loaded as soon as the view reports `ready`. */
+  start(view: GameView): void;
+  /** Z, Backspace, R and H. Ignored unless that control is on screen and enabled, and no sheet is open. */
+  shortcut(key: Shortcut): void;
+  /** The backquote key in debug mode: show or hide the debug panel. */
+  pageHidden(): void;
+  pageVisible(): void;
+  reportError(message: string, where: string): void;
+  testApi(): TestApi;
+  destroy(): void;
+}

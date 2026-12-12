@@ -14,7 +14,7 @@ import type { Hint } from './types';
  * hint falls back to the reference solution: keep the part of the line that follows it.
  */
 
-/** Positions the solver may visit for one hint, all searches together (about 40 ms here at worst). */
+/** Positions the solver may visit for one hint, all searches together (about 25 ms here at worst). */
 const HINT_NODE_BUDGET = 60_000;
 
 function copyOf(run: LevelRun, length: number): Line {

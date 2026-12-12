@@ -1,0 +1,139 @@
+# Keeper's Light
+
+A daily one-line puzzle for phones. One thumb draws one unbroken line from the keeper over every
+tile of a small island; lanterns light as the line passes. One puzzle a night, the same for
+everyone, harder from Monday to Sunday. An endless Night Watch for "one more". A keeper's journal
+that opens a page for every night you light, and an island that gains a lit house with it.
+
+Built from the plan "an evidence-based plan for a simple, legitimately 'addictive' mobile game":
+Phaser 4 + TypeScript + Vite, shipped as an installable web app (PWA). No server, no accounts,
+nothing for sale. Every picture and sound is made in code.
+
+- `docs/DESIGN.md` is the rulebook: rules of the puzzle, every flow, every analytics event.
+- `CLAUDE.md` holds the working rules for anyone (or any assistant) changing the code.
+- `LICENSES.md` lists every third-party package and font, and states how the art and sound are made.
+
+## Run it
+
+```
+npm install
+npm run dev            # http://localhost:5173
+```
+
+Useful addresses while developing:
+
+- `/#debug` opens a debug panel in the More tab (move the clock a day, light the current board,
+  unlock everything, see the last analytics events).
+- `/?e2e=1` exposes `window.__kl` for tests (see DESIGN.md section 10).
+- `/#watch-<code>` opens a friend's Night Watch challenge.
+
+## Check it
+
+```
+npm run typecheck      # TypeScript 7
+npm test               # unit tests (vitest, plain Node)
+npm run test:e2e       # end-to-end tests in Chromium (Playwright); builds the game first
+npm run size           # size budget of dist/
+```
+
+The generator is never changed without its tests: `tests/unit/core` proves that every generated
+board is solvable by an independent solver and that the same seed gives the same board.
+
+## Build it
+
+| Command | Output | For |
+|---|---|---|
+| `npm run build` | `dist/` | the web: an installable PWA with a service worker, playable offline |
+| `npm run build:crazygames` | `dist-crazygames/` | the CrazyGames portal: SDK script tag, no service worker |
+| `npm run build:artifact` | `dist-artifact/` | sandboxed frames and strict hosts: no service worker, no outside address at all |
+
+Every path in a build is relative, so a build can be served from any folder. For itch.io, zip the
+contents of `dist-artifact/` (or `dist/`) with `index.html` at the top level.
+
+### Build variables (all optional)
+
+Copy `.env.example` to `.env.local`. No key is ever committed.
+
+| Variable | Effect |
+|---|---|
+| `VITE_PUBLIC_URL` | the public address used in share links and the reminder calendar entry |
+| `VITE_POSTHOG_KEY`, `VITE_POSTHOG_HOST` | send anonymous play statistics to PostHog (loaded only when set) |
+| `VITE_GA_GAME_KEY`, `VITE_GA_SECRET_KEY` | send them to GameAnalytics (loaded only when both are set) |
+| `VITE_REMOTE_CONFIG_URL` | a static JSON file of tunable overrides and experiment switches; applies from the next session |
+
+Without keys the game sends nothing anywhere. With keys it sends the events declared in
+`src/contracts/events.ts` and nothing that identifies a person; the player can switch statistics
+off in More, and the browser's Global Privacy Control signal switches them off too.
+
+## The daily puzzle and the calendar
+
+Night 1 is the UTC day of `GAME.launchEpochUtcMs` in `src/config/game.ts`, which must be a Monday.
+`src/data/dailies.json` holds the pre-generated puzzles of nights 1 to 400, so every player gets
+the same board whatever version they run.
+
+**Before a public launch:** set the epoch to the Monday of launch week, then
+`npm run gen:dailies` and commit the file. **After launch** published nights must never change:
+only append (`npm run gen:dailies -- --extend`). If the generator's output changes for an existing
+seed, bump `GAME.generatorVersion` (see CLAUDE.md, "Changing the generator").
+
+## Experiments and tuning
+
+`src/config/tunables.ts` holds every number worth tuning; `src/config/experiments.ts` holds the
+plan's seven A/B experiments (first-night script, juice, difficulty curve, Night Watch access,
+journal page or lantern only, share wording, streak or none). All ship **disabled**: every player
+gets the control. Switch one on through the remote config file:
+
+```json
+{ "experiments": { "juice": { "enabled": true, "weights": { "full": 50, "minimal": 50 } } },
+  "tunables": { "watch.rareLanternChance": 0.2 } }
+```
+
+A player's variant is a stable hash of a random local id and the experiment key, kept in the
+save; every event carries the variants, and `experiment_exposure` fires once per session.
+
+## Where things are
+
+```
+src/core      rules, run, generator, solver, difficulty, hints, level data access (pure)
+src/meta      save, calendar, streak, progress, share text, stats, wellbeing (pure)
+src/services  storage, clock, analytics, remote config, platform, reminders, sound, haptics
+src/game      the Phaser canvas: board scene, island scene (contract.ts is the seam)
+src/ui        the DOM interface: renders AppState, emits Intents
+src/app       the controller: flows, state, wiring (state.ts is the seam)
+src/content   journal, discovery notes, lamp glass, strings
+src/config    fixed facts, tunables, experiments
+src/data      generated dailies and the 20 hand-checked boards (JSON)
+tests/unit    vitest          tests/e2e   Playwright
+```
+
+## What this build does not do (on purpose, or not yet)
+
+- **Reminders are honest about the web.** A website without a server cannot schedule an exact
+  notification. Where the browser grants Periodic Background Sync (an installed Chromium PWA) the
+  game asks for a daily wake-up, which may arrive late or not at all; elsewhere it offers a daily
+  calendar entry instead. Exact reminders arrive with the store wrapper (Capacitor), which the plan
+  schedules after the web launch.
+- **Sound is synthesised**, not sampled. The plan suggested CC0 sample libraries with a licence
+  log; synthesis keeps the build free of audio files, lets every lantern ring one step higher than
+  the last, and leaves nothing to license. `src/services/sfx.ts` is the only file to change if
+  samples are wanted later (log each file in `LICENSES.md`).
+- **Nothing is sold.** The plan defers monetisation until the retention gates are met.
+- **One chapter is written** (a prologue and 28 pages). After night 28 the puzzles go on and the
+  journal says that the next chapter is not written yet.
+- **No server**: no accounts, no cloud save, no global leaderboard. Sharing is a text and a link.
+
+## Launch checklist
+
+1. Move `GAME.launchEpochUtcMs` to launch Monday; regenerate and commit the dailies.
+2. Create the analytics projects, put the keys in the host's build variables, and check that the
+   27 planned events arrive (the debug panel shows what is sent).
+3. Host the remote config JSON (any static host) and set `VITE_REMOTE_CONFIG_URL`.
+4. `npm run typecheck && npm test && npm run test:e2e && npm run build && npm run size`.
+5. Try the build on a cheap Android phone and an iPhone: first board in under three seconds,
+   smooth dragging, sound after the first touch, install to the home screen, play offline.
+6. CrazyGames: `npm run build:crazygames`, test with the portal's SDK QA tool, then submit to
+   Basic Launch. The SDK calls live in `src/services/platform/crazygames.ts`; check them against
+   the current SDK documentation before submitting.
+7. itch.io: upload the zipped `dist-artifact/` as an HTML5 game, portrait, 390 x 844 or "mobile friendly".
+8. Decision gates from the plan (organic players): continue if D1 >= 28% and D7 >= 7%; change
+   direction if D1 < 15% after two rounds of improvement.

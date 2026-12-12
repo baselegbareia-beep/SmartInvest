@@ -1,0 +1,330 @@
+import { GAME } from '../config/game';
+import type { ReminderCapability } from '../contracts/services';
+import type { Stars } from '../contracts/save';
+import type { Dir } from '../core/types';
+import { CHAPTER_ONE } from './journal';
+
+/**
+ * Every player-facing sentence that is not part of the journal, the discovery notes or the lamp
+ * glass list. The app (src/app) picks from here; the interface (src/ui) shows what it is given.
+ *
+ * House style: calm, plain, brief. No exclamation marks, no urgency, no guilt. A time is only
+ * ever information ("the next one arrives at 00:00 UTC"), never pressure.
+ */
+
+// --- Small words ------------------------------------------------------------------------------------
+
+const ORDINALS = [
+  'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth',
+  'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth',
+  'nineteenth', 'twentieth', 'twenty-first', 'twenty-second', 'twenty-third', 'twenty-fourth', 'twenty-fifth',
+  'twenty-sixth', 'twenty-seventh', 'twenty-eighth',
+];
+
+/** 'first' .. 'twenty-eighth', then '29th' and so on. */
+export function ordinal(n: number): string {
+  const word = ORDINALS[n - 1];
+  if (word) return word;
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${suffix}`;
+}
+
+/** '1 night', '5 nights'; '1 try', '3 tries'. */
+export function count(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+const nights = (n: number): string => count(n, 'night', 'nights');
+const freezes = (n: number): string => count(n, 'streak freeze', 'streak freezes');
+
+function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** The way a line leaves a tile, as a thumb sees it. Index is Dir: north, east, south, west. */
+const WAYS: readonly string[] = ['up', 'to the right', 'down', 'to the left'];
+
+/** 'First try · clean line', '3 tries · 2 steps back', '2 tries · 1 step back · 1 hint'. */
+export function resultSummary(result: { attempts: number; undos: number; hints: number }): string {
+  const parts = [result.attempts <= 1 ? 'First try' : count(result.attempts, 'try', 'tries')];
+  if (result.undos === 0 && result.hints === 0) parts.push('clean line');
+  if (result.undos > 0) parts.push(count(result.undos, 'step back', 'steps back'));
+  if (result.hints > 0) parts.push(count(result.hints, 'hint', 'hints'));
+  return parts.join(' · ');
+}
+
+const STAR_WORDS: Record<Stars, string> = { 1: 'One star', 2: 'Two stars', 3: 'Three stars' };
+
+// --- Header -----------------------------------------------------------------------------------------
+
+export const HEADER = {
+  firstNight: 'First night',
+  night: (night: number, weekday: string): string => `Night ${night} · ${weekday}`,
+  /** A puzzle of an earlier night that is still being finished. */
+  lateNight: (night: number, nightsAgo: number): string =>
+    nightsAgo === 1 ? `Night ${night} · last night's puzzle` : `Night ${night} · an earlier night's puzzle`,
+  watch: (n: number): string => `Night Watch · watch ${n}`,
+  watchPlain: 'Night Watch',
+  challenge: "A friend's challenge",
+  journal: "The keeper's journal",
+  island: 'The island',
+  more: 'Collection and settings',
+};
+
+export const STREAK_CHIP = {
+  none: "No streak yet. Light tonight's puzzle to start one.",
+  ended: (best: number): string => `No streak just now. Tonight's puzzle starts a new one. Best: ${nights(best)}.`,
+  resting: (previous: number, best: number): string =>
+    `Your streak of ${nights(previous)} is resting. Light one Night Watch island to carry it on. Best: ${nights(best)}.`,
+  live: (current: number, ready: number, best: number): string =>
+    `${capital(nights(current))} in a row. ${ready === 0 ? 'No streak freeze ready' : `${capital(freezes(ready))} ready`}. Best: ${nights(best)}.`,
+};
+
+// --- The play screen --------------------------------------------------------------------------------
+
+export const CONTROLS = {
+  undo: 'Undo',
+  restart: 'Restart',
+  hint: 'Hint',
+  share: (wording: 'a' | 'b'): string => (wording === 'b' ? 'Send to a friend' : 'Share result'),
+  goWatch: 'Night Watch',
+  goTonight: "Go to tonight's puzzle",
+  nextWatch: 'Next watch',
+  ownWatch: 'On to your own watch',
+  challengeFriend: 'Challenge a friend',
+  skip: 'Skip',
+};
+
+export const CAPTIONS = {
+  stuck: 'No way on from here. Step back a tile or two.',
+  /** The third first-night board, where the Undo button has just appeared. */
+  stuckFirstNight: 'No way on from here. Undo takes a step back, as often as you like.',
+  mirror: (must: Dir | null): string =>
+    must === null ? 'A mirror turns the line. It cannot go straight on.' : `A mirror turns the line. From here it goes ${WAYS[must]}.`,
+  bridgeExit: (must: Dir | null): string =>
+    must === null ? 'A bridge is crossed straight on, end to end.' : `A bridge is crossed straight on. From here the line goes ${WAYS[must]}.`,
+  bridgeSide: 'A bridge can only be stepped onto from one of its ends.',
+  fog: 'Fog. Light the lantern beside it first.',
+  hintForward: 'Follow the glow.',
+  hintStepBack: 'This line cannot be finished from here. Step back to the marked tile.',
+  loadingWatch: 'Charting the next island.',
+};
+
+export const TONIGHT = {
+  done: "Tonight's island is lit. That is all for tonight.",
+};
+
+export const WATCH = {
+  lockedTitle: "Night Watch opens after tonight's puzzle",
+  lockedBody: "Light tonight's island first. The watch will be here when you are done.",
+  result: (stars: Stars, result: { undos: number; hints: number }, watchNumber: number): string => {
+    const how =
+      stars === 3
+        ? 'Clean line.'
+        : result.hints > 0
+          ? `Lit with ${count(result.hints, 'hint', 'hints')}.`
+          : `Lit with ${count(result.undos, 'step back', 'steps back')}.`;
+    return `${how} Watch ${watchNumber} kept.`;
+  },
+  challengeResult: "Your friend's island is lit.",
+};
+
+// --- Toasts -----------------------------------------------------------------------------------------
+
+export const TOASTS = {
+  freezeUsed: (missed: number, streak: number): string =>
+    missed === 1
+      ? `You were away for a night. A streak freeze kept your ${nights(streak)}.`
+      : `You were away for ${missed} nights. Streak freezes kept your ${nights(streak)}.`,
+  newNight: "A new night has begun. Tonight's puzzle is ready.",
+  newNightKept: 'A new night has begun. This puzzle still counts for its own night.',
+  nowTonight: (night: number): string => `Now for tonight: night ${night}.`,
+  challengeUnreadable: 'That challenge link could not be read, so the game opened as usual.',
+  challengeWaiting: 'A friend sent you an island. It is waiting in Night Watch.',
+  copied: 'Copied. Paste it wherever you like.',
+  rareGlass: (name: string): string => `A rare lantern. Its glass is yours now: ${name}. You can wear it in More.`,
+  streakMended: (streak: number): string => `Your streak is mended: ${nights(streak)}. Tonight's puzzle carries it on.`,
+  streakFresh: (best: number): string => `A fresh start. Your best of ${nights(best)} stays on record.`,
+  reminderSet: (time: string): string => `A reminder is set for ${time}. The browser decides the exact moment.`,
+  reminderExact: (time: string): string => `A reminder is set for ${time}.`,
+  reminderOff: 'Reminders are off.',
+  reminderDenied: 'The browser did not allow notifications, so no reminder was set.',
+  reminderUnsupported: 'Reminders could not be set up in this browser.',
+  calendarSaved: 'The calendar entry was saved. Open the file to add it to your calendar.',
+  calendarFailed: 'The calendar file could not be saved here.',
+  surveyThanks: 'Thank you. That helps.',
+  surveyNo: 'Thank you for saying so. Reminders can be switched off in More, and a night away never costs you anything.',
+  breakNote: (minutes: number): string =>
+    `You have been playing for ${count(minutes, 'minute', 'minutes')}. The islands will keep, if you would like a rest.`,
+  updateReady: 'A new version is ready.',
+  updateAction: 'Reload',
+  installed: `Installed. ${GAME.title} is on your home screen.`,
+  erased: 'Progress erased. A new first night begins.',
+  newerSave: 'This device holds a save from a newer version of the game. It was set aside and a new one started.',
+};
+
+// --- Sheets -----------------------------------------------------------------------------------------
+
+export const PROLOGUE_SHEET = {
+  title: "The keeper's journal",
+  pageLabel: 'First page',
+  oneMoreNight: 'One more night',
+  friendsIsland: "Open your friend's island",
+  tomorrow: 'Continue tomorrow',
+  /** The lantern-only arm shows no story, so the first-night sheet makes no promise of pages. */
+  plainLabel: 'First night',
+  plainText: `Three islands lit. Every night there is one new island, the same for everyone, and each one you light keeps a house alight on ${CHAPTER_ONE.island}. Would you like tonight's?`,
+};
+
+export const DAILY_DONE = {
+  title: (night: number): string => `Night ${night} is lit`,
+  streakFirst: 'The first night of a new streak.',
+  streakRow: (current: number): string => `${capital(nights(current))} in a row.`,
+  streakUnchanged: (current: number): string => `Your streak stays at ${nights(current)}.`,
+  freezeEarned: 'A streak freeze has been earned back.',
+  house: (house: number): string => `The ${ordinal(house)} house on ${CHAPTER_ONE.island} is lit.`,
+  housesAllLit: `Every house on ${CHAPTER_ONE.island} is already lit.`,
+  pageLabel: (n: number): string => `Page ${n}`,
+  glass: (name: string): string => `New lamp glass: ${name}. You can wear it in More.`,
+  watchOffer: 'One more night in Night Watch',
+  done: 'Done for today',
+  closing: (countdown: string): string =>
+    `That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, ${countdown}.`,
+  lateDone: 'On to tonight',
+  lateClosing: (night: number): string => `That was night ${night}, and it counts for its own night. Tonight's puzzle is waiting.`,
+};
+
+export const CHALLENGE = {
+  introTitle: "A friend's challenge",
+  introBody:
+    'A friend lit this island and sent it to you. It is the same board they played. Take as long as you like; your own Night Watch is not affected.',
+  introPrimary: 'Play it',
+  doneTitle: "Your friend's island is lit",
+  reply: 'Send your result back',
+  goWatch: 'Go on to Night Watch',
+  close: 'Done',
+};
+
+export const DISCOVERY_SHEET = { primary: 'Begin' };
+
+export const STREAK_REPAIR = {
+  title: 'Your streak is resting',
+  body: (previous: number, best: number): string =>
+    `You were away longer than the streak freezes could cover, so your streak of ${nights(previous)} is resting. ` +
+    `Light one Night Watch island, whenever you like, and it carries on from ${previous}. Or start fresh tonight. ` +
+    `Your best, ${nights(best)}, stays on record either way.`,
+  mend: 'Go to Night Watch',
+  fresh: 'Start fresh',
+};
+
+export const REMINDER = {
+  title: 'A reminder when the puzzle is ready',
+  body:
+    "If you like, the game can tell you once a day that tonight's puzzle is waiting. Nothing else, never after you have lit it, and you can switch it off in More at any time.",
+  accept: (capability: ReminderCapability): string => (capability === 'calendar' ? 'Add to my calendar' : 'Remind me'),
+  decline: 'Not now',
+  /** What the player really gets here, said before any browser dialog. */
+  note: (capability: ReminderCapability): string => {
+    if (capability === 'calendar') {
+      return 'This browser cannot send reminders. Instead, a daily entry at the time you choose is saved as a calendar file, for you to add to your own calendar.';
+    }
+    if (capability === 'best_effort') {
+      return 'Your browser will ask for permission next. On the web a reminder may arrive late, or not at all on some days; it works best with the game installed.';
+    }
+    return 'Your device will ask for permission next.';
+  },
+  /** The same honesty in More, where there is no dialog to announce. */
+  settingsNote: (capability: ReminderCapability): string => {
+    if (capability === 'calendar') {
+      return 'This browser cannot send reminders. You can add a daily entry to your own calendar instead; remove it there whenever you like.';
+    }
+    if (capability === 'best_effort') {
+      return "One reminder a day at most, never after tonight's puzzle is lit. On the web it may arrive late, or not at all on some days; it works best with the game installed.";
+    }
+    return "One reminder a day at most, at the time you choose, never after tonight's puzzle is lit.";
+  },
+  calendarFilename: 'keepers-light-reminder.ics',
+};
+
+export const SURVEY = {
+  question: `Does ${GAME.title} make your day a little better?`,
+  yes: 'Yes',
+  unsure: 'Not sure',
+  no: 'No',
+  skip: 'Skip',
+};
+
+export const SHARE_FALLBACK = {
+  title: 'Copy the text',
+  body: 'Copying was not possible here. Select the text and copy it by hand.',
+  close: 'Done',
+};
+
+// --- Journal ----------------------------------------------------------------------------------------
+
+export const JOURNAL = {
+  prologueLabel: 'Prologue',
+  pageLabel: (n: number): string => `Page ${n}`,
+  season: (lit: number, total: number): string => `${lit} of ${total} houses lit`,
+  teaserTonight: "The next page opens when tonight's puzzle is lit.",
+  teaserTomorrow: "The next page opens when tomorrow night's puzzle is lit.",
+  emptyBeforeFirstNight: 'The journal is still shut. Its first page opens when the first night is done.',
+  emptyNoStory: 'No pages are being added to the journal for now. Each night you light still keeps a house alight on the island.',
+};
+
+// --- Island -----------------------------------------------------------------------------------------
+
+export const ISLAND = {
+  captionNone: `Every night you light keeps one house on ${CHAPTER_ONE.island} alight. The first house is waiting.`,
+  /** After "Continue tomorrow" on the first night. */
+  captionFirstNight: `Every night you light keeps one house on ${CHAPTER_ONE.island} alight. Tonight's puzzle waits in the Tonight tab, for whenever you like.`,
+  caption: (lit: number): string => `${capital(count(lit, 'house', 'houses'))} lit. Tap a lit house to see its night.`,
+  captionAll: `Every house on ${CHAPTER_ONE.island} is lit, and the tower with them.`,
+  houseTitle: (house: number): string => `The ${ordinal(house)} house`,
+  houseLit: (result: { night: number; stars: Stars; attempts: number }): string =>
+    `Lit on night ${result.night}. ${STAR_WORDS[result.stars]}, ${result.attempts <= 1 ? 'on the first try' : `in ${result.attempts} tries`}.`,
+  houseLitNoRecord: 'Lit. The night that lit it is no longer on record.',
+  houseDark: 'Dark for now. It waits for its light: each night you light keeps one more house alight.',
+};
+
+// --- More -------------------------------------------------------------------------------------------
+
+export const MORE = {
+  collectionNote: 'Lamp glass changes the colour of your line and nothing else. It is found by playing; none of it can be bought.',
+  toggles: {
+    sound: { label: 'Sound', help: 'Bells for lanterns, soft steps for tiles.' },
+    ambience: { label: 'Sea ambience', help: 'A quiet wash of waves under the game.' },
+    haptics: { label: 'Haptics', help: 'A light tap on each step, where the device allows it.' },
+    contrast: { label: 'High contrast', help: 'Brighter marks and stronger outlines.' },
+    text_size: { label: 'Large text', help: 'Larger type everywhere.' },
+    reduce_motion: { label: 'Reduce motion', help: 'No shake, particles or slow motion.' },
+    analytics: { label: 'Anonymous statistics', help: 'Counts of what happens in the game. Never anything about you.' },
+  },
+  howToPlay: [
+    'Drag one unbroken line from the keeper over every tile. Lanterns light as the line passes.',
+    'The line moves up, down, left or right. It never crosses itself, and it may end anywhere.',
+    'Undo, restart and hints are always free. Three stars for a clean line, two for at most three steps back, one for a lit island.',
+  ],
+  keyboard: 'Keyboard: the arrow keys or W, A, S and D draw the line. Z or Backspace steps back, R restarts, H shows a hint.',
+  privacyDevice: 'There are no accounts. Your progress stays on this device and is never sent anywhere.',
+  privacyStatistics:
+    'Anonymous statistics are counts of what happens in the game: boards started and finished, hints, settings changed, and a random number that stands for this copy of the game. With them go the kind of device and browser, screen size, language and time zone. Never a name, a contact or a location.',
+  privacySwitch:
+    'You can switch them off above at any time. A browser that sends the Global Privacy Control signal is treated as having switched them off.',
+  privacyNothingSent: 'This copy of the game sends nothing at all: the counts it keeps for the debug view never leave this browser.',
+  privacyReminders: 'Reminders are off unless you turn them on.',
+  privacyNothingForSale: 'Nothing is for sale, and nothing random can ever be bought.',
+  credits: [
+    `${GAME.title} is made in code: every picture is drawn and every sound is synthesised as you play. There are no image files and no audio files.`,
+    'Built with Phaser 4 and lit-html. Type: Fraunces and Figtree, under the SIL Open Font License.',
+  ],
+  version: `Version ${GAME.version}`,
+};
+
+// --- Debug panel (never shown in normal play) ----------------------------------------------------------
+
+export const DEBUG = {
+  noLevel: 'no board',
+  noVariants: 'no experiment enabled',
+};

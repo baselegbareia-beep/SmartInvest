@@ -119,7 +119,7 @@ function plan(spec: AtlasSpec): FramePlan[] {
     { name: FRAME.lantern, w: t, h: t, paint: lanternPainter(look) },
     { name: FRAME.mirror, w: t, h: t, paint: mirrorPainter(look) },
     { name: FRAME.head, w: headSize(m), h: headSize(m), paint: headPainter(look) },
-    { name: FRAME.chevron, w: even(t * 0.34), h: even(t * 0.34), paint: chevronPainter(look) },
+    { name: FRAME.chevron, w: even(t * 0.4), h: even(t * 0.4), paint: chevronPainter(look) },
     { name: FRAME.glow, w: GLOW_PX, h: GLOW_PX, paint: glowPainter(spec.glass, spec.highContrast) },
     { name: FRAME.fog, w: t, h: t, paint: fogPainter(look) },
     { name: FRAME.puff, w: PUFF_PX, h: PUFF_PX, paint: puffPainter(palette.fog, spec.highContrast ? 0.3 : 0.55) },

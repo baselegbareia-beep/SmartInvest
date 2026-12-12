@@ -20,21 +20,20 @@ export interface BoardInputTarget {
   key(dir: Dir, repeat: boolean): boolean;
 }
 
-const KEY_DIRS: Readonly<Record<string, Dir>> = {
-  ArrowUp: 0,
-  ArrowRight: 1,
-  ArrowDown: 2,
-  ArrowLeft: 3,
-  w: 0,
-  d: 1,
-  s: 2,
-  a: 3,
-};
+const KEY_DIRS: ReadonlyMap<string, Dir> = new Map<string, Dir>([
+  ['ArrowUp', 0],
+  ['ArrowRight', 1],
+  ['ArrowDown', 2],
+  ['ArrowLeft', 3],
+  ['w', 0],
+  ['d', 1],
+  ['s', 2],
+  ['a', 3],
+]);
 
 /** The direction an arrow key or W, A, S, D stands for, or null for any other key. */
 export function keyDir(key: string): Dir | null {
-  const dir = KEY_DIRS[key.length === 1 ? key.toLowerCase() : key];
-  return dir === undefined ? null : dir;
+  return KEY_DIRS.get(key.length === 1 ? key.toLowerCase() : key) ?? null;
 }
 
 /** True when a key press belongs to a control that types or acts on keys itself. */

@@ -1,6 +1,5 @@
 import type { Board } from '../../core/rules';
 import type { Dir } from '../../core/types';
-import { DIR_DX, DIR_DY } from '../../core/types';
 import type { Palette } from '../palette';
 import { mix, rgba } from '../shared/color';
 import type { Metrics } from './layout';
@@ -525,31 +524,25 @@ export function chevronPainter(look: PaintLook): Painter {
 }
 
 /**
- * The glow of a lit lantern. The frame stands for an area GLOW_SPAN tiles wide: a soft square that
- * covers the lantern's tile and its eight neighbours (the tiles whose fog it clears), with a
- * brighter heart. Painted small and stretched: it has no detail to lose.
+ * The glow of a lit lantern: light that is strongest on the lantern's own tile and still plain on
+ * its eight neighbours (the tiles whose fog it clears), then fades out over the next half tile.
+ * The frame stands for an area GLOW_SPAN tiles wide. Painted small and stretched: it has no detail
+ * to lose.
  */
-export const GLOW_SPAN = 3.5;
+export const GLOW_SPAN = 4.4;
 export const GLOW_PX = 128;
 
 export function glowPainter(color: number, highContrast: boolean): Painter {
   return (ctx, w, h) => {
-    const cx = w / 2;
-    const cy = h / 2;
     const strength = highContrast ? 0.6 : 1;
-    // The 3 x 3 footprint, feathered by drawing it a few times, each a little smaller.
-    const side = (w * 3) / GLOW_SPAN;
-    const feather = w * 0.055;
-    for (let i = 0; i < 5; i++) {
-      const grow = feather * (1 - i / 2);
-      roundedRect(ctx, cx - side / 2 - grow, cy - side / 2 - grow, side + 2 * grow, side + 2 * grow, w * 0.09 + grow);
-      ctx.fillStyle = rgba(color, 0.03 * strength);
-      ctx.fill();
-    }
-    ctx.fillStyle = radial(ctx, cx, cy, w / 2, [
-      [0, rgba(color, 0.5 * strength)],
-      [0.22, rgba(color, 0.26 * strength)],
-      [0.6, rgba(color, 0.07 * strength)],
+    // Stops are in shares of the radius, which is GLOW_SPAN / 2 tiles: 0.45 is one tile out (the
+    // centre of a side neighbour) and 0.64 is the centre of a corner neighbour.
+    ctx.fillStyle = radial(ctx, w / 2, h / 2, w / 2, [
+      [0, rgba(color, 0.52 * strength)],
+      [0.2, rgba(color, 0.3 * strength)],
+      [0.45, rgba(color, 0.15 * strength)],
+      [0.64, rgba(color, 0.08 * strength)],
+      [0.85, rgba(color, 0.02 * strength)],
       [1, rgba(color, 0)],
     ]);
     ctx.fillRect(0, 0, w, h);
@@ -737,12 +730,7 @@ export function paintLineGlow(
 
 function tracePath(ctx: CanvasRenderingContext2D, points: readonly number[], from: number, to: number): void {
   ctx.beginPath();
-  ctx.moveTo(points[from * 2]!, points[from * 2 + 1]!);
-  if (to - from === 1) ctx.lineTo(points[from * 2]! + 0.01, points[from * 2 + 1]!);
-  for (let i = from + 1; i < to; i++) ctx.lineTo(points[i * 2]!, points[i * 2 + 1]!);
-}
-
-/** Unit vector of a direction, for placing things "one step that way". */
-export function dirVector(dir: Dir): { x: number; y: number } {
-  return { x: DIR_DX[dir]!, y: DIR_DY[dir]! };
+  ctx.moveTo(points[from * 2], points[from * 2 + 1]);
+  if (to - from === 1) ctx.lineTo(points[from * 2] + 0.01, points[from * 2 + 1]);
+  for (let i = from + 1; i < to; i++) ctx.lineTo(points[i * 2], points[i * 2 + 1]);
 }

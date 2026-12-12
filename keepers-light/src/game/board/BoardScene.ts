@@ -8,6 +8,7 @@ import type { Emitter } from '../shared/emitter';
 import { guard } from '../shared/guard';
 import { AtlasCache } from './atlas';
 import { BoardLayer } from './BoardLayer';
+import { cueTime } from './juice';
 import type { BoardLayout } from './layout';
 import { cellCentreX, cellCentreY, computeLayout, sameScale } from './layout';
 import { paintSwell } from './paint';
@@ -31,11 +32,6 @@ export interface StageSize {
   height: number;
   dpr: number;
 }
-
-/** A fast swipe adds several tiles in one pointer sample: their sounds are spread out by this much each. */
-const STAGGER_MS = 28;
-/** No sound trails its step by more than this. */
-const STAGGER_MAX_MS = 150;
 
 const HINT_FORWARD_MS = 4000;
 const HINT_BACK_MS = 6000;
@@ -392,7 +388,7 @@ export class BoardScene extends Phaser.Scene {
       this.spotlight = [];
       this.layer?.setSpotlight([]);
     }
-    this.cue(batch * STAGGER_MS, () => this.playStep(effects, progress, rareLit));
+    this.cue(batch, () => this.playStep(effects, progress, rareLit));
 
     if (!this.firstMove) {
       this.firstMove = true;
@@ -459,10 +455,10 @@ export class BoardScene extends Phaser.Scene {
     if (effects.fogLifted.length > 0) guard(() => sfx.fogLift());
   }
 
-  /** Plays `play` after `delay` milliseconds, and never before a cue that was asked for earlier. */
-  private cue(delay: number, play: () => void): void {
+  /** Plays the feedback of a step: at once, or a moment later for the later tiles of a fast swipe (see cueTime). */
+  private cue(batch: number, play: () => void): void {
     const last = this.cues[this.cues.length - 1];
-    const at = Math.min(this.clock + STAGGER_MAX_MS, Math.max(this.clock + delay, last ? last.at + STAGGER_MS : 0));
+    const at = cueTime(this.clock, batch, last ? last.at : null);
     if (at <= this.clock) play();
     else this.cues.push({ at, play });
   }

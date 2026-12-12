@@ -6,6 +6,7 @@ import type { BoardLook } from '../contract';
 import { paletteFor } from '../palette';
 import type { AtlasCache } from './atlas';
 import { FRAME, PUFF_PX, STRIP_LENGTH } from './atlas';
+import { MAX_PARTICLES, burstShare } from './juice';
 import type { BoardLayout, Metrics } from './layout';
 import { metricsFor } from './layout';
 import type { PaintLook } from './paint';
@@ -50,11 +51,6 @@ export interface LayerConfig {
   /** False for a board that only shows a finished line. */
   interactive: boolean;
 }
-
-/** Most particles alive at once, the win's bursts included. */
-export const MAX_PARTICLES = 80;
-/** Most particles one lantern or the head throws at the win. */
-const BURST_EACH = 14;
 
 type Image = Phaser.GameObjects.Image;
 type Sparks = Phaser.GameObjects.Particles.ParticleEmitter;
@@ -320,6 +316,7 @@ export class BoardLayer {
     this.tip = this.goal;
     this.shown = this.goal;
     this.nudge.v = 0;
+    this.head.setAlpha(1).setScale(1);
 
     const total = board.landCount;
     for (let i = 0; i < total; i++) {
@@ -519,13 +516,14 @@ export class BoardLayer {
       if (fade) this.slot(`warm${i}`, { targets: warm, alpha: target, duration: 240, ease: 'Sine.easeOut' });
       else warm.setAlpha(target);
     }
+    this.restHead(fade, 120);
   }
 
   /** The win's bursts: sparks from every lantern and from the head, never more than MAX_PARTICLES alive. */
   burstAll(): void {
     const cells = this.run.level.lanterns.concat(this.run.line.head);
     const alive = (this.sparks?.getAliveParticleCount() ?? 0) + (this.glints?.getAliveParticleCount() ?? 0);
-    const each = Math.min(BURST_EACH, Math.floor((MAX_PARTICLES - alive) / cells.length));
+    const each = burstShare(cells.length, alive);
     if (each < 1) return;
     cells.forEach((cell, i) => this.burst(cell, each, i < cells.length - 1 && this.isRare(cell)));
   }
@@ -549,6 +547,16 @@ export class BoardLayer {
         ease: 'Sine.easeOut',
       });
     }
+    this.restHead(true, 260);
+  }
+
+  /**
+   * A finished line needs no head: it fades, and the last tile shows what stands on it (often a
+   * lantern, which the head would hide). The line keeps its round end.
+   */
+  private restHead(fade: boolean, delay: number): void {
+    if (fade) this.slot('headOut', { targets: this.head, alpha: 0, duration: 260, delay, ease: 'Sine.easeIn' });
+    else this.head.setAlpha(0);
   }
 
   destroy(): void {
@@ -799,7 +807,7 @@ export class BoardLayer {
   }
 
   private placeChevron(out: Dir, headX: number, headY: number): void {
-    const reach = this.m.tile * (0.4 + 0.05 * this.bob.v);
+    const reach = this.m.tile * (0.46 + 0.05 * this.bob.v);
     this.chevron.setPosition(headX + DIR_DX[out] * reach, headY + DIR_DY[out] * reach).setRotation(Math.atan2(DIR_DY[out], DIR_DX[out]));
   }
 

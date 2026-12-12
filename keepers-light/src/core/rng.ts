@@ -52,6 +52,7 @@ export function shuffle<T>(rng: Rng, items: T[]): T[] {
   return items;
 }
 
+/** One element, each with the same probability. Throws on an empty list. */
 export function pick<T>(rng: Rng, items: readonly T[]): T {
   if (items.length === 0) throw new Error('pick: nothing to pick from');
   return items[randInt(rng, items.length)]!;
