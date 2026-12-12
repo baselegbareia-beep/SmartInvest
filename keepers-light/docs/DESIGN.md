@@ -141,7 +141,7 @@ previous one is lit, with no sheet in between.
 
 | Board | Size | Shows | Teaches |
 |---|---|---|---|
-| 1 | 3x3 box, keeper in the centre, 1 lantern: every walk from the centre finishes, so it cannot be lost | board only: no counters, no buttons, no text, no tab bar (`AppState.bare`). A ghost fingertip traces a path from the first frame. | drag through every tile |
+| 1 | 3x3 box, keeper in the centre, 1 lantern: every walk from the centre finishes, so it cannot be lost | board only: no counters, no buttons, no caption, no tab bar (`AppState.bare`); the header carries just the game's name and "First night". A ghost fingertip traces a path from the first frame. | drag through every tile |
 | 2 | 4x4 box, 2 lanterns, almost forced | board only. Ghost only after 5 idle seconds. | longer line, more lanterns |
 | 3 | 4x4 box with a tempting dead end | the Undo button appears; it glows when the line is stuck. | mistakes are free |
 
