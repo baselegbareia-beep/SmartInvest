@@ -525,24 +525,25 @@ export function chevronPainter(look: PaintLook): Painter {
 
 /**
  * The glow of a lit lantern: light that is strongest on the lantern's own tile and still plain on
- * its eight neighbours (the tiles whose fog it clears), then fades out over the next half tile.
- * The frame stands for an area GLOW_SPAN tiles wide. Painted small and stretched: it has no detail
- * to lose.
+ * its eight neighbours (the tiles whose fog it clears), and gone just past them. The frame stands
+ * for an area GLOW_SPAN tiles wide, no wider than it has to be: the glow is drawn with additive
+ * blending, and every pixel of it costs fill rate on a phone. Painted small and stretched: it has
+ * no detail to lose.
  */
-export const GLOW_SPAN = 4.4;
+export const GLOW_SPAN = 3.8;
 export const GLOW_PX = 128;
 
 export function glowPainter(color: number, highContrast: boolean): Painter {
   return (ctx, w, h) => {
     const strength = highContrast ? 0.6 : 1;
-    // Stops are in shares of the radius, which is GLOW_SPAN / 2 tiles: 0.45 is one tile out (the
-    // centre of a side neighbour) and 0.64 is the centre of a corner neighbour.
+    // Stops are in shares of the radius, which is GLOW_SPAN / 2 tiles: 0.53 is one tile out (the
+    // centre of a side neighbour) and 0.74 is the centre of a corner neighbour.
     ctx.fillStyle = radial(ctx, w / 2, h / 2, w / 2, [
       [0, rgba(color, 0.52 * strength)],
-      [0.2, rgba(color, 0.3 * strength)],
-      [0.45, rgba(color, 0.15 * strength)],
-      [0.64, rgba(color, 0.08 * strength)],
-      [0.85, rgba(color, 0.02 * strength)],
+      [0.24, rgba(color, 0.3 * strength)],
+      [0.53, rgba(color, 0.15 * strength)],
+      [0.74, rgba(color, 0.075 * strength)],
+      [0.92, rgba(color, 0.015 * strength)],
       [1, rgba(color, 0)],
     ]);
     ctx.fillRect(0, 0, w, h);

@@ -89,7 +89,7 @@ export class BoardLayer {
   /** Particle emitters, made the first time they are needed. Each recycles its own particles. */
   private sparks: Sparks | null = null;
   private glints: Sparks | null = null;
-  /** 1 normally; below 1 during the win's moment of slow motion. Scales the line's growth and the particles. */
+  /** 1 normally; below 1 during the win's moment of slow motion. Scales the particles' clock. */
   private pace = 1;
 
   // The line. Index i of these arrays belongs to the i-th tile of the path.
@@ -353,11 +353,10 @@ export class BoardLayer {
   update(dt: number): void {
     if (this.tip !== this.goal) {
       const from = this.tip;
-      const step = dt * this.pace;
       if (this.tip < this.goal) {
-        this.tip = Math.min(this.goal, this.tip + (Math.max(1, this.goal - this.tip) / GROW_MS) * step);
+        this.tip = Math.min(this.goal, this.tip + (Math.max(1, this.goal - this.tip) / GROW_MS) * dt);
       } else {
-        this.tip = Math.max(this.goal, this.tip - (Math.max(1, (this.tip - this.goal) * 1.6) / RETRACT_MS) * step);
+        this.tip = Math.max(this.goal, this.tip - (Math.max(1, (this.tip - this.goal) * 1.6) / RETRACT_MS) * dt);
       }
       this.drawSegments(Math.floor(Math.min(from, this.tip)) + 1, Math.ceil(Math.max(from, this.tip)));
       this.settle();
@@ -386,7 +385,10 @@ export class BoardLayer {
     this.refreshChevron();
   }
 
-  /** Slows the line's growth and the particles (1 = normal). The scene slows the tweens itself. */
+  /**
+   * Slows the particles (1 = normal). The scene slows the tweens itself. The line is never slowed:
+   * the stroke that wins lands at full speed, and then the board holds its breath.
+   */
   setPace(pace: number): void {
     this.pace = pace;
     if (this.sparks) this.sparks.timeScale = pace;
