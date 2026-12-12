@@ -104,6 +104,12 @@ describe('platforms where the browser offers nothing (plain Node)', () => {
     expect(platform.canInstall()).toBe(false);
   });
 
+  it('shares no link from the preview frame, whose own address opens for nobody else', () => {
+    const platform = createArtifactPlatform();
+    expect(platform.shareUrl()).toBe('');
+    expect(platform.shareUrl('ABCDE-FGHJK-LMNP')).toBe('');
+  });
+
   it('does not differ between two web platforms made in one process', () => {
     expect(createWebPlatform().capabilities).toEqual(createWebPlatform().capabilities);
   });
