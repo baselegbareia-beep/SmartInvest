@@ -118,6 +118,28 @@ describe('the reminder offer', () => {
     }
   });
 
+  it('is the one follow-up of its session: a night lit later in the same session brings no second question', () => {
+    const world = toReminderOffer({
+      seed: (save, nowMs) => {
+        withDailies(2)(save);
+        save.createdAt = nowMs - 40 * MS_PER_DAY;
+      },
+    });
+    world.sheet('reminder_prompt');
+    world.answer('secondary');
+
+    // The page stays open over midnight; the monthly question is due and has never been asked.
+    world.clock.jump(MS_PER_DAY);
+    world.advance(60_000);
+    world.view.light();
+    world.sheet('daily_done');
+    expect(world.analytics.last('daily_complete')).toMatchObject({ day: TONIGHT + 1 });
+    world.answer('primary');
+    expect(world.state().sheet).toBeNull();
+    expect(world.analytics.of('wellbeing_survey')).toEqual([]);
+    expect(world.save.wellbeing.lastSurveyAt).toBeNull();
+  });
+
   it('"Not now" and closing the sheet are both a no, and the offer rests', () => {
     for (const action of ['secondary', 'dismiss'] as const) {
       const world = toReminderOffer();
@@ -355,12 +377,44 @@ describe('wellbeing', () => {
   });
 
   it('does not run the board\'s clock under a sheet or on another tab', () => {
-    const world = createWorld({ seed: veteran });
+    const world = createWorld({
+      seed: (save) => {
+        veteran(save);
+        save.streak = { current: 0, best: 5, lastNight: TONIGHT - 5, freezes: 2, broken: { previous: 5, noticedOnNight: TONIGHT } };
+      },
+    });
     world.view.step(0);
+    world.advance(10_000);
+    expect(world.view.run.activeMs).toBe(10_000);
+
+    // A sheet over the board: the player is reading, the board cannot be played.
+    world.dispatch({ type: 'streak_chip' });
+    world.sheet('streak_repair');
+    world.advance(20_000);
+    expect(world.view.run.activeMs).toBe(10_000);
+    world.answer('dismiss');
+    world.advance(5_000);
+    expect(world.view.run.activeMs).toBe(15_000);
+
     world.dispatch({ type: 'tab', tab: 'journal' });
     world.advance(20_000);
-    expect(world.view.run.activeMs).toBe(0);
-    expect(world.save.stats.playMs).toBeGreaterThan(0);
+    expect(world.view.run.activeMs).toBe(15_000);
+    // All of it was time spent in the game.
+    world.app.pageHidden();
+    expect(world.save.stats.playMs).toBe(55_000);
+  });
+
+  it('a tick that was held back is not play: a frozen page adds nothing to either clock', () => {
+    const world = createWorld({ seed: veteran });
+    world.view.step(0);
+    world.advance(1_000);
+    world.timers.freeze(30_000);
+    world.advance(0);
+    expect(world.view.run.activeMs).toBe(1_000);
+    world.advance(1_000);
+    expect(world.view.run.activeMs).toBe(2_000);
+    world.app.pageHidden();
+    expect(world.save.stats.playMs).toBe(2_000);
   });
 
   it('suggests a rest once, quietly, after half an hour of play in one session', () => {
@@ -462,6 +516,17 @@ describe('the lantern-only arm', () => {
     const sheet = world.sheet('prologue');
     expect(sheet.page).toEqual({ n: 0, label: PROLOGUE_SHEET.plainLabel, short: PROLOGUE_SHEET.plainText, more: '', fresh: false });
     expect(sheet.page.short).not.toMatch(/page|journal/i);
+  });
+
+  it('reports no page as read, since it shows none, and still reports a discovery note', () => {
+    const world = createWorld({ seed: withDailies(2), ...lantern });
+    world.dispatch({ type: 'page_read', id: 'prologue', readMs: 3000, expanded: false, source: 'reward' });
+    world.dispatch({ type: 'page_read', id: 'page-2', readMs: 6400, expanded: true, source: 'journal' });
+    expect(world.analytics.of('journal_page_view')).toEqual([]);
+    expect(world.save.chapter.read).toEqual([0]);
+
+    world.dispatch({ type: 'page_read', id: 'discovery-mirror', readMs: 1000, expanded: false, source: 'discovery' });
+    expect(world.analytics.of('journal_page_view')).toEqual([{ id: 'discovery-mirror', read_time_s: 1, source: 'discovery', expanded: false }]);
   });
 
   it('a lit daily lights a house and opens no page', () => {
@@ -746,7 +811,6 @@ describe('erasing progress', () => {
   /** A player with progress who has changed every setting from its default and switched statistics off. */
   const particular = (save: SaveData, nowMs: number): void => {
     withDailies(4)(save);
-    save.firstSource = 'reddit';
     save.settings = {
       ...save.settings,
       sound: false,
@@ -764,7 +828,7 @@ describe('erasing progress', () => {
   };
 
   it('starts a brand-new player on a new first night, keeps what the player said about themselves, and reloads', () => {
-    const world = createWorld({ seed: particular, variants: { juice: 'minimal' } });
+    const world = createWorld({ seed: particular, variants: { juice: 'minimal' }, launch: { source: 'reddit' } });
     const oldPlayer = world.save.playerId;
     const settings = JSON.parse(JSON.stringify(world.save.settings)) as SaveData['settings'];
     const offer = { ...world.save.reminders };
@@ -821,7 +885,7 @@ describe('erasing progress', () => {
   });
 
   it('the page that follows belongs to the new player: first session, first night, an event log of its own', () => {
-    const world = createWorld({ seed: particular });
+    const world = createWorld({ seed: particular, launch: { source: 'reddit' } });
     const oldPlayer = world.save.playerId;
     world.dispatch({ type: 'tab', tab: 'more' });
     world.dispatch({ type: 'erase_progress' });

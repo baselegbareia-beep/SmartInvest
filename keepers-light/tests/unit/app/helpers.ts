@@ -382,6 +382,15 @@ export class ManualTimers implements Timers {
     this.time = end;
   }
 
+  /**
+   * The page was held back for `ms` (a frozen tab, a debugger): time moves on and no timer runs
+   * meanwhile. Whatever fell due runs once, late, on the next advance(), as in a browser.
+   */
+  freeze(ms: number): void {
+    this.time += ms;
+    for (const job of this.jobs) job.at = Math.max(job.at, this.time);
+  }
+
   get pending(): number {
     return this.jobs.length;
   }

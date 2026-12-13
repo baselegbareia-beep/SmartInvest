@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { withoutChallenge } from '../../../src/app/browserPort';
+import { withoutChallenge, withoutLaunchSource } from '../../../src/app/browserPort';
 import { dailyNightOf, toastDurationMs } from '../../../src/app/controller';
-import { levelRef, mechanicsLabel, progressPct, refusalCaption, seconds, sendsStatistics, streakChipVM } from '../../../src/app/viewModels';
-import { count, ordinal, resultSummary } from '../../../src/content/strings';
+import { levelRef, mechanicsLabel, privacyLines, progressPct, refusalCaption, seconds, streakChipVM, type PrivacyInput } from '../../../src/app/viewModels';
+import { count, MORE, ordinal, resultSummary } from '../../../src/content/strings';
 import { LevelRun } from '../../../src/core/run';
 import { bridgeBoard, createWorld, mirrorBoard, mirrorFogBoard, playFirstNight, pondBoard, rowBoard, TONIGHT } from './helpers';
 
@@ -16,6 +16,31 @@ describe('the address after a challenge link is read', () => {
     expect(withoutChallenge('#debug')).toBe('#debug');
     expect(withoutChallenge('')).toBe('');
     expect(withoutChallenge('#')).toBe('');
+  });
+});
+
+describe('the address after the visit has been counted', () => {
+  it('loses every parameter that says where the visit came from', () => {
+    expect(withoutLaunchSource('?source=notification')).toBe('');
+    expect(withoutLaunchSource('?utm_source=newsletter')).toBe('');
+    expect(withoutLaunchSource('?ref=reddit')).toBe('');
+    expect(withoutLaunchSource('?source=share_daily&utm_source=x&ref=y')).toBe('');
+    expect(withoutLaunchSource('?source')).toBe('');
+  });
+
+  it('keeps everything else, in its order and as it was written', () => {
+    expect(withoutLaunchSource('?e2e=1&source=reddit&debug')).toBe('?e2e=1&debug');
+    expect(withoutLaunchSource('?a=b%20c&ref=x&z=%E2%9C%93+1')).toBe('?a=b%20c&z=%E2%9C%93+1');
+    expect(withoutLaunchSource('?resource=1&sources=2&referrer=3')).toBe('?resource=1&sources=2&referrer=3');
+    expect(withoutLaunchSource('?e2e=1')).toBe('?e2e=1');
+    expect(withoutLaunchSource('')).toBe('');
+    expect(withoutLaunchSource('?')).toBe('');
+  });
+
+  it('reads a parameter name the way the browser does', () => {
+    // An encoded name is still the name, and a name that cannot be decoded is nobody's source.
+    expect(withoutLaunchSource('?%73ource=reddit&keep=1')).toBe('?keep=1');
+    expect(withoutLaunchSource('?%E0%A4%A=1&source=x')).toBe('?%E0%A4%A=1');
   });
 });
 
@@ -104,10 +129,82 @@ describe('view models', () => {
     expect(ended.detail).not.toBe(none.detail);
   });
 
-  it('knows which analytics sinks leave the device', () => {
-    expect(sendsStatistics(['local'])).toBe(false);
-    expect(sendsStatistics(['local', 'console'])).toBe(false);
-    expect(sendsStatistics(['local', 'posthog'])).toBe(true);
+});
+
+describe('the privacy note', () => {
+  const copy = (over: Partial<PrivacyInput> = {}): PrivacyInput => ({
+    remoteSinks: [],
+    statisticsOn: true,
+    fetchesFile: false,
+    capability: 'best_effort',
+    ...over,
+  });
+
+  it('a copy built without a statistics service says that nothing is sent, whatever the switch says', () => {
+    const lines = [MORE.privacyDevice, MORE.privacyNothingSent, MORE.privacyReminders, MORE.privacyNothingForSale];
+    expect(privacyLines(copy())).toEqual(lines);
+    expect(privacyLines(copy({ statisticsOn: false }))).toEqual(lines);
+  });
+
+  it('a copy that sends statistics says what they hold, that nothing about the device goes with them, and how to stop them', () => {
+    const lines = privacyLines(copy({ remoteSinks: ['posthog'] }));
+    expect(lines).toEqual([
+      MORE.privacyDevice,
+      `${MORE.privacyStatistics} ${MORE.privacyNoDeviceFacts}`,
+      MORE.privacyAddress,
+      MORE.privacySwitch,
+      MORE.privacyReminders,
+      MORE.privacyNothingForSale,
+    ]);
+    const text = lines.join(' ');
+    expect(text).toContain('the kind of link that opened the game');
+    expect(text).toContain('a random number that stands for this copy of the game');
+    expect(text).toContain('Nothing about your device or browser goes with them.');
+    expect(text).toContain('internet address');
+    expect(text).toContain('Global Privacy Control or Do Not Track');
+    // What the service is no longer sent is no longer claimed.
+    expect(text).not.toMatch(/screen size|language|time zone/);
+    expect(lines).not.toContain(MORE.privacyNothingSent);
+  });
+
+  it('with the switch off the same text stands, and one sentence says they are off now', () => {
+    const on = privacyLines(copy({ remoteSinks: ['posthog'] }));
+    const off = privacyLines(copy({ remoteSinks: ['posthog'], statisticsOn: false }));
+    expect(off).toEqual([...on.slice(0, 4), MORE.privacyOffNow, ...on.slice(4)]);
+    expect(MORE.privacyOffNow).toBe('They are switched off now, so nothing is sent.');
+  });
+
+  it('a copy whose statistics service adds facts about the device names them', () => {
+    for (const remoteSinks of [['gameanalytics'], ['posthog', 'gameanalytics']]) {
+      const lines = privacyLines(copy({ remoteSinks }));
+      expect(lines[1]).toBe(`${MORE.privacyStatistics} ${MORE.privacyDeviceFacts}`);
+      expect(lines[1]).toContain('the browser and system version, the kind and make of the device and the kind of connection');
+      expect(lines[1]).toContain('Never a name, a contact or a location.');
+      expect(lines.join(' ')).not.toContain('Nothing about your device or browser goes with them.');
+    }
+  });
+
+  it('a copy that fetches its settings file says so, with or without statistics', () => {
+    expect(privacyLines(copy({ fetchesFile: true }))).toEqual([
+      MORE.privacyDevice,
+      MORE.privacyNothingSent,
+      MORE.privacySettingsFile,
+      MORE.privacyReminders,
+      MORE.privacyNothingForSale,
+    ]);
+    expect(privacyLines(copy({ fetchesFile: true, remoteSinks: ['posthog'] }))[4]).toBe(MORE.privacySettingsFile);
+    expect(MORE.privacySettingsFile).toBe('The game fetches its settings file from its own address and sends nothing with it.');
+  });
+
+  it('speaks of reminders only where there are some, and of the calendar where that is all there is', () => {
+    const none = privacyLines(copy({ capability: 'none' }));
+    expect(none).toEqual([MORE.privacyDevice, MORE.privacyNothingSent, MORE.privacyNothingForSale]);
+    expect(none.join(' ')).not.toMatch(/remind|calendar/i);
+
+    const calendar = privacyLines(copy({ capability: 'calendar' }));
+    expect(calendar).toEqual([MORE.privacyDevice, MORE.privacyNothingSent, MORE.privacyCalendar, MORE.privacyNothingForSale]);
+    expect(calendar).not.toContain(MORE.privacyReminders);
+    expect(privacyLines(copy({ capability: 'exact' }))).toContain(MORE.privacyReminders);
   });
 });
 

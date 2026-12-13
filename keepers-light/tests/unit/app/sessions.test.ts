@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { PLANNED_EVENTS, type EventName } from '../../../src/contracts/events';
 import type { SaveData } from '../../../src/contracts/save';
-import { createWorld, mirrorBoard, playFirstNight, TONIGHT, veteran, type World } from './helpers';
+import { TOASTS } from '../../../src/content/strings';
+import { createWorld, memoryStore, mirrorBoard, playFirstNight, TONIGHT, veteran, type World } from './helpers';
 
 describe('a session', () => {
   it('ends when the page is hidden: the save is written, an unfinished board is reported once, sinks are flushed', () => {
@@ -49,11 +50,15 @@ describe('a session', () => {
     world.app.pageVisible();
 
     expect(world.analytics.of('session_start')).toEqual([
-      { session_n: 1, days_since_install: 0, platform: 'web', installed: false, source: 'direct' },
-      { session_n: 2, days_since_install: 0, platform: 'web', installed: false, source: 'resume' },
+      { session_n: 1, days_since_install: 0, platform: 'web', installed: false, source: 'direct', first_source: 'direct' },
+      { session_n: 2, days_since_install: 0, platform: 'web', installed: false, source: 'resume', first_source: 'direct' },
     ]);
     expect(world.analytics.count('experiment_exposure')).toBe(2);
     expect(world.save.stats.sessions).toBe(2);
+    // The event log numbers its entries by session: it hears of the new one before the first event of it.
+    expect(world.analytics.sessions).toEqual([2]);
+    expect(world.analytics.log.indexOf('setSession:2')).toBe(world.analytics.log.lastIndexOf('session_start') - 1);
+    expect(world.app.testApi().events().filter((event) => event.name === 'session_start').map((event) => event.session)).toEqual([1, 2]);
 
     // The board picked up again counts as started and, if left, as abandoned in the new session too.
     world.view.step(4);
@@ -62,6 +67,33 @@ describe('a session', () => {
     expect(world.analytics.count('level_start')).toBe(2);
     expect(world.analytics.count('level_abandon')).toBe(2);
     expect(world.analytics.last('session_end')).toEqual({ duration_s: 2, levels_completed: 0, levels_started: 1 });
+  });
+
+  it('counts nothing while the page is hidden: not play time, not the board\'s clock, not the session', () => {
+    const world = createWorld({ seed: veteran });
+    world.view.step(0);
+    world.advance(5_000);
+    world.app.pageHidden();
+    // Hidden right after a move: by the idle rule alone this would still be play.
+    world.advance(20_000);
+    expect(world.save.stats.playMs).toBe(5_000);
+    world.app.pageVisible();
+    world.advance(5_000);
+    world.app.pageHidden();
+    expect(world.save.stats.playMs).toBe(10_000);
+    expect(world.view.run.activeMs).toBe(10_000);
+    expect(world.analytics.of('session_end').map((props) => props.duration_s)).toEqual([5, 10]);
+  });
+
+  it('reports an unfinished board on the other play tab as well when the session ends', async () => {
+    const world = createWorld({ seed: veteran });
+    world.view.play([0, 3]);
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(world.analytics.count('level_abandon')).toBe(0);
+    world.app.pageHidden();
+    expect(world.analytics.of('level_abandon')).toMatchObject([{ mode: 'daily', id: `daily-${TONIGHT}`, reason: 'session_end', progress_pct: 40 }]);
+    expect(JSON.parse(world.store.get(GAME.storage.save) ?? '{}')).toMatchObject({ daily: { progress: { path: [1, 0, 3] } } });
   });
 
   it('counts what was finished, and does not call a finished or untouched board abandoned', () => {
@@ -120,6 +152,28 @@ describe('errors', () => {
     expect(reported.message).toBe('x'.repeat(120));
     for (let i = 0; i < 100; i++) world.app.reportError('again', 'unhandledrejection');
     expect(world.analytics.count('error')).toBe(20);
+  });
+
+  it('keep the first line only, however short it is: a stack never leaves the device', () => {
+    const world = createWorld({ seed: veteran });
+    world.app.reportError('short\n    at somewhere (https://example.test/assets/index.js:1:1)', 'window.onerror');
+    expect(world.analytics.last('error')).toEqual({ message: 'short', where: 'window.onerror' });
+  });
+});
+
+describe('a save from a newer version of the game', () => {
+  it('is set aside untouched, and the player is told once the first board is there', () => {
+    const store = memoryStore();
+    const newer = JSON.stringify({ v: 99, anything: 'kept' });
+    store.set(GAME.storage.save, newer);
+    const world = createWorld({ store, tunables: { ftue: { enabled: false } } });
+    expect(world.state().toast).toMatchObject({ text: TOASTS.newerSave, action: null });
+    expect(store.get(`${GAME.storage.save}.future`)).toBe(newer);
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
+
+    // An ordinary save says nothing of the kind.
+    const plain = createWorld({ seed: veteran });
+    expect(plain.state().toast).toBeNull();
   });
 });
 
@@ -275,12 +329,58 @@ describe('the store', () => {
     expect(seen).toEqual(['tonight']);
   });
 
-  it('ignores intents that make no sense where the player is', () => {
+  it('takes no control and no shortcut under a sheet or away from the board, though the board still offers them', async () => {
+    const world = createWorld({
+      seed: (save) => {
+        veteran(save);
+        save.streak = { current: 0, best: 5, lastNight: TONIGHT - 5, freezes: 2, broken: { previous: 5, noticedOnNight: TONIGHT } };
+      },
+    });
+    world.view.play([0, 3]);
+    const offered = (): string[] => world.state().play.controls.filter((item) => !item.disabled).map((item) => item.id);
+    const acted = (): string[] => world.view.calls.filter((call) => call.startsWith('undo') || call === 'restart' || call.startsWith('hint'));
+
+    // Under a sheet the controls of the board below are still in the state, and none of them acts.
+    world.dispatch({ type: 'streak_chip' });
+    world.sheet('streak_repair');
+    expect(offered()).toEqual(expect.arrayContaining(['undo', 'restart', 'hint']));
+    for (const id of ['undo', 'restart', 'hint'] as const) {
+      world.press(id);
+      world.app.shortcut(id);
+    }
+    await world.settle();
+    expect(acted()).toEqual([]);
+    expect(world.analytics.count('hint_used') + world.analytics.count('restart')).toBe(0);
+    expect(world.view.run.line.path).toEqual([1, 0, 3]);
+    world.answer('dismiss');
+
+    // On the Journal, the Island and More the board is not on screen.
+    for (const tab of ['journal', 'island', 'more'] as const) {
+      world.dispatch({ type: 'tab', tab });
+      expect(offered()).toEqual(expect.arrayContaining(['undo', 'restart', 'hint']));
+      for (const id of ['undo', 'restart', 'hint'] as const) {
+        world.press(id);
+        world.app.shortcut(id);
+      }
+    }
+    await world.settle();
+    expect(acted()).toEqual([]);
+    expect(world.analytics.count('hint_used') + world.analytics.count('restart')).toBe(0);
+
+    // Back on the board they act.
+    world.dispatch({ type: 'tab', tab: 'tonight' });
+    world.app.shortcut('undo');
+    world.press('hint');
+    expect(acted()).toEqual(['undo:key', expect.stringMatching(/^hint:/)]);
+  });
+
+  it('ignores intents that make no sense where the player is', async () => {
     const world = createWorld({ seed: veteran });
     world.view.light();
     // Under a sheet: no tabs, no controls.
     world.dispatch({ type: 'tab', tab: 'more' });
     world.press('share_result');
+    await world.settle();
     expect(world.state().tab).toBe('tonight');
     expect(world.analytics.count('share_click')).toBe(0);
     world.answer('primary');
