@@ -1,13 +1,14 @@
 import { html, nothing } from 'lit-html';
 import type { TemplateResult } from 'lit-html';
 import type { AppState } from '../../app/state';
+import { scrollViewClass } from '../lib/notice';
 import type { Handlers, LocalState } from './context';
 import { discoveryCard, pageCard, seasonBar } from './parts';
 
 /** The Journal tab: the chapter, its pages oldest first, then the keeper's notes on each mechanic met. */
 export function journalView(state: AppState, local: LocalState, on: Handlers): TemplateResult {
   const journal = state.journal;
-  return html`<div class="journal">
+  return html`<div class=${scrollViewClass('journal', state.toast)}>
     <header class="journal__head">
       <h2 class="journal__chapter">${journal.chapter}</h2>
       ${seasonBar(journal.season)}

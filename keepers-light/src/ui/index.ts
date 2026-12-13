@@ -3,6 +3,7 @@ import type { AppState, CreateUi, Intent, Sheet, SheetAction, TabId } from '../a
 import { liveStep, spokenIn } from './lib/announce';
 import { fitToText, focusableIn, trapTab, watchHalfVisible } from './lib/dom';
 import { stepHouse } from './lib/format';
+import { coveredFoot, NOTICE_ROOM, noticeStays } from './lib/notice';
 import { popoverAfterState, popoverAfterTap } from './lib/popover';
 import { discoveryReadId, pageReadId, Stopwatch, VisitLog } from './lib/reading';
 import type { ReadReport } from './lib/reading';
@@ -112,6 +113,8 @@ export const createUi: CreateUi = (root, store, dispatch) => {
 
   let toastId: number | null = null;
   let toastTimer = 0;
+  /** The room the scrolling tab on screen was last given under a notice that stays, in px. */
+  let noticeRoom = 0;
   let doneTimer = 0;
   let eraseArmedAt = 0;
 
@@ -503,6 +506,23 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     }
   };
 
+  /**
+   * A notice that stays covers the foot of the scrolling tab on screen: the tab is told how much
+   * (the notice wraps differently with the width and the text size, so it is measured as drawn).
+   * The row the notice stands in is measured, not the notice itself, which moves while it appears.
+   */
+  const syncNoticeRoom = (): void => {
+    const view = state.tab === 'journal' ? shell.journal : state.tab === 'more' ? shell.more : null;
+    const row = view !== null && noticeStays(state.toast) ? shell.layer.querySelector('.toasts') : null;
+    // Moved to the top by an open sheet, the notice covers nothing of the view, which cannot be
+    // reached meanwhile either: the view keeps its room, and with it the place it was scrolled to.
+    if (row !== null && row.classList.contains('toasts--top')) return;
+    const room = view !== null && row !== null ? coveredFoot(view.getBoundingClientRect(), row.getBoundingClientRect()) : 0;
+    if (room === noticeRoom) return;
+    noticeRoom = room;
+    shell.el.style.setProperty(NOTICE_ROOM, `${room}px`);
+  };
+
   function renderNow(): void {
     frame = 0;
     if (destroyed) return;
@@ -543,6 +563,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     if (s.tab === 'more') render(moreView(s, local, on), shell.more);
     render(tabsView(s, on), shell.tabs);
     render(layerView(s, s.sheet ?? shownSheet, local, on), shell.layer);
+    syncNoticeRoom();
     const shareText = shell.layer.querySelector<HTMLTextAreaElement>('[data-share-text]');
     if (shareText !== null) fitToText(shareText);
     if (sheetScroll !== null) {
@@ -616,9 +637,12 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       sheetRead?.watch.stop(t);
     }
   };
-  /** The share sheet's text was fitted to the width it had: a turned phone or a resized window needs it fitted again. */
+  /**
+   * The share sheet's text was fitted to the width it had, and a notice that stays was measured
+   * at the width it had: a turned phone or a resized window needs both done again.
+   */
   const onResize = (): void => {
-    if (state.sheet?.kind === 'share') schedule();
+    if (state.sheet?.kind === 'share' || noticeStays(state.toast)) schedule();
   };
   const onVisibility = (): void => setPageVisible(document.visibilityState !== 'hidden');
   const onPageHide = (): void => setPageVisible(false);

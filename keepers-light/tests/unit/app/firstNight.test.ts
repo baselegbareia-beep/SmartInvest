@@ -307,6 +307,18 @@ describe('the first night', () => {
     expect(world.state().tab).toBe('tonight');
   });
 
+  it('the answer to the sheet is written at once: a page closed the next moment does not come back to the sheet', () => {
+    for (const action of ['primary', 'secondary', 'dismiss'] as const) {
+      const world = createWorld();
+      playFirstNight(world);
+      const stored = (): { ftue: { done: boolean } } => JSON.parse(world.store.get(GAME.storage.save) ?? '{}') as { ftue: { done: boolean } };
+      expect(stored().ftue.done, action).toBe(false);
+      world.answer(action);
+      // No timer has run and the page was not hidden: the write did not wait for either.
+      expect(stored().ftue.done, action).toBe(true);
+    }
+  });
+
   it('"One more night" opens tonight\'s puzzle', () => {
     const world = createWorld();
     playFirstNight(world);

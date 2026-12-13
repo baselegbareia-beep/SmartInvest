@@ -1,6 +1,7 @@
 import { html, nothing } from 'lit-html';
 import type { TemplateResult } from 'lit-html';
 import type { AppState, GlassVM, MoreVM, ReminderVM, ToggleVM } from '../../app/state';
+import { scrollViewClass } from '../lib/notice';
 import type { Handlers, LocalState } from './context';
 import { checkIcon, chevronIcon } from './icons';
 import { cssProps } from './style';
@@ -118,7 +119,7 @@ function licences(notices: MoreVM['licences'], on: Handlers): TemplateResult {
 /** The More tab: collection, statistics, settings, reminders, help, privacy, and erasing progress last. */
 export function moreView(state: AppState, local: LocalState, on: Handlers): TemplateResult {
   const more: MoreVM = state.more;
-  return html`<div class="more">
+  return html`<div class=${scrollViewClass('more', state.toast)}>
     ${more.progressIsSaved
       ? nothing
       : html`<p class="notice" role="note">Progress lasts for this visit only. This browser is not letting the game save.</p>`}

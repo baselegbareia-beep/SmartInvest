@@ -674,6 +674,25 @@ describe('More', () => {
     expect(world.state().more.privacy.join(' ')).not.toMatch(/reminder/i);
   });
 
+  it('inside a portal, says that the portal runs code of its own and what the game tells it', () => {
+    const quiet = inMore({ platformId: 'crazygames' });
+    expect(quiet.state().more.privacy).toEqual([
+      MORE.privacyDevice,
+      MORE.privacyNothingSentByGame,
+      MORE.privacyPortal,
+      MORE.privacyReminders,
+      MORE.privacyNothingForSale,
+    ]);
+    const sending = inMore({ platformId: 'crazygames', prepare: (fakes) => (fakes.analytics.remote = ['posthog']) });
+    expect(sending.state().more.privacy.slice(3, 5)).toEqual([MORE.privacySwitch, MORE.privacyPortal]);
+
+    // The web copy and the sandboxed preview are no portal.
+    for (const platformId of ['web', 'artifact'] as const) {
+      const privacy = inMore({ platformId }).state().more.privacy;
+      expect(privacy).toEqual([MORE.privacyDevice, MORE.privacyNothingSent, MORE.privacyReminders, MORE.privacyNothingForSale]);
+    }
+  });
+
   it('adds one rule line per mechanic the player has met', () => {
     const world = inMore({
       seed: (save) => {
@@ -967,14 +986,81 @@ describe('erasing progress', () => {
     expect(first.port.reloads).toBe(1);
   });
 
-  it('with the first night switched off, lands on tonight\'s puzzle and says what happened', () => {
+  it('with the first night switched off, the page that follows lands on tonight\'s puzzle and says what happened, once', () => {
     const world = createWorld({ seed: withDailies(2), tunables: { ftue: { enabled: false } } });
     world.dispatch({ type: 'tab', tab: 'more' });
     world.dispatch({ type: 'erase_progress' });
     expect(world.state().tab).toBe('tonight');
     expect(world.state().bare).toBe(false);
     expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
-    expect(world.state().toast?.text).toBe(TOASTS.erased);
     expect(world.state().journal.pages.map((page) => page.n)).toEqual([0]);
+    // This page is on its way out: the words are left to the one that follows it.
+    expect(world.port.reloads).toBe(1);
+    expect(world.state().toast).toBeNull();
+
+    const next = world.reload();
+    expect(next.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
+    expect(next.state().toast).toMatchObject({ text: TOASTS.erased, action: null });
+    expect(next.state().toast?.durationMs).toBeGreaterThan(0);
+
+    // Once: the page after that has nothing to say, whether or not the words were put away.
+    const later = next.reload();
+    expect(later.state().toast).toBeNull();
+  });
+
+  it('where no page load follows, the page that erased says so itself', () => {
+    const world = createWorld({ seed: withDailies(2), tunables: { ftue: { enabled: false } }, store: memoryStore(false) });
+    world.dispatch({ type: 'tab', tab: 'more' });
+    world.dispatch({ type: 'erase_progress' });
+    expect(world.port.reloads).toBe(0);
+    expect(world.state().toast).toMatchObject({ text: TOASTS.erased, action: null });
+  });
+
+  it('a new first night is its own confirmation: no word during it, none after it', () => {
+    const world = createWorld({ seed: withDailies(2) });
+    world.dispatch({ type: 'tab', tab: 'more' });
+    world.dispatch({ type: 'erase_progress' });
+
+    const next = world.reload();
+    expect(next.state().bare).toBe(true);
+    expect(next.state().toast).toBeNull();
+    playFirstNight(next);
+    next.answer('secondary');
+    expect(next.state().bare).toBe(false);
+    expect(next.state().tab).toBe('island');
+    expect(next.state().toast).toBeNull();
+    expect(next.reload().state().toast).toBeNull();
+  });
+
+  it('an ordinary page load says nothing of the kind', () => {
+    const world = createWorld({ seed: withDailies(2), tunables: { ftue: { enabled: false } } });
+    expect(world.state().toast).toBeNull();
+    expect(world.reload().state().toast).toBeNull();
+  });
+
+  it('what a statistics service kept in the browser goes too, also what the closing page wrote after the erase', () => {
+    const store = memoryStore();
+    const sdkEntries = (): string[] => Array.from(store.values.keys()).filter((key) => key.startsWith('GA::'));
+    const world = createWorld({ seed: withDailies(2), store });
+    store.values.set('GA::made-up-key::session_num', '7');
+    store.values.set('GA::made-up-key::ga_event_store', '[{"category":"design"}]');
+    store.values.set('another.app', 'not ours');
+    world.dispatch({ type: 'tab', tab: 'more' });
+    world.dispatch({ type: 'erase_progress' });
+    expect(sdkEntries()).toEqual([]);
+
+    // The service's code in the page that is closing writes once more, as the old player.
+    store.values.set('GA::made-up-key::session_num', '7');
+    const next = world.reload();
+    expect(sdkEntries()).toEqual([]);
+    // Nothing but those entries was removed.
+    expect(store.values.get('another.app')).toBe('not ours');
+    expect(JSON.parse(store.get(GAME.storage.save) ?? '{}')).toMatchObject({ playerId: next.save.playerId });
+    expect(store.get(GAME.storage.remoteConfig)).toBe(world.store.get(GAME.storage.remoteConfig));
+
+    // What is stored for the new player from here on stays, on this page load and on the next.
+    store.values.set('GA::made-up-key::session_num', '1');
+    next.reload();
+    expect(store.values.get('GA::made-up-key::session_num')).toBe('1');
   });
 });

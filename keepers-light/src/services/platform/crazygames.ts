@@ -1,7 +1,7 @@
-import type { Platform } from '../../contracts/services';
+import type { Platform, ShareLink } from '../../contracts/services';
 import { CRAZYGAMES_TAG_FAILED, CRAZYGAMES_TAG_ID } from './crazygamesTag';
 import { validSource, validWatchCode } from './launch';
-import { NO_CAPABILITIES, SHARE_MARK, plainPlatform, probe, readLaunch, shareLink } from './shared';
+import { NO_CAPABILITIES, SHARE_MARK, ownShareLink, plainPlatform, probe, readLaunch } from './shared';
 
 /**
  * The CrazyGames portal. Its SDK (v3) is a script tag that the Vite config adds to the page in
@@ -194,14 +194,15 @@ export function createCrazyGamesPlatform(options: CrazyGamesOptions = {}): Platf
      * The game runs in the portal's frame, whose own address opens for nobody: a friend needs the
      * portal's page. So the link is the portal's invite link, carrying the mark and the challenge
      * code as its parameters; without the SDK it is the public address when the build names one,
-     * and no link at all otherwise.
+     * and no link at all otherwise. Only the first of these is the portal's link: the public
+     * address is the game's own, here as anywhere.
      */
-    shareUrl(kind, watchCode): string {
+    shareUrl(kind, watchCode): ShareLink {
       const params: Record<string, string> = { source: SHARE_MARK[kind] };
       if (watchCode) params.watch = watchCode;
       const link = probe(() => game?.inviteLink?.(params), undefined);
-      if (typeof link === 'string' && link !== '') return link;
-      return shareLink(import.meta.env.VITE_PUBLIC_URL || '', kind, watchCode);
+      if (typeof link === 'string' && link !== '') return { url: link, portal: true };
+      return ownShareLink(import.meta.env.VITE_PUBLIC_URL || '', kind, watchCode);
     },
     onMuteChange(listener): void {
       muteListeners.push(listener);

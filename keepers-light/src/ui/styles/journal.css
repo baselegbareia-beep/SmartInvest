@@ -22,6 +22,14 @@
   padding: 10px var(--pad) 40px;
 }
 
+/*
+ * A notice that stays lies over the foot of the view (see ../lib/notice.ts). The view then ends
+ * with the room the notice covers, so that its last line can be scrolled clear of the notice.
+ */
+.journal.is-under-notice {
+  padding-bottom: calc(40px + var(--notice-room, 0px));
+}
+
 .journal__head {
   display: flex;
   flex-direction: column;

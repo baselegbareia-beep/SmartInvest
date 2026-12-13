@@ -338,6 +338,18 @@ describe('journal pages (ui-12: focus is never dropped)', () => {
     }
   });
 
+  it('names every page by its heading, for a reader that lists the pages', () => {
+    const html = markup(journalView(state('journal'), localState(), noHandlers));
+    const pages = state('journal').journal.pages;
+    expect(pages.length).toBeGreaterThan(1);
+    for (const page of pages) {
+      const readId = pageReadId(page.n);
+      const labelId = pageLabelId('journal', readId);
+      expect(html).toMatch(new RegExp(`<article class="page[^"]*" id="kl-journal-${readId}" aria-labelledby=${labelId} `));
+      expect(html).toContain(`id=${labelId} tabindex="-1">${page.label}</h3>`);
+    }
+  });
+
   it('names the heading of a page after its scope, so a sheet and the journal never share an id', () => {
     expect(pageLabelId('journal', 'page-9')).toBe('kl-journal-page-9-label');
     expect(pageLabelId('sheet', 'page-9')).not.toBe(pageLabelId('journal', 'page-9'));

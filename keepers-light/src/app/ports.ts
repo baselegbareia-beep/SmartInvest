@@ -72,6 +72,12 @@ export interface AppDeps {
   session: { session: number; daysSinceInstall: number };
   /** Experiment assignments from createServices. The controller keeps them in the save, also after an erase. */
   assignments: Readonly<Record<string, string>>;
+  /**
+   * True on the page load that follows "Erase progress": the mark the erase left was found at
+   * start (src/services/analytics/erase.ts), read before the services were created. Where the
+   * first night is switched off, this page says that progress was erased.
+   */
+  erased: boolean;
 }
 
 /** The hook the end-to-end tests drive the game through (DESIGN.md section 10). */
@@ -102,11 +108,17 @@ export interface App extends AppStore {
   start(view: GameView): void;
   /** Z, Backspace, R and H. Ignored unless that control is on screen and enabled, and no sheet is open. */
   shortcut(key: Shortcut): void;
-  /** The page went to the background or is being closed. Safe to call twice in a row. */
+  /**
+   * The page went to the background or is being closed. Safe to call twice in a row. A page that
+   * is in the background when it is loaded is told so with this call before start(): the time
+   * until it is first shown is then neither session time nor play time, and its session begins
+   * when it comes to the front.
+   */
   pageHidden(): void;
   /**
-   * The page is in front again. After a long absence this starts a new session. A copy that
-   * another copy of the game has saved over meanwhile reloads instead, and does nothing else.
+   * The page is in front again. After a long absence this starts a new session; a page that was
+   * never in front with a board begins the one it was loaded with. A copy that another copy of
+   * the game has saved over meanwhile reloads instead, and does nothing else.
    */
   pageVisible(): void;
   /**

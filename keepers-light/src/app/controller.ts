@@ -17,6 +17,7 @@ import {
 import type { EventName, EventProps, LevelRef, NightWatchSource, PlayMode, ShareType } from '../contracts/events';
 import type { WatchKey } from '../contracts/levels';
 import type { RunSnapshot, StreakState } from '../contracts/save';
+import type { ShareLink } from '../contracts/services';
 import { mechanicsOf } from '../core/rules';
 import { LevelRun } from '../core/run';
 import type { Level } from '../core/types';
@@ -238,6 +239,11 @@ export function createApp(deps: AppDeps): App {
   let viewReady = false;
   let destroyed = false;
   let ready = false;
+  /**
+   * The page is in the background. A copy that is loaded there (a link opened in a new tab, a
+   * restored window) is told so by pageHidden() before start(), as any page is that is hidden
+   * before its first board is ready: its session begins when it is first in front.
+   */
   let hidden = false;
   /** Real time (no debug offset) at which the page was hidden. */
   let hiddenAt = 0;
@@ -377,11 +383,12 @@ export function createApp(deps: AppDeps): App {
       permission: reminders.permission(),
       canInstall: platform.canInstall(),
       // Asked whenever this is composed, never once at start: a portal has its link only once its SDK has answered.
-      canShareGame: platform.shareUrl('game_link') !== '',
+      canShareGame: platform.shareUrl('game_link').url !== '',
       licences: licencesVM(licencesOpen, licencesFile),
       progressIsSaved: saves.persistent,
       remoteSinks: analytics.remoteSinks(),
       fetchesFile: config.fetchesFile,
+      portal: platform.id === 'crazygames',
     });
   }
 
@@ -524,7 +531,7 @@ export function createApp(deps: AppDeps): App {
         result: slot.result,
         controls: [
           // Only where a friend could open the link: without one there is no island to send.
-          ...(challengeLink(slot) !== '' ? [control('challenge_friend', CONTROLS.challengeFriend)] : []),
+          ...(challengeLink(slot).url !== '' ? [control('challenge_friend', CONTROLS.challengeFriend)] : []),
           control('next_watch', CONTROLS.nextWatch, 'primary'),
         ],
       };
@@ -543,12 +550,12 @@ export function createApp(deps: AppDeps): App {
   }
 
   /**
-   * The link that opens this Night Watch board for a friend, or '' where no friend could open one
-   * (a sandboxed preview, a portal that has given no link). Asked each time, never kept: on a
-   * portal the answer changes during the visit.
+   * The link that opens this Night Watch board for a friend; its `url` is '' where no friend could
+   * open one (a sandboxed preview, a portal that has given no link). Asked each time, never kept:
+   * on a portal the answer changes during the visit.
    */
-  function challengeLink(slot: Slot): string {
-    return slot.key ? platform.shareUrl('watch_challenge', levels.watchCode(slot.key)) : '';
+  function challengeLink(slot: Slot): ShareLink {
+    return slot.key ? platform.shareUrl('watch_challenge', levels.watchCode(slot.key)) : { url: '', portal: false };
   }
 
   /**
@@ -674,12 +681,12 @@ export function createApp(deps: AppDeps): App {
     };
   }
 
-  /** The slot whose board is on screen, or null on a tab without a board. */
   /** A board that nothing may cover or replace unasked: a line is being drawn on it, or its celebration is running. */
   function inUse(slot: Slot | null): boolean {
     return slot !== null && (slot.phase === 'lit' || (slot.phase === 'playing' && slot.run.line.length > 1));
   }
 
+  /** The slot whose board is on screen, or null on a tab without a board. */
   function shownSlot(): Slot | null {
     if (tab === 'tonight') return tonightSlot;
     if (tab === 'watch') return watchSlot;
@@ -856,12 +863,20 @@ export function createApp(deps: AppDeps): App {
     present(slot, entrance === 'first' ? 'restore' : entrance);
   }
 
+  /**
+   * The sheet after the last first-night board. Its main button opens what comes next, and says
+   * so: a friend's island when one is waiting, also one whose link arrives while the sheet is
+   * open (followChallengeLink composes the sheet again).
+   */
+  function composePrologue(): Sheet {
+    return prologueSheet(tunables, pendingChallenge ? PROLOGUE_SHEET.friendsIsland : PROLOGUE_SHEET.oneMoreNight);
+  }
+
   function openPrologue(): void {
     const tonightLit = dailyResult(save, currentNight) !== null;
-    const label = pendingChallenge ? PROLOGUE_SHEET.friendsIsland : PROLOGUE_SHEET.oneMoreNight;
     invalidate();
     sfx.ui('page');
-    openSheet(prologueSheet(tunables, label), (action) => {
+    openSheet(composePrologue(), (action) => {
       saves.update((s) => {
         s.ftue.done = true;
       });
@@ -1296,7 +1311,15 @@ export function createApp(deps: AppDeps): App {
   function followChallengeLink(): void {
     if (!readChallengeLink()) return;
     // During the first night nothing but the board is shown: the sheet after it offers the friend's island.
-    if (!ready || bare) return;
+    if (!ready || bare) {
+      // That sheet may be open already. Its button will now open the friend's island, so it says so.
+      const top = sheets[sheets.length - 1];
+      if (top && top.sheet.kind === 'prologue') {
+        top.sheet = composePrologue();
+        publish();
+      }
+      return;
+    }
     if (tab === 'watch' && sheets.length === 0 && !inUse(watchSlot)) {
       beginChallenge('next');
     } else {
@@ -1387,8 +1410,8 @@ export function createApp(deps: AppDeps): App {
   function openChallengeDone(slot: Slot): void {
     openSheet(challengeDoneSheet(slot.run, slot.run.stars()), (action) => {
       if (action === 'secondary') {
-        const url = platform.shareUrl('challenge_reply');
-        openShare('challenge_reply', challengeReplyText({ stars: slot.run.stars(), attempts: slot.run.attempts, url }));
+        const link = platform.shareUrl('challenge_reply');
+        openShare('challenge_reply', challengeReplyText({ stars: slot.run.stars(), attempts: slot.run.attempts, url: link.url }), link.portal);
       } else if (action === 'tertiary') {
         closeSheet(() => nextWatch());
       } else {
@@ -1554,11 +1577,9 @@ export function createApp(deps: AppDeps): App {
       case 'challenge_friend':
         if (slot && slot.mode === 'watch') {
           // Asked again now: the sheet shows the link as it is at this moment.
-          const url = challengeLink(slot);
-          if (url === '') return;
-          const text = watchChallengeText({ stars: slot.run.stars(), url, wording: tunables.share.wording });
-          // On the portal a link that is not the game's own `#watch-` form came from the portal's invite feature.
-          openShare('watch_challenge', text, platform.id === 'crazygames' && !url.includes('#watch-'));
+          const link = challengeLink(slot);
+          if (link.url === '') return;
+          openShare('watch_challenge', watchChallengeText({ stars: slot.run.stars(), url: link.url, wording: tunables.share.wording }), link.portal);
         }
         return;
       case 'skip_watch':
@@ -1628,10 +1649,10 @@ export function createApp(deps: AppDeps): App {
    *   copying refused                       manual      the sheet stays and says, once, that the text
    *                                                     can be selected and copied by hand
    *
-   * `viaPortal`: the link in the text is the portal's own invite link, so whatever way the text
-   * goes out is reported as `portal`.
+   * `viaPortal`: the link in the text is the portal's own invite link (the platform says so with
+   * the link, ShareLink.portal), so whatever way the text goes out is reported as `portal`.
    */
-  function openShare(type: ShareType, text: string, viaPortal = false): void {
+  function openShare(type: ShareType, text: string, viaPortal: boolean): void {
     const wording = tunables.share.wording;
     const sent = (method: EventProps['share_click']['method']): void =>
       track('share_click', { type, method: viaPortal ? 'portal' : method, wording });
@@ -1709,15 +1730,16 @@ export function createApp(deps: AppDeps): App {
   function shareDaily(night: number): void {
     const result = dailyResult(save, night);
     if (!result) return;
+    const link = platform.shareUrl('daily_result');
     const text = dailyShareText({
       night,
       lanterns: result.lanterns,
       stars: result.stars,
       attempts: result.attempts,
-      url: platform.shareUrl('daily_result'),
+      url: link.url,
       wording: tunables.share.wording,
     });
-    openShare('daily_result', text);
+    openShare('daily_result', text, link.portal);
   }
 
   // --- The licence notices --------------------------------------------------------------------------------
@@ -2219,6 +2241,9 @@ export function createApp(deps: AppDeps): App {
    * moment the board is ready. A page that is hidden or destroyed while a portal is still
    * answering sends it then, with what is known, so that no session ends without having begun.
    *
+   * A page whose first board became ready in the background has shown nobody anything: its
+   * session begins when it comes to the front (comeToFront), and never if it is closed unseen.
+   *
    * With it go notif_open and, on the very first visit, the record of where the player came
    * from; after it the source is taken out of the address, so that a reload or a restored tab is
    * not counted as coming from the reminder or the campaign again.
@@ -2243,7 +2268,7 @@ export function createApp(deps: AppDeps): App {
     ready = true;
     platform.loadingStop();
     track('load_time', { ms: Math.round(timers.now()), cached: port.servedByWorker() });
-    if (initSettled) announceSession();
+    if (initSettled && !hidden) announceSession();
     for (const run of readyQueue.splice(0)) run();
     if (saves.loaded.future) toast(TOASTS.newerSave);
     // Only now: the remote file matters to the next session, the first board to this one.
@@ -2259,6 +2284,9 @@ export function createApp(deps: AppDeps): App {
   function boot(): void {
     if (destroyed || ready) return;
     firstScreen('first', markReady);
+    // The page that follows "Erase progress" says that it worked. A first night says so by being
+    // there, and by its end the erase is old news: nothing is kept for later.
+    if (deps.erased && !bare) toast(TOASTS.erased);
     publish();
   }
 
@@ -2267,7 +2295,8 @@ export function createApp(deps: AppDeps): App {
    * themselves (every setting, the answer to the reminder offer, where they first came from) and
    * renews everything else. The page then reloads, so that the statistics identity, the session
    * number and every object in memory belong to the new player; what is done here first leaves a
-   * correct first night on screen where the browser will not reload.
+   * correct first night on screen where the browser will not reload. The page that follows says
+   * that progress was erased (boot): this one is on its way out and would only flash the words.
    *
    * Where the save is not kept between page loads there is no reload: it would bring back the
    * default settings, the statistics switch among them (or, where the erased save could not be
@@ -2319,7 +2348,8 @@ export function createApp(deps: AppDeps): App {
     syncReminders();
     syncInput();
     firstScreen('next', () => {
-      if (!bare) toast(TOASTS.erased);
+      // Said here only where no page load follows to say it.
+      if (!bare && !reloads) toast(TOASTS.erased);
     });
     invalidate();
     publish();
@@ -2472,9 +2502,9 @@ export function createApp(deps: AppDeps): App {
         break;
       case 'share_game': {
         // Asked again now: where no friend could open a link there is nothing to share, and More stops offering it.
-        const url = platform.shareUrl('game_link');
+        const link = platform.shareUrl('game_link');
         invalidate();
-        if (url !== '' && sheets.length === 0) openShare('game_link', gameLinkText(url));
+        if (link.url !== '' && sheets.length === 0) openShare('game_link', gameLinkText(link.url), link.portal);
         break;
       }
       case 'licences':
@@ -2531,7 +2561,9 @@ export function createApp(deps: AppDeps): App {
       });
     }
     saves.flush();
-    analytics.flush();
+    // A copy that another copy has saved over leaves the stored event log to that copy: after an
+    // erase there, the log in storage is a new player's, and this one's history must not return.
+    analytics.flush({ localLog: !saves.isStale() });
     view?.show('none');
   }
 
@@ -2562,7 +2594,11 @@ export function createApp(deps: AppDeps): App {
     active();
     if (!ready) return;
 
-    if (away > GAME.sessionGapMs) {
+    if (!sessionAnnounced) {
+      // In front for the first time with a board: the session this page load was counted as begins
+      // here, however long the page waited in the background. It is not a second one.
+      if (initSettled) announceSession();
+    } else if (away > GAME.sessionGapMs) {
       let counted = { session: session.n + 1, daysSinceInstall: session.daysSinceInstall };
       saves.update((s) => {
         counted = noteSessionStart(s, clock.now());
@@ -2619,7 +2655,7 @@ export function createApp(deps: AppDeps): App {
     void platform.init().then(() => {
       if (destroyed) return;
       initSettled = true;
-      if (ready) announceSession();
+      if (ready && !hidden) announceSession();
       // A portal hands its invite code over late. Before the first screen is chosen nothing needs
       // doing: choosing it reads the link.
       if (booted) followChallengeLink();
@@ -2648,8 +2684,9 @@ export function createApp(deps: AppDeps): App {
   function destroy(): void {
     if (destroyed) return;
     commitPlayTime();
-    // Torn down while a portal was still answering: the session that was played is still reported as begun.
-    if (ready) announceSession();
+    // Torn down while a portal was still answering: the session that was played is still reported
+    // as begun. One that nobody saw (the page never came to the front) is not.
+    if (ready && !hidden) announceSession();
     saves.flush();
     cancelReloadWait?.();
     cancelReloadWait = null;

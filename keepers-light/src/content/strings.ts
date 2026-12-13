@@ -367,6 +367,16 @@ export const MORE = {
     'You can switch them off above at any time. A browser that sends the Global Privacy Control or Do Not Track signal is treated as having switched them off.',
   privacyOffNow: 'They are switched off now, so nothing is sent.',
   privacyNothingSent: 'This copy of the game sends nothing at all. Whatever the switch above says, every count stays in this browser.',
+  /** In its place inside a portal, where "nothing at all" would not be true: the portal's own code runs on the page. */
+  privacyNothingSentByGame:
+    'The game itself sends no statistics from this copy. Whatever the switch above says, every count the game keeps stays in this browser.',
+  /**
+   * Inside a portal, always. It names everything the game hands to the portal's code (see
+   * src/services/platform/crazygames.ts): loading started and stopped, play started and stopped,
+   * the two moments worth celebrating, and the parameters of every invite link it asks for.
+   */
+  privacyPortal:
+    "You are playing inside a games portal. The portal runs code of its own on this page. The game tells it when the game starts loading and when it has loaded, when an island is being played, and when tonight's island is lit or a rare lantern's glass is won. It asks the portal for the links you can send to a friend and tells it what each is for: the kind of share and, for a challenge, the island. What the portal itself collects is described in its privacy policy.",
   /** True wherever the file is hosted: the build variable may name any static host. */
   privacySettingsFile: 'The game also fetches a small settings file of its own and sends nothing with it.',
   privacyReminders: 'Reminders are off unless you turn them on.',

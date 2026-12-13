@@ -80,6 +80,8 @@ export function createAnalytics(deps: AnalyticsDeps): Analytics {
     sinks,
     privacySignal: privacySignal(),
     enabled: deps.enabled,
+    // A function: merely reading the property throws in a sandboxed frame.
+    sdkStorage: () => (typeof window === 'undefined' ? null : window.localStorage),
   });
   analytics.setContext({ platform: deps.platform });
   return analytics;

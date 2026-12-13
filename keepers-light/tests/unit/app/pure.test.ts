@@ -198,6 +198,7 @@ describe('the privacy note', () => {
     statisticsOn: true,
     fetchesFile: false,
     capability: 'best_effort',
+    portal: false,
     ...over,
   });
 
@@ -259,6 +260,61 @@ describe('the privacy note', () => {
     expect(privacyLines(copy({ fetchesFile: true, remoteSinks: ['posthog'] }))[4]).toBe(MORE.privacySettingsFile);
     // The file may live on any static host, so the sentence must not say where it comes from.
     expect(MORE.privacySettingsFile).toBe('The game also fetches a small settings file of its own and sends nothing with it.');
+  });
+
+  it('inside a portal, a copy without a statistics service says what the game itself does not send, and what it tells the portal', () => {
+    for (const statisticsOn of [true, false]) {
+      expect(privacyLines(copy({ portal: true, statisticsOn }))).toEqual([
+        MORE.privacyDevice,
+        MORE.privacyNothingSentByGame,
+        MORE.privacyPortal,
+        MORE.privacyReminders,
+        MORE.privacyNothingForSale,
+      ]);
+    }
+    // "Nothing at all" would not be true beside the portal's own code.
+    expect(privacyLines(copy({ portal: true })).join(' ')).not.toMatch(/nothing at all/i);
+    expect(MORE.privacyNothingSentByGame).toBe(
+      'The game itself sends no statistics from this copy. Whatever the switch above says, every count the game keeps stays in this browser.',
+    );
+  });
+
+  it('inside a portal, a copy that sends statistics says all it says elsewhere, and then what it tells the portal', () => {
+    const outside = privacyLines(copy({ remoteSinks: ['posthog'] }));
+    const inside = privacyLines(copy({ remoteSinks: ['posthog'], portal: true }));
+    expect(inside).toEqual([...outside.slice(0, 4), MORE.privacyPortal, ...outside.slice(4)]);
+    expect(inside).not.toContain(MORE.privacyNothingSentByGame);
+    // Switched off, the sentence that says so stays with the statistics, before the portal.
+    const off = privacyLines(copy({ remoteSinks: ['posthog'], portal: true, statisticsOn: false }));
+    expect(off.slice(3, 6)).toEqual([MORE.privacySwitch, MORE.privacyOffNow, MORE.privacyPortal]);
+    // The settings file comes after it, as it comes after the statistics elsewhere.
+    expect(privacyLines(copy({ portal: true, fetchesFile: true })).slice(2, 4)).toEqual([MORE.privacyPortal, MORE.privacySettingsFile]);
+  });
+
+  it('outside a portal nothing is said of one, with or without statistics', () => {
+    for (const remoteSinks of [[], ['posthog'], ['gameanalytics']]) {
+      const lines = privacyLines(copy({ remoteSinks }));
+      expect(lines).not.toContain(MORE.privacyPortal);
+      expect(lines).not.toContain(MORE.privacyNothingSentByGame);
+      expect(lines.join(' ')).not.toMatch(/portal/i);
+    }
+  });
+
+  it('names everything the game hands to the portal', () => {
+    // Loading and play, the two moments it calls happy, and what goes with a request for a link:
+    // the hooks and parameters of src/services/platform/crazygames.ts, in plain words.
+    expect(MORE.privacyPortal).toBe(
+      "You are playing inside a games portal. The portal runs code of its own on this page. The game tells it when the game starts loading and when it has loaded, when an island is being played, and when tonight's island is lit or a rare lantern's glass is won. It asks the portal for the links you can send to a friend and tells it what each is for: the kind of share and, for a challenge, the island. What the portal itself collects is described in its privacy policy.",
+    );
+  });
+
+  it('says "island", never "board", for what is counted', () => {
+    expect(MORE.privacyStatistics).toContain('which islands were started and finished');
+    for (const portal of [true, false]) {
+      for (const remoteSinks of [[], ['posthog'], ['gameanalytics']]) {
+        expect(privacyLines(copy({ remoteSinks, portal, fetchesFile: true })).join(' ')).not.toMatch(/board/i);
+      }
+    }
   });
 
   it('speaks of reminders only where there are some, and of the calendar where that is all there is', () => {

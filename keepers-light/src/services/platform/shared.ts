@@ -1,5 +1,5 @@
 import type { ShareType } from '../../contracts/events';
-import type { LaunchParams, Platform, PlatformCapabilities, PlatformId } from '../../contracts/services';
+import type { LaunchParams, Platform, PlatformCapabilities, PlatformId, ShareLink } from '../../contracts/services';
 import { parseLaunch } from './launch';
 
 /**
@@ -63,6 +63,14 @@ export function shareLink(base: string, kind: ShareType, watchCode?: string): st
   return watchCode ? `${marked}#watch-${watchCode}` : marked;
 }
 
+/**
+ * shareLink() on an address of the game itself, as a platform answers it: never the portal's
+ * link, whichever platform it is asked on.
+ */
+export function ownShareLink(base: string, kind: ShareType, watchCode?: string): ShareLink {
+  return { url: shareLink(base, kind, watchCode), portal: false };
+}
+
 /** The address the game is served from, or '' where there is none worth sharing (blob:, about:, file:). */
 export function pageAddress(): string {
   return probe(() => {
@@ -103,7 +111,7 @@ export function plainPlatform(id: PlatformId, capabilities: PlatformCapabilities
     gameplayStart(): void {},
     gameplayStop(): void {},
     happytime(): void {},
-    shareUrl: (kind, watchCode) => shareLink(publicAddress(), kind, watchCode),
+    shareUrl: (kind, watchCode) => ownShareLink(publicAddress(), kind, watchCode),
     onMuteChange(): void {},
     canInstall: () => false,
     promptInstall: () => Promise.resolve(false),

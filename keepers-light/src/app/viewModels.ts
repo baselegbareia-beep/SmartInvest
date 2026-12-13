@@ -292,22 +292,26 @@ export interface PrivacyInput {
   /** RemoteConfig.fetchesFile. */
   fetchesFile: boolean;
   capability: ReminderCapability;
+  /** The game runs inside a games portal, whose own code is on the page beside it. */
+  portal: boolean;
 }
 
 /**
  * The privacy note, one paragraph per entry. It says what this copy of the game does, not what
  * the game could do: a copy built without a statistics service says that nothing is sent, and a
- * place where reminders cannot be offered does not mention them.
+ * place where reminders cannot be offered does not mention them. Inside a portal "nothing" is
+ * only what the game itself sends, and what the game tells the portal is said in full.
  */
 export function privacyLines(input: PrivacyInput): string[] {
   const lines = [MORE.privacyDevice];
   if (input.remoteSinks.length === 0) {
-    lines.push(MORE.privacyNothingSent);
+    lines.push(input.portal ? MORE.privacyNothingSentByGame : MORE.privacyNothingSent);
   } else {
     const facts = input.remoteSinks.includes(SINK_ADDING_DEVICE_FACTS) ? MORE.privacyDeviceFacts : MORE.privacyNoDeviceFacts;
     lines.push(`${MORE.privacyStatistics} ${facts}`, MORE.privacyAddress, MORE.privacySwitch);
     if (!input.statisticsOn) lines.push(MORE.privacyOffNow);
   }
+  if (input.portal) lines.push(MORE.privacyPortal);
   if (input.fetchesFile) lines.push(MORE.privacySettingsFile);
   if (input.capability === 'calendar') lines.push(MORE.privacyCalendar);
   else if (input.capability !== 'none') lines.push(MORE.privacyReminders);
@@ -344,6 +348,8 @@ export interface MoreInput {
   remoteSinks: readonly string[];
   /** RemoteConfig.fetchesFile. */
   fetchesFile: boolean;
+  /** The game runs inside a games portal. */
+  portal: boolean;
 }
 
 export function moreVM(input: MoreInput): MoreVM {
@@ -376,6 +382,7 @@ export function moreVM(input: MoreInput): MoreVM {
       statisticsOn: save.settings.analytics,
       fetchesFile: input.fetchesFile,
       capability,
+      portal: input.portal,
     }),
     credits: MORE.credits.slice(),
     licences: input.licences,

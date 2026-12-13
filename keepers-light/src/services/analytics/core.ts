@@ -1,6 +1,7 @@
 import { GAME } from '../../config/game';
 import type { EventName, EventProps, LoggedEvent } from '../../contracts/events';
 import type { Analytics, Clock, KeyValueStore } from '../../contracts/services';
+import { markErased, removeSdkEntries, settleErase, type SdkStorage } from './erase';
 
 /**
  * The analytics facade. `track` stamps an event, keeps it in a local ring buffer and forwards it
@@ -63,6 +64,12 @@ export interface AnalyticsCoreDeps {
   privacySignal: boolean;
   /** The "anonymous statistics" setting at start. Default on; the app sets the saved value. */
   enabled?: boolean;
+  /**
+   * The browser storage a statistics SDK keeps its own entries in (localStorage), opened when it
+   * is needed. After "Erase progress" those entries are removed: see ./erase. Left out where no
+   * SDK could have stored anything (plain Node).
+   */
+  sdkStorage?: () => SdkStorage | null | undefined;
 }
 
 export const RING_CAPACITY = 200;
@@ -111,6 +118,9 @@ function isThenable(value: SinkFactory | Promise<SinkFactory>): value is Promise
 
 export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
   const { store, clock } = deps;
+  // First of all: after "Erase progress" in the page before this one, what an SDK kept of the
+  // erased player is removed here, before a sink exists that could start one.
+  settleErase(store, deps.sdkStorage);
   let session = deps.session;
   const ring = readEventLog(store);
   let ringDirty = false;
@@ -236,8 +246,10 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
       session = next;
     },
 
-    flush(): void {
-      if (ringDirty) {
+    flush(options): void {
+      // `localLog: false` (a copy that another copy has saved over): the stored log is the other
+      // copy's to write, perhaps a new player's after an erase. The ring stays as it is, unwritten.
+      if (ringDirty && options?.localLog !== false) {
         ringDirty = false;
         try {
           store.set(GAME.storage.eventLog, JSON.stringify(ring));
@@ -263,6 +275,10 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
       ring.length = 0;
       ringDirty = false;
       store.remove(GAME.storage.eventLog);
+      // An SDK that is running in this page writes its entries again as the page closes, so the
+      // mark has the page load that follows remove them once more, before it starts any SDK.
+      markErased(store);
+      removeSdkEntries(deps.sdkStorage);
     },
   };
 }

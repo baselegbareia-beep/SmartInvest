@@ -5,6 +5,11 @@
   padding: 14px var(--pad) 36px;
 }
 
+/* Under a notice that stays, "Erase progress" (the last control) can be scrolled clear of it: see journal.css. */
+.more.is-under-notice {
+  padding-bottom: calc(36px + var(--notice-room, 0px));
+}
+
 .more__section {
   display: flex;
   flex-direction: column;

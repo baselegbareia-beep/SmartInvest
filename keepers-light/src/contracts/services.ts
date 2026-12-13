@@ -121,6 +121,18 @@ export interface PlatformCapabilities {
   webShare: boolean;
 }
 
+/** A link the game hands out with a share. */
+export interface ShareLink {
+  /** '' where there is no address a friend could open. */
+  url: string;
+  /**
+   * True when `url` is the portal's own invite link: it opens the portal's page for the game,
+   * not an address of the game itself. A share whose text carries one is reported as `portal`.
+   * Always false when `url` is ''.
+   */
+  portal: boolean;
+}
+
 export interface Platform {
   readonly id: PlatformId;
   readonly capabilities: PlatformCapabilities;
@@ -139,11 +151,11 @@ export interface Platform {
   /**
    * A link that opens the game, marked with the kind of share it travels in (so that a visit
    * arriving through it can be told from a direct one), optionally straight into a Night Watch
-   * challenge. '' where there is no address a friend could open (the sandboxed preview, a portal
-   * that gives no invite link): the share text then goes out without a link, and "Share the
-   * game" is not offered.
+   * challenge, and whose link it is. `url` is '' where there is no address a friend could open
+   * (the sandboxed preview, a portal that gives no invite link): the share text then goes out
+   * without a link, and "Share the game" is not offered.
    */
-  shareUrl(kind: ShareType, watchCode?: string): string;
+  shareUrl(kind: ShareType, watchCode?: string): ShareLink;
   /** The portal asks the game to mute or unmute. */
   onMuteChange(listener: (muted: boolean) => void): void;
 

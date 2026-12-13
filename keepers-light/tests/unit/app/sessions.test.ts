@@ -143,6 +143,93 @@ describe('a session', () => {
   });
 });
 
+describe('a page that is loaded in the background', () => {
+  const FIRST = { session_n: 1, days_since_install: 0, platform: 'web', installed: false, source: 'direct', first_source: 'direct' };
+
+  it('begins its one session when it is first shown, however long it waited, and counts time from then', () => {
+    const world = createWorld({ seed: veteran, startHidden: true });
+    // The first board was ready in the background: the load is measured, nothing else has begun.
+    expect(world.analytics.names()).toEqual(['load_time']);
+    world.advance(GAME.sessionGapMs + 60_000);
+    expect(world.analytics.names()).toEqual(['load_time']);
+    expect(world.save.stats.playMs).toBe(0);
+
+    world.app.pageVisible();
+    expect(world.port.reloads).toBe(0);
+    expect(world.view.shown).toBe('board');
+    // The session this page load was counted as, not a second one after "a long absence".
+    expect(world.analytics.of('session_start')).toEqual([FIRST]);
+    expect(world.analytics.sessions).toEqual([]);
+    expect(world.save.stats.sessions).toBe(1);
+
+    world.view.step(0);
+    world.advance(5_000);
+    world.app.pageHidden();
+    expect(world.analytics.last('session_end')).toEqual({ duration_s: 5, levels_completed: 0, levels_started: 1 });
+    expect(world.save.stats.playMs).toBe(5_000);
+    expect(world.view.run.activeMs).toBe(5_000);
+
+    // From here it is a page like any other: a short absence carries on, a long one is a new session.
+    world.clock.jump(60_000);
+    world.app.pageVisible();
+    expect(world.analytics.count('session_start')).toBe(1);
+    world.app.pageHidden();
+    world.clock.jump(GAME.sessionGapMs + 1000);
+    world.app.pageVisible();
+    expect(world.analytics.of('session_start').map((props) => props.session_n)).toEqual([1, 2]);
+  });
+
+  it('whose first board is ready only once it is shown begins its session then', () => {
+    const world = createWorld({ seed: veteran, startHidden: true, viewReady: false });
+    world.advance(GAME.sessionGapMs + 60_000);
+    world.app.pageVisible();
+    expect(world.analytics.events).toEqual([]);
+
+    world.view.emit('ready', undefined);
+    expect(world.analytics.names()).toEqual(['load_time', 'session_start']);
+    expect(world.analytics.last('session_start')).toEqual(FIRST);
+    world.advance(3_000);
+    world.app.pageHidden();
+    expect(world.analytics.last('session_end')).toMatchObject({ duration_s: 3 });
+    expect(world.save.stats.playMs).toBe(3_000);
+  });
+
+  it('closed without ever being shown has neither begun nor ended a session', () => {
+    const world = createWorld({ seed: veteran, startHidden: true });
+    world.advance(90_000);
+    // The browser says "hidden" once more as it closes the tab, then the page is gone.
+    world.app.pageHidden();
+    world.app.destroy();
+    expect(world.analytics.names()).toEqual(['load_time']);
+    expect(world.save.stats.playMs).toBe(0);
+  });
+
+  it('on a portal that answers while the page waits: the session still begins when it is shown, with what the portal said', async () => {
+    const world = createWorld({ seed: veteran, startHidden: true, platformId: 'crazygames', deferInit: true, launch: { source: 'crazygames' } });
+    world.platform.launch = { ...world.platform.launch, source: 'share_daily' };
+    world.platform.finishInit();
+    await world.settle();
+    expect(world.analytics.count('session_start')).toBe(0);
+
+    world.app.pageVisible();
+    expect(world.analytics.of('session_start')).toEqual([{ ...FIRST, platform: 'crazygames', source: 'share_daily', first_source: 'share_daily' }]);
+    expect(world.port.sourceCleared).toBe(1);
+  });
+
+  it('on a portal that answers after the page is shown: the session begins with the answer, once', async () => {
+    const world = createWorld({ seed: veteran, startHidden: true, platformId: 'crazygames', deferInit: true, launch: { source: 'crazygames' } });
+    world.advance(GAME.sessionGapMs + 60_000);
+    world.app.pageVisible();
+    // Where the visit came from is not final yet, and nothing counts this as a second session meanwhile.
+    expect(world.analytics.count('session_start')).toBe(0);
+    expect(world.save.stats.sessions).toBe(1);
+
+    world.platform.finishInit();
+    await world.settle();
+    expect(world.analytics.of('session_start')).toEqual([{ ...FIRST, platform: 'crazygames', source: 'crazygames', first_source: 'crazygames' }]);
+  });
+});
+
 describe('errors', () => {
   it('are reported with one trimmed line and no stack, and not without end', () => {
     const world = createWorld({ seed: veteran });

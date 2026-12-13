@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GAME } from '../../../src/config/game';
 import { TOASTS } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
+import { readEventLog } from '../../../src/services/analytics/core';
 import { createWorld, memoryStore, TONIGHT, veteran, type World } from './helpers';
 
 /**
@@ -106,7 +107,62 @@ describe('a copy that was in the background while another one played', () => {
   });
 });
 
+describe('a copy that was loaded in the background', () => {
+  it('reloads once when it is first shown, if another copy has played meanwhile, and has no session of its own', () => {
+    const b = createWorld({ seed: veteran, startHidden: true });
+    const a = b.twin();
+    lightTonightIn(a);
+    const afterA = text(a);
+
+    // The browser tells the hidden tab of the change: it is not on screen, so it says nothing.
+    b.app.storageChanged(GAME.storage.save);
+    b.advance(10 * 60_000);
+    expect(b.port.reloads).toBe(0);
+    expect(b.state().toast).toBeNull();
+
+    b.app.pageVisible();
+    expect(b.port.reloads).toBe(1);
+    expect(b.state().toast).toBeNull();
+
+    // Nobody saw this page. The one that replaces it has the visit's session to itself.
+    b.app.pageHidden();
+    expect(b.analytics.names()).toEqual(['load_time']);
+    expect(text(b)).toBe(afterA);
+
+    const reloaded = b.reload();
+    expect(reloaded.port.reloads).toBe(0);
+    expect(reloaded.state().play.done).not.toBeNull();
+    expect(reloaded.analytics.count('session_start')).toBe(1);
+  });
+
+  it('is shown as it is when no other copy has played: no reload, no notice', () => {
+    const b = createWorld({ seed: veteran, startHidden: true });
+    b.advance(10 * 60_000);
+    b.app.pageVisible();
+    expect(b.port.reloads).toBe(0);
+    expect(b.state().toast).toBeNull();
+    expect(b.view.shown).toBe('board');
+    expect(b.analytics.count('session_start')).toBe(1);
+  });
+});
+
 describe('two copies on screen side by side', () => {
+  it('a copy that is on screen does not reload because the browser calls it visible once more', () => {
+    const b = createWorld({ seed: veteran });
+    lightTonightIn(b.twin());
+    // No "hidden" came before: a page restored by the browser, an event sent twice.
+    b.app.pageVisible();
+    expect(b.port.reloads).toBe(0);
+    b.advance(5000);
+    expect(b.port.reloads).toBe(0);
+    expect(b.view.shown).toBe('board');
+  });
+
+  it('the notice says what happened and what to do, in one calm sentence each', () => {
+    expect(TOASTS.staleCopy).toBe('This game was continued in another tab. Reload to carry on from there.');
+    expect(TOASTS.staleAction).toBe('Reload');
+  });
+
   it('the one that fell behind says so with a toast that stays, does not reload by itself, and saves nothing', () => {
     const b = createWorld({ seed: veteran });
     const a = b.twin();
@@ -259,5 +315,50 @@ describe('the notice that this copy fell behind', () => {
     unkept.app.pageVisible();
     expect(unkept.port.reloads).toBe(0);
     expect(unkept.state().toast).toBeNull();
+  });
+});
+
+describe('a copy left open while another copy erased the progress', () => {
+  /** B has played and fallen behind; A, opened on the same storage, erases. Both stay open (the fake browser does not reload). */
+  function erasedElsewhere(): { a: World; b: World } {
+    const b = createWorld({ seed: veteran });
+    b.view.play([0, 3]);
+    b.advance(1000);
+    const a = b.twin();
+    a.dispatch({ type: 'tab', tab: 'more' });
+    a.dispatch({ type: 'erase_progress' });
+    expect(a.save.playerId).not.toBe(b.save.playerId);
+    expect(b.store.get(GAME.storage.eventLog)).toBeNull();
+    return { a, b };
+  }
+
+  it('does not put the erased player\'s event log back when it is hidden or closed, and still ends its session in the statistics', () => {
+    const { b } = erasedElsewhere();
+    b.app.pageHidden();
+    expect(b.analytics.names().slice(-2)).toEqual(['level_abandon', 'session_end']);
+    expect(b.analytics.log[b.analytics.log.length - 1]).toBe('flush:noLocalLog');
+    expect(readEventLog(b.store)).toEqual([]);
+    expect(b.store.get(GAME.storage.eventLog)).toBeNull();
+  });
+
+  it('nor when the erasing copy is closed first and this one second: the stored log is the new player\'s alone', () => {
+    const { a, b } = erasedElsewhere();
+    // The erasing copy reloads into the new player's game, which is then closed: its log is stored.
+    const fresh = a.reload();
+    fresh.app.pageHidden();
+    const stored = readEventLog(b.store).map((event) => event.name);
+    expect(stored).toEqual(['load_time', 'session_start', 'ftue_step_1', 'session_end']);
+
+    b.app.pageHidden();
+    expect(readEventLog(b.store).map((event) => event.name)).toEqual(stored);
+    expect(readEventLog(b.store).every((event) => event.session === 1)).toBe(true);
+  });
+
+  it('a copy that is not behind stores its log as before', () => {
+    const b = createWorld({ seed: veteran });
+    b.view.play([0, 3]);
+    b.app.pageHidden();
+    expect(b.analytics.log[b.analytics.log.length - 1]).toBe('flush');
+    expect(readEventLog(b.store).map((event) => event.name)).toEqual(['load_time', 'session_start', 'level_start', 'level_abandon', 'session_end']);
   });
 });

@@ -309,14 +309,11 @@ describe('Night Watch', () => {
   });
 
   it('on the portal, an invite link made by the portal is reported as such', async () => {
-    const world = await openWatch({
-      platformId: 'crazygames',
-      prepare: (fakes) => {
-        fakes.platform.shareUrl = (_kind, code) => (code ? `https://portal.test/game?invite=${code}` : 'https://portal.test/game');
-      },
-    });
+    const world = await openWatch({ platformId: 'crazygames', prepare: (fakes) => (fakes.platform.invites = true) });
+    const code = world.levels.watchCode(world.levels.requested[0]!);
     world.view.light();
     world.press('challenge_friend');
+    expect(world.sheet('share').text).toContain(`https://portal.test/game?source=share_watch&watch=${code}`);
     world.answer('primary');
     await world.settle();
     expect(world.analytics.last('share_click')).toMatchObject({ type: 'watch_challenge', method: 'portal' });
@@ -452,6 +449,28 @@ describe('Night Watch after the daily (the locked arm)', () => {
     expect(onTheTable.save.watch.progress).toMatchObject({ path: [1, 0, 3] });
   });
 
+  it('a friend\'s island that is waiting keeps the watch open through a new night, and the line on the table stays', async () => {
+    const world = createWorld({ seed: veteran, ...locked });
+    world.view.light();
+    world.answer('tertiary');
+    await world.settle();
+    const board = world.view.board.run.level.id;
+    world.view.play([0, 3]);
+    // A link arrives while a line is being drawn: it waits, with a badge.
+    world.platform.launch = { ...world.platform.launch, watchCode: 'zz-3-x-s' };
+    world.app.linkChanged();
+    expect(world.state().badges).toContain('watch');
+
+    world.clock.jump(MS_PER_DAY);
+    world.advance(60_000);
+    // Tonight's puzzle is dark again, which would close the watch: the island that waits there keeps it open.
+    expect(world.state().play.locked).toBeNull();
+    expect(world.view.shown).toBe('board');
+    expect(world.view.board.run.level.id).toBe(board);
+    expect(world.view.board.run.line.path).toEqual([1, 0, 3]);
+    expect(world.state().play.controls.map((control) => control.id)).toEqual(['undo', 'restart', 'hint', 'skip_watch']);
+  });
+
   it('a friend\'s island is never locked away by a new night', async () => {
     const world = createWorld({ seed: veteran, launch: { watchCode: 'zz-3-x-s' }, ...locked });
     await world.settle();
@@ -481,6 +500,9 @@ describe("a friend's challenge", () => {
       body: CHALLENGE.introBody,
       primary: 'Play it',
     });
+    // The game's word for what is played is "island" (the unit of everything the player is told).
+    expect(CHALLENGE.introBody).toContain('It is the same island they played.');
+    expect(`${CHALLENGE.introTitle} ${CHALLENGE.introBody}`).not.toMatch(/board/i);
     expect(world.view.board.run.level.id).toBe(`watch-${code}`);
     expect(world.view.inputEnabled).toBe(false);
     expect(world.analytics.names()).toEqual(['load_time', 'session_start', 'night_watch_start']);
@@ -672,6 +694,7 @@ describe("a friend's challenge", () => {
     expect(world.view.loaded()).toEqual(['ftue-1']);
     playFirstNight(world);
     expect(world.sheet('prologue').primary).toBe("Open your friend's island");
+    expect(world.sheet('prologue').secondary).toBe('Continue tomorrow');
 
     const regular = createWorld({ seed: veteran });
     regular.platform.launch = { ...regular.platform.launch, watchCode: 'nonsense' };
@@ -679,6 +702,66 @@ describe("a friend's challenge", () => {
     expect(regular.state().toast?.text).toBe(TOASTS.challengeUnreadable);
     expect(regular.state().badges).toEqual([]);
     expect(regular.port.linkCleared).toBe(1);
+  });
+
+  it('a link followed during the first night sets no badge and queues no word: nothing of it shows then, or once the first night is over', async () => {
+    for (const action of ['primary', 'secondary'] as const) {
+      const world = createWorld();
+      world.view.light();
+      world.platform.launch = { ...world.platform.launch, watchCode: code };
+      world.app.linkChanged();
+      // The tab bar is not on screen, but a badge set now would be there the moment it is.
+      expect(world.state().badges, action).toEqual([]);
+      expect(world.state().toast, action).toBeNull();
+      world.view.light();
+      world.view.light();
+      expect(world.state().badges, action).toEqual([]);
+
+      world.answer(action);
+      await world.settle();
+      expect(world.state().bare, action).toBe(false);
+      expect(world.state().badges, action).toEqual([]);
+      expect(world.state().toast, action).toBeNull();
+      expect(world.state().tab, action).toBe(action === 'primary' ? 'watch' : 'island');
+    }
+  });
+
+  it('a link that arrives while the sheet after the first night is open: the button says what it now opens, and opens it', async () => {
+    const world = createWorld();
+    playFirstNight(world);
+    expect(world.sheet('prologue').primary).toBe('One more night');
+    const before = world.sheet('prologue');
+    const published = world.states.length;
+
+    world.platform.launch = { ...world.platform.launch, watchCode: code };
+    world.app.linkChanged();
+    const after = world.sheet('prologue');
+    expect(after.primary).toBe("Open your friend's island");
+    expect(after).toEqual({ ...before, primary: "Open your friend's island" });
+    // The interface is told: a new state went out with the new words.
+    expect(world.states.length).toBe(published + 1);
+    expect(world.state().bare).toBe(true);
+    expect(world.state().badges).toEqual([]);
+    expect(world.state().toast).toBeNull();
+
+    world.answer('primary');
+    await world.settle();
+    expect(world.state().tab).toBe('watch');
+    expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+    expect(world.view.board.run.level.id).toBe(`watch-${code}`);
+  });
+
+  it('a link that cannot be read leaves the open sheet after the first night as it is', () => {
+    const world = createWorld();
+    playFirstNight(world);
+    const published = world.states.length;
+    world.platform.launch = { ...world.platform.launch, watchCode: 'nonsense' };
+    world.app.linkChanged();
+    expect(world.sheet('prologue').primary).toBe('One more night');
+    expect(world.states.length).toBe(published);
+    world.answer('primary');
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
+    expect(world.state().toast).toBeNull();
   });
 
   it('a code the portal hands over late waits in Night Watch, with a toast', async () => {

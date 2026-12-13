@@ -26,6 +26,8 @@ import type { Hint, Level } from '../../../src/core/types';
 import type { BoardOptions, GameView, GameViewEvents, IslandModel } from '../../../src/game/contract';
 import { nightStartMs } from '../../../src/meta/calendar';
 import { createSaveStore, type SaveStore } from '../../../src/meta/save';
+import { createAnalyticsCore } from '../../../src/services/analytics/core';
+import { erasedMarkSet, type SdkStorage } from '../../../src/services/analytics/erase';
 
 /**
  * Everything the controller needs, faked, so that whole sessions can be scripted in plain Node:
@@ -465,7 +467,8 @@ export interface FakeAnalytics extends Analytics {
   /**
    * Everything the analytics were asked to do, in the order it was asked: an event's name
    * ('settings_change analytics=off' for a changed setting), 'setEnabled:true', 'setSession:2',
-   * 'forget', 'flush'. For tests about what happens before what.
+   * 'forget', 'flush' ('flush:noLocalLog' when the stored log was to be left alone). For tests
+   * about what happens before what.
    */
   log: string[];
   names(): EventName[];
@@ -476,7 +479,29 @@ export interface FakeAnalytics extends Analytics {
   count(name: EventName): number;
 }
 
-function fakeAnalytics(clock: Clock, session: number): FakeAnalytics {
+/**
+ * The browser's storage as a statistics SDK finds it: the entries of the game's own store, by
+ * name. A test puts an SDK's entry there with `store.values.set('GA::...', ...)`.
+ */
+function sdkStorageOf(store: KeyValueStore): SdkStorage | null {
+  const values = (store as Partial<ReturnType<typeof memoryStore>>).values;
+  if (!(values instanceof Map)) return null;
+  return {
+    get length(): number {
+      return values.size;
+    },
+    key: (index) => Array.from(values.keys())[index] ?? null,
+    removeItem: (key) => void values.delete(key),
+  };
+}
+
+function fakeAnalytics(clock: Clock, session: number, store: KeyValueStore): FakeAnalytics {
+  /**
+   * The real facade, without a sink, on the world's storage: what a test finds stored (the event
+   * log, the mark an erase leaves, an SDK's entries) is what the game itself would have stored.
+   * What a test reads from this fake is its own record, which starts empty in every world.
+   */
+  const real = createAnalyticsCore({ store, clock, session, sinks: [], privacySignal: false, sdkStorage: () => sdkStorageOf(store) });
   /** The session number each event was stamped with, and where the local log begins since the last forget(). */
   const stamps: number[] = [];
   let logFrom = 0;
@@ -495,6 +520,7 @@ function fakeAnalytics(clock: Clock, session: number): FakeAnalytics {
       stamps.push(session);
       const setting = name === 'settings_change' ? (props as EventProps['settings_change']) : null;
       analytics.log.push(setting ? `${name} ${setting.key}=${setting.value}` : name);
+      real.track(name, props);
     },
     setEnabled(on) {
       analytics.enabled.push(on);
@@ -507,10 +533,12 @@ function fakeAnalytics(clock: Clock, session: number): FakeAnalytics {
       session = next;
       analytics.sessions.push(next);
       analytics.log.push(`setSession:${next}`);
+      real.setSession(next);
     },
-    flush() {
+    flush(options) {
       analytics.flushes += 1;
-      analytics.log.push('flush');
+      analytics.log.push(options?.localLog === false ? 'flush:noLocalLog' : 'flush');
+      real.flush(options);
     },
     recent: () => analytics.events.slice(logFrom).map((event, index) => ({ ...event, at: clock.now(), session: stamps[logFrom + index] ?? session })),
     sinks: () => analytics.sinkNames.slice(),
@@ -519,6 +547,7 @@ function fakeAnalytics(clock: Clock, session: number): FakeAnalytics {
       analytics.forgotten += 1;
       logFrom = analytics.events.length;
       analytics.log.push('forget');
+      real.forget();
     },
     names: () => analytics.events.map((event) => event.name),
     of: <K extends EventName>(name: K) =>
@@ -551,8 +580,15 @@ export interface FakePlatform extends Platform {
    * asks whenever it composes what it offers, so this holds many more entries than shares made.
    */
   shared: Array<{ kind: ShareType; code: string | undefined }>;
-  /** False: no friend could open a link from here (a sandboxed preview, a portal without its SDK). shareUrl answers ''. */
+  /** False: no friend could open a link from here (a sandboxed preview, a portal without its SDK). shareUrl answers with no link. */
   links: boolean;
+  /**
+   * True: the portal's SDK hands out invite links, so every link is the portal's own
+   * (`https://portal.test/...`, the mark and the code as parameters) and says so. False: the link
+   * is an address of the game itself (`https://kl.test/...`), also on a portal, where it stands
+   * for the public address a portal build falls back to.
+   */
+  invites: boolean;
 }
 
 /** The mark each kind of share puts on its link, as src/services/platform/shared.ts does. */
@@ -605,6 +641,7 @@ function fakePlatform(id: PlatformId, launch: LaunchParams, init: 'settled' | 's
     installAnswer: true,
     shared: [],
     links: true,
+    invites: false,
     init: () => initDone,
     finishInit: () => resolveInit(),
     launchParams: () => ({ ...platform.launch }),
@@ -615,9 +652,13 @@ function fakePlatform(id: PlatformId, launch: LaunchParams, init: 'settled' | 's
     happytime: () => void platform.calls.push('happytime'),
     shareUrl(kind, code) {
       platform.shared.push({ kind, code });
-      if (!platform.links) return '';
+      if (!platform.links) return { url: '', portal: false };
+      if (platform.invites) {
+        const invite = `https://portal.test/game?source=${SHARE_MARKS[kind]}`;
+        return { url: code ? `${invite}&watch=${code}` : invite, portal: true };
+      }
       const marked = `https://kl.test/?source=${SHARE_MARKS[kind]}`;
-      return code ? `${marked}#watch-${code}` : marked;
+      return { url: code ? `${marked}#watch-${code}` : marked, portal: false };
     },
     onMuteChange(listener) {
       onMute = listener;
@@ -888,6 +929,12 @@ export interface WorldOptions {
   initSoon?: boolean;
   /** RemoteConfig.fetchesFile. Default false. */
   fetchesFile?: boolean;
+  /**
+   * True: the page is in the background when the game is loaded (a link opened in a new tab). The
+   * controller is told so before start(), as src/main.ts tells it. A reload or a twin of such a
+   * world starts in front unless it asks again.
+   */
+  startHidden?: boolean;
 }
 
 export interface Fakes {
@@ -970,7 +1017,9 @@ export function createWorld(options: WorldOptions = {}): World {
   const variants = options.variants ?? {};
   const launch: LaunchParams = { watchCode: null, fromNotification: false, debug: false, e2e: false, source: 'direct', ...options.launch };
   const platform = fakePlatform(options.platformId ?? 'web', launch, options.deferInit ? 'deferred' : options.initSoon ? 'soon' : 'settled');
-  const analytics = fakeAnalytics(clock, session.session);
+  // As src/main.ts does: asked before the statistics are created, which take the mark away.
+  const erased = erasedMarkSet(store);
+  const analytics = fakeAnalytics(clock, session.session, store);
   const reminders = fakeReminders();
   const sfx = fakeSfx();
   const haptics = fakeHaptics();
@@ -1007,10 +1056,12 @@ export function createWorld(options: WorldOptions = {}): World {
     timers,
     session,
     assignments: variants,
+    erased,
   });
 
   const states: AppState[] = [];
   app.subscribe((state) => states.push(state));
+  if (options.startHidden) app.pageHidden();
   app.start(view);
   if (options.viewReady !== false) view.emit('ready', undefined);
 
@@ -1040,6 +1091,7 @@ export function createWorld(options: WorldOptions = {}): World {
         ...options,
         seed: undefined,
         prepare: undefined,
+        startHidden: undefined,
         launch: { ...platform.launch },
         ...overrides,
         store,
@@ -1052,6 +1104,7 @@ export function createWorld(options: WorldOptions = {}): World {
         ...options,
         seed: undefined,
         prepare: undefined,
+        startHidden: undefined,
         launch: undefined,
         ...overrides,
         store,

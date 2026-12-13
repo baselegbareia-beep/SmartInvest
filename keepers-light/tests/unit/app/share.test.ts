@@ -302,26 +302,104 @@ describe('the share sheet', () => {
       expect(seen.map(({ sheet }) => sheet.text.includes('One line, every tile. Take as long as you like.'))).toEqual([false, wording === 'b', false, false]);
     }
   });
+});
 
-  it('on the portal, a link made by the portal is reported as such whichever button sends it', async () => {
-    for (const answer of ['primary', 'secondary'] as const) {
-      const world = createWorld({
-        seed: veteran,
-        platformId: 'crazygames',
-        prepare: (fakes) => {
-          withSystemShare(fakes);
-          fakes.platform.shareUrl = (_kind, code) => (code ? `https://portal.test/game?invite=${code}` : 'https://portal.test/game');
-        },
-      });
-      world.dispatch({ type: 'tab', tab: 'watch' });
-      await world.settle();
-      world.view.light();
-      world.press('challenge_friend');
-      expect(world.sheet('share').text).toContain('https://portal.test/game?invite=');
+describe('whose link it is', () => {
+  /**
+   * The four shares, each in a world of its own: the link its sheet showed, and what the action
+   * taken on the sheet was reported as. `answer`: the button pressed on the share sheet.
+   */
+  async function fourShares(options: WorldOptions, answer: 'primary' | 'secondary'): Promise<Array<{ type: ShareType; link: string; method: Click['method'] }>> {
+    const made: Array<{ type: ShareType; link: string; method: Click['method'] }> = [];
+    const send = async (world: World, type: ShareType): Promise<void> => {
+      const link = world.sheet('share').text.split('\n').pop() ?? '';
       world.answer(answer);
       await world.settle();
-      expect(clicks(world)).toEqual([{ type: 'watch_challenge', method: 'portal', wording: 'a' }]);
-    }
+      // One action, one report.
+      expect(clicks(world)).toHaveLength(1);
+      expect(clicks(world)[0]!.type).toBe(type);
+      made.push({ type, link, method: clicks(world)[0]!.method });
+    };
+
+    await send(sharing(options), 'daily_result');
+
+    const watch = createWorld({ seed: veteran, ...options });
+    watch.dispatch({ type: 'tab', tab: 'watch' });
+    await watch.settle();
+    watch.view.light();
+    watch.press('challenge_friend');
+    await send(watch, 'watch_challenge');
+
+    const reply = createWorld({ seed: veteran, launch: { watchCode: 'zz-3-x-s' }, ...options });
+    await reply.settle();
+    reply.answer('primary');
+    reply.view.light();
+    reply.answer('secondary');
+    await send(reply, 'challenge_reply');
+
+    const game = createWorld({ seed: veteran, ...options });
+    game.dispatch({ type: 'tab', tab: 'more' });
+    game.dispatch({ type: 'share_game' });
+    await send(game, 'game_link');
+    return made;
+  }
+
+  const TYPES: ShareType[] = ['daily_result', 'watch_challenge', 'challenge_reply', 'game_link'];
+  const methods = (made: Array<{ method: Click['method'] }>): Array<Click['method']> => made.map((share) => share.method);
+  const origins = (made: Array<{ link: string }>): string[] => made.map((share) => new URL(share.link).origin);
+
+  it('on a portal that hands out invite links, every share carries one and is reported as portal, whichever button sends it', async () => {
+    const invites = (fakes: Fakes): void => {
+      fakes.platform.invites = true;
+    };
+    const copied = await fourShares({ platformId: 'crazygames', prepare: invites }, 'primary');
+    expect(copied.map((share) => share.type)).toEqual(TYPES);
+    expect(origins(copied)).toEqual(['https://portal.test', 'https://portal.test', 'https://portal.test', 'https://portal.test']);
+    expect(methods(copied)).toEqual(['portal', 'portal', 'portal', 'portal']);
+
+    const withShareSheet: WorldOptions = {
+      platformId: 'crazygames',
+      prepare: (fakes) => {
+        invites(fakes);
+        withSystemShare(fakes);
+      },
+    };
+    // The device's own share sheet, and the copy button beside it.
+    expect(methods(await fourShares(withShareSheet, 'primary'))).toEqual(['portal', 'portal', 'portal', 'portal']);
+    expect(methods(await fourShares(withShareSheet, 'secondary'))).toEqual(['portal', 'portal', 'portal', 'portal']);
+  });
+
+  it('on a portal that gives no invite link, the public address is the game\'s own link: the way it went out is reported', async () => {
+    const copied = await fourShares({ platformId: 'crazygames' }, 'primary');
+    expect(origins(copied)).toEqual(['https://kl.test', 'https://kl.test', 'https://kl.test', 'https://kl.test']);
+    expect(methods(copied)).toEqual(['clipboard', 'clipboard', 'clipboard', 'clipboard']);
+    expect(methods(await fourShares({ platformId: 'crazygames', prepare: withSystemShare }, 'primary'))).toEqual(['web_share', 'web_share', 'web_share', 'web_share']);
+  });
+
+  it('on the web a link is never the portal\'s: the way it went out is reported', async () => {
+    const copied = await fourShares({}, 'primary');
+    expect(origins(copied)).toEqual(['https://kl.test', 'https://kl.test', 'https://kl.test', 'https://kl.test']);
+    expect(methods(copied)).toEqual(['clipboard', 'clipboard', 'clipboard', 'clipboard']);
+    expect(methods(await fourShares({ prepare: withSystemShare }, 'primary'))).toEqual(['web_share', 'web_share', 'web_share', 'web_share']);
+    expect(methods(await fourShares({ prepare: withSystemShare }, 'secondary'))).toEqual(['clipboard', 'clipboard', 'clipboard', 'clipboard']);
+  });
+
+  it('the platform\'s word decides, not the look of the link nor the name of the platform', async () => {
+    // A portal's invite link is reported as such wherever the platform says so...
+    const said = await fourShares({ prepare: (fakes) => (fakes.platform.invites = true) }, 'primary');
+    expect(methods(said)).toEqual(['portal', 'portal', 'portal', 'portal']);
+    // ...and a refused copy on one is still a share by the portal's link.
+    const refused = sharing({
+      platformId: 'crazygames',
+      prepare: (fakes) => {
+        fakes.platform.invites = true;
+        fakes.port.copyAnswer = false;
+      },
+    });
+    refused.answer('primary');
+    await refused.settle();
+    expect(refused.sheet('share').note).toBe(SHARE.copyRefused);
+    expect(clicks(refused)).toEqual([{ type: 'daily_result', method: 'portal', wording: 'a' }]);
   });
 });
 

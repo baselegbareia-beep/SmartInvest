@@ -7,6 +7,7 @@ import { createLevelSource } from './core/levelSource';
 import { createGameView } from './game';
 import { createSaveStore } from './meta/save';
 import { createClock, createServices, createStore } from './services';
+import { erasedMarkSet } from './services/analytics/erase';
 import { createUi } from './ui';
 
 /**
@@ -49,6 +50,8 @@ function boot(): void {
   const root = document.getElementById('app') ?? document.body.appendChild(document.createElement('div'));
 
   const store = createStore();
+  // Asked before the services exist: creating the statistics finishes the erase and takes its mark away.
+  const erased = erasedMarkSet(store);
   const clock = createClock(store);
   const saves = createSaveStore(store, clock.now, Math.random);
   const session = countSession(saves, clock.now());
@@ -70,6 +73,7 @@ function boot(): void {
     timers: createTimers(),
     session,
     assignments,
+    erased,
   });
 
   const launch = services.platform.launchParams();
@@ -88,6 +92,10 @@ function boot(): void {
   window.addEventListener('pageshow', (event) => {
     if (event.persisted && document.visibilityState === 'visible') app.pageVisible();
   });
+  // A page loaded in the background (a link opened in a new tab, a restored window) hears of no
+  // change until it is first shown. It is told how it starts, before the canvas does: the time
+  // until then is not time on screen, and it reloads if another copy has played meanwhile.
+  if (document.visibilityState === 'hidden') app.pageHidden();
   // Another copy of the game on this device (a second tab, the installed app) wrote to storage.
   window.addEventListener('storage', (event) => app.storageChanged(event.key));
   // A challenge link followed while the game is open changes only the fragment: no page load.

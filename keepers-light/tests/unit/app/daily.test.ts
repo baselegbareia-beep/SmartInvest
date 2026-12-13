@@ -542,6 +542,28 @@ describe('a clock that goes back', () => {
     expect(world.save.daily.results[String(TONIGHT - 1)]).toBeUndefined();
   });
 
+  it('a puzzle finished after the clock went back past its night records nothing: the board is put away as it is lit', () => {
+    const world = start(regular(0));
+    world.view.play([0, 3, 4, 5]);
+    // The clock is put back a day, and the last tile is covered before the minute's check has run.
+    world.clock.jump(-MS_PER_DAY);
+    world.view.step(2);
+
+    // Night TONIGHT is still to come: nothing is recorded for it, and nothing celebrates.
+    expect(world.save.daily.results).toEqual({});
+    expect(world.analytics.count('level_complete')).toBe(0);
+    expect(world.analytics.count('daily_complete')).toBe(0);
+    expect(world.save.streak).toMatchObject({ current: 0, lastNight: null });
+    expect(world.save.chapter.houses).toBe(0);
+    world.view.celebrate();
+    expect(world.state().sheet).toBeNull();
+    expect(world.state().toast).toBeNull();
+    // The board of the night it now is has taken its place, and the line is kept for its own night.
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT - 1}`);
+    expect(world.state().header.subtitle).toContain(`Night ${TONIGHT - 1}`);
+    expect(world.save.daily.progress).toMatchObject({ levelId: `daily-${TONIGHT}`, path: [1, 0, 3, 4, 5] });
+  });
+
   it('a reload while the clock is back does not throw the later night\'s line away', () => {
     const world = start(regular(0));
     world.view.play([0, 3]);

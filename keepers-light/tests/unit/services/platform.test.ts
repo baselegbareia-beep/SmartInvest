@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ShareType } from '../../../src/contracts/events';
-import type { LaunchParams } from '../../../src/contracts/services';
+import type { LaunchParams, ShareLink } from '../../../src/contracts/services';
 import { SHARE_MARK, createPlatform, parseLaunch, shareLink, validSource, validWatchCode } from '../../../src/services/platform';
 import type { LaunchInput } from '../../../src/services/platform';
 import { createArtifactPlatform } from '../../../src/services/platform/artifact';
@@ -12,6 +12,11 @@ import { createWebPlatform, watchForUpdates } from '../../../src/services/platfo
 const launch = (input: Partial<LaunchInput>): LaunchParams => parseLaunch({ hash: '', search: '', standalone: false, platform: 'web', ...input });
 
 const KINDS: ShareType[] = ['daily_result', 'watch_challenge', 'challenge_reply', 'game_link'];
+
+/** What a platform answers for an address of the game itself; `own('')` where it has no link at all. Never the portal's. */
+const own = (url: string): ShareLink => ({ url, portal: false });
+/** What a platform answers for a link the portal's SDK made. */
+const invite = (url: string): ShareLink => ({ url, portal: true });
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -157,8 +162,8 @@ describe('platforms where the browser offers nothing (plain Node)', () => {
     expect(platform.canInstall()).toBe(false);
     await expect(platform.promptInstall()).resolves.toBe(false);
     // Plain Node has no page address and this build names no public one: no link.
-    expect(platform.shareUrl('watch_challenge', 'AB12')).toBe('');
-    expect(platform.shareUrl('game_link')).toBe('');
+    expect(platform.shareUrl('watch_challenge', 'AB12')).toEqual(own(''));
+    expect(platform.shareUrl('game_link')).toEqual(own(''));
     expect(() => {
       platform.loadingStart();
       platform.loadingStop();
@@ -182,36 +187,36 @@ describe('platforms where the browser offers nothing (plain Node)', () => {
   it('shares no link from the preview frame, whose own address opens for nobody else', () => {
     vi.stubGlobal('location', { protocol: 'https:', origin: 'https://frame.example', pathname: '/preview/', hash: '', search: '' });
     const platform = createArtifactPlatform();
-    for (const kind of KINDS) expect(platform.shareUrl(kind)).toBe('');
-    expect(platform.shareUrl('watch_challenge', 'ABCDE-FGHJK-LMNP')).toBe('');
+    for (const kind of KINDS) expect(platform.shareUrl(kind)).toEqual(own(''));
+    expect(platform.shareUrl('watch_challenge', 'ABCDE-FGHJK-LMNP')).toEqual(own(''));
   });
 
   it('shares the public address from the preview frame when the build names one', () => {
     vi.stubEnv('VITE_PUBLIC_URL', 'https://example.org/kl/');
     const platform = createArtifactPlatform();
-    expect(platform.shareUrl('daily_result')).toBe('https://example.org/kl/?source=share_daily');
-    expect(platform.shareUrl('watch_challenge', 'AB12')).toBe('https://example.org/kl/?source=share_watch#watch-AB12');
+    expect(platform.shareUrl('daily_result')).toEqual(own('https://example.org/kl/?source=share_daily'));
+    expect(platform.shareUrl('watch_challenge', 'AB12')).toEqual(own('https://example.org/kl/?source=share_watch#watch-AB12'));
   });
 
   it('shares the page\'s own address on the web, marked by kind, without its query or fragment', () => {
     vi.stubGlobal('location', { protocol: 'https:', origin: 'https://play.example', pathname: '/kl/', hash: '#watch-OLD1', search: '?source=notification&e2e=1' });
     const platform = createWebPlatform();
-    expect(platform.shareUrl('daily_result')).toBe('https://play.example/kl/?source=share_daily');
-    expect(platform.shareUrl('challenge_reply')).toBe('https://play.example/kl/?source=share_reply');
-    expect(platform.shareUrl('game_link')).toBe('https://play.example/kl/?source=share_game');
-    expect(platform.shareUrl('watch_challenge', 'AB12')).toBe('https://play.example/kl/?source=share_watch#watch-AB12');
+    expect(platform.shareUrl('daily_result')).toEqual(own('https://play.example/kl/?source=share_daily'));
+    expect(platform.shareUrl('challenge_reply')).toEqual(own('https://play.example/kl/?source=share_reply'));
+    expect(platform.shareUrl('game_link')).toEqual(own('https://play.example/kl/?source=share_game'));
+    expect(platform.shareUrl('watch_challenge', 'AB12')).toEqual(own('https://play.example/kl/?source=share_watch#watch-AB12'));
     expect(platform.launchParams()).toMatchObject({ source: 'notification', fromNotification: true, watchCode: 'OLD1', e2e: true });
   });
 
   it('prefers the public address the build names', () => {
     vi.stubGlobal('location', { protocol: 'https:', origin: 'https://staging.example', pathname: '/', hash: '', search: '' });
     vi.stubEnv('VITE_PUBLIC_URL', 'https://example.org/kl/');
-    expect(createWebPlatform().shareUrl('game_link')).toBe('https://example.org/kl/?source=share_game');
+    expect(createWebPlatform().shareUrl('game_link')).toEqual(own('https://example.org/kl/?source=share_game'));
   });
 
   it('has no link to share from a page that is not on the web', () => {
     vi.stubGlobal('location', { protocol: 'file:', origin: 'null', pathname: '/home/kl/index.html', hash: '', search: '' });
-    expect(createWebPlatform().shareUrl('game_link')).toBe('');
+    expect(createWebPlatform().shareUrl('game_link')).toEqual(own(''));
   });
 
   it('does not differ between two web platforms made in one process', () => {
@@ -442,7 +447,7 @@ describe('the CrazyGames platform', () => {
       platform.happytime();
     }).not.toThrow();
     expect(platform.launchParams()).toMatchObject({ source: 'crazygames', watchCode: null });
-    for (const kind of KINDS) expect(platform.shareUrl(kind, 'AB12')).toBe('');
+    for (const kind of KINDS) expect(platform.shareUrl(kind, 'AB12')).toEqual(own(''));
   });
 
   it('stops waiting for a script that neither loads nor fails, within its time limit', async () => {
@@ -474,7 +479,7 @@ describe('the CrazyGames platform', () => {
     platform.happytime();
     platform.gameplayStop();
     expect(script.calls).toEqual(['init', 'loadingStart', 'loadingStop', 'gameplayStart', 'happytime', 'gameplayStop']);
-    expect(platform.shareUrl('game_link')).toBe('https://www.crazygames.com/game/keepers-light?source=share_game');
+    expect(platform.shareUrl('game_link')).toEqual(invite('https://www.crazygames.com/game/keepers-light?source=share_game'));
   });
 
   it('attaches an SDK whose own init() finishes after the time limit', async () => {
@@ -544,14 +549,14 @@ describe('the CrazyGames platform', () => {
     expect(platform.launchParams().watchCode).toBeNull();
   });
 
-  it('shares the portal\'s invite link, carrying the mark and the challenge as its parameters', async () => {
+  it('shares the portal\'s invite link, carrying the mark and the challenge as its parameters, and says it is the portal\'s', async () => {
     const { sdk } = fakeSdk();
     const platform = createCrazyGamesPlatform({ locate: () => sdk, ...quick });
     await platform.init();
-    expect(platform.shareUrl('watch_challenge', 'AB12-cd34')).toBe('https://www.crazygames.com/game/keepers-light?source=share_watch&watch=AB12-cd34');
-    expect(platform.shareUrl('challenge_reply', 'AB12-cd34')).toBe('https://www.crazygames.com/game/keepers-light?source=share_reply&watch=AB12-cd34');
-    expect(platform.shareUrl('daily_result')).toBe('https://www.crazygames.com/game/keepers-light?source=share_daily');
-    expect(platform.shareUrl('game_link')).toBe('https://www.crazygames.com/game/keepers-light?source=share_game');
+    expect(platform.shareUrl('watch_challenge', 'AB12-cd34')).toEqual(invite('https://www.crazygames.com/game/keepers-light?source=share_watch&watch=AB12-cd34'));
+    expect(platform.shareUrl('challenge_reply', 'AB12-cd34')).toEqual(invite('https://www.crazygames.com/game/keepers-light?source=share_reply&watch=AB12-cd34'));
+    expect(platform.shareUrl('daily_result')).toEqual(invite('https://www.crazygames.com/game/keepers-light?source=share_daily'));
+    expect(platform.shareUrl('game_link')).toEqual(invite('https://www.crazygames.com/game/keepers-light?source=share_game'));
   });
 
   it('reads the challenge and the mark of an invite at launch, once the SDK is there', async () => {
@@ -584,32 +589,32 @@ describe('the CrazyGames platform', () => {
     const platform = createCrazyGamesPlatform({ locate: () => sdk, ...quick });
     await platform.init();
     for (const kind of KINDS) {
-      expect(platform.shareUrl(kind)).toBe('');
-      expect(platform.shareUrl(kind, 'AB12')).toBe('');
+      expect(platform.shareUrl(kind)).toEqual(own(''));
+      expect(platform.shareUrl(kind, 'AB12')).toEqual(own(''));
     }
     expect(platform.launchParams()).toMatchObject({ watchCode: null, source: 'crazygames' });
 
     const { sdk: promising } = fakeSdk({ inviteLink: () => Promise.resolve('https://later.example') });
     const other = createCrazyGamesPlatform({ locate: () => promising, ...quick });
     await other.init();
-    expect(other.shareUrl('watch_challenge', 'AB12')).toBe('');
+    expect(other.shareUrl('watch_challenge', 'AB12')).toEqual(own(''));
 
     const { sdk: empty } = fakeSdk({ inviteLink: () => '' });
     const third = createCrazyGamesPlatform({ locate: () => empty, ...quick });
     await third.init();
-    expect(third.shareUrl('game_link')).toBe('');
+    expect(third.shareUrl('game_link')).toEqual(own(''));
   });
 
-  it('falls back to the public address the build names when the portal gives no link', async () => {
+  it('falls back to the public address the build names when the portal gives no link: the game\'s own link, not the portal\'s', async () => {
     vi.stubEnv('VITE_PUBLIC_URL', 'https://example.org/kl/');
     const { sdk } = fakeSdk({ inviteLink: undefined });
     const platform = createCrazyGamesPlatform({ locate: () => sdk, ...quick });
     await platform.init();
-    expect(platform.shareUrl('watch_challenge', 'AB12')).toBe('https://example.org/kl/?source=share_watch#watch-AB12');
-    expect(platform.shareUrl('daily_result')).toBe('https://example.org/kl/?source=share_daily');
+    expect(platform.shareUrl('watch_challenge', 'AB12')).toEqual(own('https://example.org/kl/?source=share_watch#watch-AB12'));
+    expect(platform.shareUrl('daily_result')).toEqual(own('https://example.org/kl/?source=share_daily'));
 
     const without = createCrazyGamesPlatform({ locate: () => undefined, ...noTag, ...quick });
-    expect(without.shareUrl('game_link')).toBe('https://example.org/kl/?source=share_game');
+    expect(without.shareUrl('game_link')).toEqual(own('https://example.org/kl/?source=share_game'));
   });
 
   it('reports the portal mute setting at start and on every change', async () => {

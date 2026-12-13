@@ -34,8 +34,12 @@ export interface BoardOptions {
   /** Night Watch: this lantern carries rare glass and is drawn as a star in `color`. */
   rare: { cell: number; color: number } | null;
   /**
-   * First-night boards: a ghost fingertip traces the reference solution after `afterIdleMs`
-   * without input (0 = straight away) and hides as soon as the player moves.
+   * First-night boards: after `afterIdleMs` without input (0 = straight away) a ghost fingertip
+   * traces a way to finish from where the player's own line is, and hides as soon as the player
+   * moves. While the line can still be finished it goes on from the head (on an untouched board
+   * that is the reference solution); when it cannot, it goes back along the line to the last
+   * tile from which it can, which is the gesture that rescues the board. These boards may have
+   * no buttons and no caption, so no line is ever left without this answer.
    */
   ghost: { afterIdleMs: number } | null;
   /** 'first': show instantly (nothing delays the first board). 'next': the previous board glides out and this one in. 'restore': appear with the saved line already drawn. */
@@ -111,7 +115,13 @@ export interface GameView {
   undo(source: 'button' | 'key'): boolean;
   /** Send the line back to the keeper. False if it was already there. */
   restart(): boolean;
-  /** Show a hint on the board for a few seconds. */
+  /**
+   * Show a hint on the board. A way on (`forward`) stays a few seconds or until the next step.
+   * A step-back mark (the ring on the tile to go back to, the dimmed tail) stays as long as it is
+   * needed: until the head is back on the marked tile (the line is no longer than `keepLength`),
+   * or the line grows, or the board is restarted or replaced. The app keeps its caption by the
+   * same rule.
+   */
   showHint(hint: Hint): void;
 
   setLook(look: BoardLook): void;

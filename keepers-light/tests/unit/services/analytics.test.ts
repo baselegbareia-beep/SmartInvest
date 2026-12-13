@@ -6,6 +6,8 @@ import type { Analytics, Clock } from '../../../src/contracts/services';
 import { createAnalytics, privacySignal } from '../../../src/services/analytics';
 import { PENDING_CAPACITY, RING_CAPACITY, createAnalyticsCore, readEventLog } from '../../../src/services/analytics/core';
 import type { AnalyticsContext, AnalyticsSink, SinkFactory, SinkSpec } from '../../../src/services/analytics/core';
+import { ERASED_MARK_KEY, SDK_KEY_PREFIXES, erasedMarkSet, removeSdkEntries } from '../../../src/services/analytics/erase';
+import type { SdkStorage } from '../../../src/services/analytics/erase';
 import { GA_FIELD_LIMITS, GA_PROGRESSION, createGameAnalyticsSink, gaCustomFields, gaPart, loadGameAnalytics, mapToGameAnalytics } from '../../../src/services/analytics/gameanalytics';
 import type { GameAnalyticsInner, GameAnalyticsLike } from '../../../src/services/analytics/gameanalytics';
 import { DEFAULT_POSTHOG_HOST, POSTHOG_KEPT, createPosthogSink, loadPosthog, posthogConfig } from '../../../src/services/analytics/posthog';
@@ -405,6 +407,35 @@ describe('the analytics facade', () => {
     expect(local.flushes).toBe(2);
     expect(remote.flushes).toBe(1);
   });
+
+  it('flush with `localLog: false` leaves the stored log alone, and the sinks send as before', () => {
+    const remote = recorder('posthog', true);
+    const { analytics, store } = core([remote.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.flush();
+    // Another copy of the game has since stored a log of its own (a new player's, after an erase).
+    const theirs = JSON.stringify([{ name: 'map_view', props: { houses_lit: 9 }, at: 5, session: 1 }]);
+    store.set(GAME.storage.eventLog, theirs);
+
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.flush({ localLog: false });
+    expect(store.get(GAME.storage.eventLog)).toBe(theirs);
+    expect(remote.flushes).toBe(2);
+    expect(housesLit(remote.events)).toEqual([1, 2]);
+
+    // Nothing was written where nothing was stored either.
+    store.remove(GAME.storage.eventLog);
+    analytics.flush({ localLog: false });
+    expect(store.get(GAME.storage.eventLog)).toBeNull();
+
+    // The log in memory is whole, and a flush that may write it does: with the option on, or without it.
+    expect(analytics.recent()).toHaveLength(2);
+    analytics.flush({ localLog: true });
+    expect(readEventLog(store).map((event) => (event as LoggedEvent<'map_view'>).props.houses_lit)).toEqual([1, 2]);
+    analytics.track('map_view', { houses_lit: 3 });
+    analytics.flush({});
+    expect(readEventLog(store)).toHaveLength(3);
+  });
 });
 
 describe('the session number, the built-in sinks and forgetting', () => {
@@ -485,6 +516,155 @@ describe('the session number, the built-in sinks and forgetting', () => {
     analytics.forget();
     analytics.flush();
     expect(store.get(GAME.storage.eventLog)).toBeNull();
+  });
+});
+
+/** A browser's localStorage, as far as finding and removing entries goes. */
+function browserStorage(entries: Record<string, string>): SdkStorage & { names(): string[]; put(name: string, value: string): void } {
+  const values = new Map(Object.entries(entries));
+  return {
+    get length(): number {
+      return values.size;
+    },
+    key: (index) => Array.from(values.keys())[index] ?? null,
+    removeItem: (name) => void values.delete(name),
+    names: () => Array.from(values.keys()),
+    put: (name, value) => void values.set(name, value),
+  };
+}
+
+describe('what "Erase progress" leaves in the browser for a statistics service', () => {
+  /** What GameAnalytics keeps (GAStore.KeyFormat, 'GA::{0}::{1}'), beside the game's own keys and a stranger's. */
+  const GA_ENTRIES = { 'GA::made-up-key::session_num': '7', 'GA::made-up-key::ga_event_store': '[{"category":"design"}]', 'GA::older-key::session_num': '2' };
+  const KEPT = { [GAME.storage.save]: '{"v":1}', [GAME.storage.remoteConfig]: '{}', [GAME.storage.debug]: '1', 'another.app': 'x', 'GA:not-quite': 'y', 'xGA::z': 'z' };
+
+  const withBrowser = (sinks: SinkSpec[] = []): { analytics: Analytics; store: ReturnType<typeof createMemoryStore>; browser: ReturnType<typeof browserStorage>; next(nextSinks?: SinkSpec[]): Analytics } => {
+    const store = createMemoryStore();
+    const browser = browserStorage({ ...GA_ENTRIES, ...KEPT });
+    const create = (list: SinkSpec[]): Analytics => createAnalyticsCore({ store, clock: fixedClock(), session: 1, sinks: list, privacySignal: false, sdkStorage: () => browser });
+    return { analytics: create(sinks), store, browser, next: (nextSinks = []) => create(nextSinks) };
+  };
+
+  it('knows the names GameAnalytics really stores under', () => {
+    const source = readFileSync('node_modules/gameanalytics/dist/GameAnalytics.esm.js', 'utf8');
+    expect(source).toContain('GAStore.KeyFormat = "GA::{0}::{1}"');
+    expect(SDK_KEY_PREFIXES).toEqual(['GA::']);
+    // The game's own names can never be taken for a service's.
+    for (const name of [...Object.values(GAME.storage), `${GAME.storage.save}.future`, ERASED_MARK_KEY]) {
+      expect(SDK_KEY_PREFIXES.some((prefix) => name.startsWith(prefix))).toBe(false);
+    }
+  });
+
+  it('forget removes every entry of a statistics service at once, touches nothing else, and leaves a mark for the next page load', () => {
+    const { analytics, store, browser } = withBrowser();
+    expect(erasedMarkSet(store)).toBe(false);
+    analytics.forget();
+    expect(browser.names().sort()).toEqual(Object.keys(KEPT).sort());
+    expect(erasedMarkSet(store)).toBe(true);
+    expect(store.get(ERASED_MARK_KEY)).not.toBeNull();
+  });
+
+  it('the next page load removes what the closing page wrote meanwhile, before any service is started, and takes the mark away', () => {
+    const { analytics, store, browser, next } = withBrowser();
+    analytics.forget();
+    // The SDK of the page that erased is still running: it stores its state again as the page closes.
+    browser.put('GA::made-up-key::session_num', '7');
+    browser.put('GA::made-up-key::ga_event_store', '[{"category":"session_end"}]');
+
+    /** What a service finds in the browser at the moment it is started. */
+    let foundAtStart: string[] | null = null;
+    const service: SinkSpec = {
+      name: 'gameanalytics',
+      remote: true,
+      load: () => () => {
+        foundAtStart = browser.names().filter((name) => name.startsWith('GA::'));
+        browser.put('GA::made-up-key::session_num', '1');
+        return { event: () => undefined };
+      },
+    };
+    const fresh = next([service]);
+    expect(browser.names().sort()).toEqual(Object.keys(KEPT).sort());
+    expect(erasedMarkSet(store)).toBe(false);
+    expect(store.get(ERASED_MARK_KEY)).toBeNull();
+
+    fresh.track('map_view', { houses_lit: 1 });
+    expect(foundAtStart).toEqual([]);
+
+    // From here the entries are the new player's: the page load after that leaves them alone.
+    next();
+    expect(browser.names()).toContain('GA::made-up-key::session_num');
+  });
+
+  it('a page load that follows no erase removes nothing', () => {
+    const { browser, next } = withBrowser();
+    next();
+    expect(browser.names().sort()).toEqual([...Object.keys(GA_ENTRIES), ...Object.keys(KEPT)].sort());
+  });
+
+  it('where the browser refuses storage nothing throws, and the mark is still settled', () => {
+    const refusals: Array<() => SdkStorage | null | undefined> = [
+      () => {
+        throw new Error('SecurityError');
+      },
+      () => null,
+      () => undefined,
+      () => ({
+        get length(): number {
+          throw new Error('gone');
+        },
+        key: () => null,
+        removeItem: () => undefined,
+      }),
+      () => ({
+        length: 1,
+        key: () => 'GA::made-up-key::session_num',
+        removeItem: () => {
+          throw new Error('read-only');
+        },
+      }),
+    ];
+    for (const open of refusals) {
+      const store = createMemoryStore();
+      const create = (): Analytics => createAnalyticsCore({ store, clock: fixedClock(), session: 1, sinks: [], privacySignal: false, sdkStorage: open });
+      const analytics = create();
+      expect(() => analytics.forget()).not.toThrow();
+      expect(erasedMarkSet(store)).toBe(true);
+      expect(() => create()).not.toThrow();
+      expect(erasedMarkSet(store)).toBe(false);
+      expect(() => removeSdkEntries(open)).not.toThrow();
+    }
+    // No browser storage at all (plain Node): forget still empties the log and leaves the mark.
+    const { analytics, store } = core([]);
+    expect(() => analytics.forget()).not.toThrow();
+    expect(erasedMarkSet(store)).toBe(true);
+    expect(() => removeSdkEntries(undefined)).not.toThrow();
+  });
+
+  it('the game\'s analytics look in the page\'s own localStorage', () => {
+    const browser = browserStorage({ ...GA_ENTRIES, ...KEPT });
+    vi.stubGlobal('window', { localStorage: browser });
+    try {
+      const store = createMemoryStore();
+      const analytics = createAnalytics({ store, clock: fixedClock(), platform: 'web', playerId: 'p', session: 1 });
+      analytics.forget();
+      expect(browser.names().sort()).toEqual(Object.keys(KEPT).sort());
+
+      browser.put('GA::made-up-key::session_num', '7');
+      createAnalytics({ store, clock: fixedClock(), platform: 'web', playerId: 'q', session: 1 });
+      expect(browser.names().sort()).toEqual(Object.keys(KEPT).sort());
+      expect(erasedMarkSet(store)).toBe(false);
+
+      // A frame that may not even read the property.
+      vi.stubGlobal('window', {
+        get localStorage(): Storage {
+          throw new Error('SecurityError');
+        },
+      });
+      const framed = createAnalytics({ store, clock: fixedClock(), platform: 'artifact', playerId: 'r', session: 1 });
+      expect(() => framed.forget()).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
