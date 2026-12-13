@@ -6,9 +6,9 @@
  *
  * The file names every third-party package whose code or font data is part of any of the three
  * builds, with its version, its licence and the full notice text, all read from node_modules. It
- * also carries the notices of code that those packages include from elsewhere: whole libraries
- * inside a package's bundled file, and pieces named only in a comment of that file (minifying
- * drops the comment, so the notice has to travel here). No notice text is written in this script.
+ * also carries the notices of code by someone else inside those packages: whole libraries in a
+ * package's bundled file, and pieces named only in a comment of that file (minifying drops the
+ * comment, so the notice has to travel here). No notice text is written in this script.
  *
  * The list was taken from the builds themselves (the packages named in the source maps of the
  * web, CrazyGames and preview builds, and in the source maps the pre-built packages ship). When
@@ -50,7 +50,7 @@ const PACKAGES = [
 ];
 
 /**
- * Bundled files that include code from elsewhere, and what accounts for every attribution in
+ * Bundled files that include code by someone else, and what accounts for every attribution in
  * them. `firstUnlistedNotice` stops this script at a line it cannot account for, so a library or
  * a notice that arrives with an upgrade is looked at by a person instead of going unnoticed.
  *
@@ -58,7 +58,7 @@ const PACKAGES = [
  * own: the holders the package names in the "@copyright" line of its own file headers. A comment
  *   whose every @copyright line names one of them is the package's own work, whoever its @author
  *   lines credit: it is covered by the package's notice in PACKAGES.
- * notices: code from elsewhere, each with the notice the package ships for it.
+ * notices: code by someone else, each with the notice the package ships for it.
  *   marker: a text inside the notice's comment; the whole comment is copied.
  *   file: where that comment is, when the bundled file does not carry it (a licence file that the
  *     package's own bundler leaves out) or carries a copy of it. Default: the bundled file.
@@ -73,7 +73,7 @@ const INCLUDED = [
     file: 'dist/phaser.esm.js',
     // Older headers say Photon Storm Ltd., the name Phaser was published under (those headers
     // link to github.com/photonstorm/phaser). Some of Phaser's own headers also credit the author
-    // of code a file is based on (base64-arraybuffer, a stable sort, an R-tree, in three files):
+    // of code a file is based on (base64-arraybuffer in two files, a stable sort, an R-tree):
     // Phaser states its own copyright over those files and ships no other notice for them, so
     // there is no text this script could copy.
     own: ['Phaser Studio Inc.', 'Photon Storm Ltd.'],
@@ -343,7 +343,7 @@ function render(packages, included) {
     'A package "built into" another one arrives inside that package\'s bundled file. The version',
     'printed for it is the one installed beside it when this file was made; its notice is the same.',
     '',
-    'Code "inside" a package is code from elsewhere that the package\'s bundled file contains. It',
+    'Code "inside" a package is code by someone else that the package\'s bundled file contains. It',
     'is listed with the notice the package ships for it. Where that is only a few lines naming',
     'an author and a licence, the package ships no fuller text.',
     '',

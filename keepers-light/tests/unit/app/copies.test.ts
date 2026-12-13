@@ -202,6 +202,7 @@ describe('the notice that this copy fell behind', () => {
     // A passing toast queues behind it instead of covering it.
     b.dispatch({ type: 'tab', tab: 'more' });
     b.dispatch({ type: 'share_game' });
+    b.answer('primary');
     await b.settle();
     expect(b.port.copiedTexts).toHaveLength(1);
     expect(b.state().toast).toMatchObject(STALE_TOAST);

@@ -315,6 +315,17 @@ export function privacyLines(input: PrivacyInput): string[] {
   return lines;
 }
 
+/**
+ * The licence notices under About. `file`: the text of `licenses.txt` once it was read, null when
+ * there was nothing to read, undefined while it is still being asked for.
+ */
+export function licencesVM(open: boolean, file: string | null | undefined): MoreVM['licences'] {
+  if (!open) return { state: 'closed', text: '' };
+  if (file === undefined) return { state: 'loading', text: MORE.licencesLoading };
+  if (file === null) return { state: 'missing', text: MORE.licencesMissing };
+  return { state: 'ready', text: file };
+}
+
 export interface MoreInput {
   save: SaveData;
   tunables: Tunables;
@@ -324,6 +335,10 @@ export interface MoreInput {
   /** The browser's own answer; a reminder that was switched on is only shown as on while it stands. */
   permission: 'granted' | 'denied' | 'default' | 'unsupported';
   canInstall: boolean;
+  /** A link to the game exists here that a friend could open. */
+  canShareGame: boolean;
+  /** licencesVM(): the licence notices under About. */
+  licences: MoreVM['licences'];
   progressIsSaved: boolean;
   /** Analytics.remoteSinks(). */
   remoteSinks: readonly string[];
@@ -353,6 +368,7 @@ export function moreVM(input: MoreInput): MoreVM {
             note: REMINDER.settingsNote(capability),
           },
     canInstall: input.canInstall,
+    canShareGame: input.canShareGame,
     progressIsSaved: input.progressIsSaved,
     howToPlay: [...MORE.howToPlay, ...discovered.map((mechanic) => DISCOVERIES[mechanic].rule), MORE.keyboard],
     privacy: privacyLines({
@@ -362,6 +378,7 @@ export function moreVM(input: MoreInput): MoreVM {
       capability,
     }),
     credits: MORE.credits.slice(),
+    licences: input.licences,
     version: MORE.version,
   };
 }

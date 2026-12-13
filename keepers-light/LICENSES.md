@@ -36,11 +36,36 @@ generated from `node_modules` by `node scripts/gen-licences.mjs`; `--check` (and
 | fflate | 0.4.x | MIT | Built into posthog-js (compression) | web, CrazyGames |
 | gameanalytics | 5.1.0 | MIT | Optional analytics sink: a separate file, fetched only when keys are configured at build time and statistics are on | web, CrazyGames |
 
-Code that these packages include from elsewhere and name only in a comment of their bundled file
-is listed at the end of `public/licenses.txt` with the notice found there: Earcut (ISC),
-Simplify.js (BSD 2-Clause), psrdnoise (MIT) and three short attributions of the Matter.js physics
-code inside Phaser; CryptoJS 3.1.2 inside gameanalytics. The generator stops when a bundled file
-states a copyright it does not know, so a notice that arrives with an upgrade cannot be missed.
+Some of these packages carry code by someone else inside their bundled file. It is listed at the
+end of `public/licenses.txt` with the notice the package ships for it:
+
+| Code | Version | Licence | Holder | Inside | Notice read from |
+|---|---|---|---|---|---|
+| Matter.js (the physics engine; the game uses no physics, but Phaser's bundle holds the whole library) | 0.20.0 | MIT | Liam Brummitt and contributors | phaser | `src/physics/matter-js/lib/license.js` (Phaser's bundle leaves this file out) |
+| poly-decomp (Matter.js's helper for concave shapes) | 0.3.0 | MIT | Stefan Hedman | phaser | the header of `src/physics/matter-js/poly-decomp/index.js`; the package ships no fuller text |
+| Earcut | not stated | ISC | Mapbox | phaser | a comment of the bundled file |
+| Simplify.js | not stated | BSD 2-Clause | Vladimir Agafonkin | phaser | a comment of the bundled file |
+| psrdnoise | 2021-12-02 | MIT | Stefan Gustavson and Ian McEwan | phaser | a comment of the bundled file |
+| Three pieces inside Matter.js: javascript-algorithms, an SVG path conversion, a polygon convexity test | not stated | MIT; "reuse licence"; "use permitted" | Minko Gechev; Gavin Kistner; Paul Bourke | phaser | comments of the bundled file |
+| Phaser.Math.Median | part of Phaser | MIT | RoboWhale | phaser | the file's header in the bundled file |
+| PhysicsEditor parser (in Phaser's Matter.js physics) | part of Phaser | MIT | CodeAndWeb GmbH, with Phaser Studio Inc. | phaser | the file's header in the bundled file |
+| CryptoJS | 3.1.2 | named by a link only | Jeff Mott | gameanalytics | a comment of the bundled file; the package ships no fuller text |
+
+The two versions in this table are the ones Phaser's bundled file states itself (`Matter.version`
+and the line under the poly-decomp header); the generator reads them there and stops if either is
+gone, so a library that leaves the bundle or changes cannot keep a stale entry.
+
+The generator stops at any line of a bundled file that attributes code to someone and is not
+accounted for: a copyright stated in running text, or an `@license`, `@author` or `@copyright`
+line. A line is accounted for when its comment is a listed notice, when the comment's copyright is
+the package's own (Phaser's file headers), or when the comment is one of three short credits that
+`scripts/gen-licences.mjs` quotes word for word together with the reason each needs no notice. So
+a library or a notice that arrives with an upgrade is looked at by a person before it ships.
+
+Four of Phaser's own file headers (copyright Phaser Studio Inc.) also credit the author of code
+the file is based on: base64-arraybuffer (Niklas von Hertzen, two files), a stable sort (Angry
+Bytes and contributors) and an R-tree (Vladimir Agafonkin). Phaser ships no notice text for them,
+so there is nothing the generator could copy; they are covered by Phaser's own notice.
 
 The sandboxed preview build never contains an analytics file, whatever keys are set.
 

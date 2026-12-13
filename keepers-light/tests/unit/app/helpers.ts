@@ -546,8 +546,13 @@ export interface FakePlatform extends Platform {
   offerInstall(): void;
   /** A new version is waiting. Returns how often `apply` has been called. */
   offerUpdate(): { applied: number };
-  /** Every shareUrl call: the kind of share, and the challenge code when one was given. */
+  /**
+   * Every shareUrl call: the kind of share, and the challenge code when one was given. The game
+   * asks whenever it composes what it offers, so this holds many more entries than shares made.
+   */
   shared: Array<{ kind: ShareType; code: string | undefined }>;
+  /** False: no friend could open a link from here (a sandboxed preview, a portal without its SDK). shareUrl answers ''. */
+  links: boolean;
 }
 
 /** The mark each kind of share puts on its link, as src/services/platform/shared.ts does. */
@@ -599,6 +604,7 @@ function fakePlatform(id: PlatformId, launch: LaunchParams, init: 'settled' | 's
     installable: false,
     installAnswer: true,
     shared: [],
+    links: true,
     init: () => initDone,
     finishInit: () => resolveInit(),
     launchParams: () => ({ ...platform.launch }),
@@ -609,6 +615,7 @@ function fakePlatform(id: PlatformId, launch: LaunchParams, init: 'settled' | 's
     happytime: () => void platform.calls.push('happytime'),
     shareUrl(kind, code) {
       platform.shared.push({ kind, code });
+      if (!platform.links) return '';
       const marked = `https://kl.test/?source=${SHARE_MARKS[kind]}`;
       return code ? `${marked}#watch-${code}` : marked;
     },
@@ -730,10 +737,23 @@ function fakeHaptics(): FakeHaptics {
   return haptics;
 }
 
+/** The licence notices as the fake port serves them: a few lines in the shape of public/licenses.txt. */
+export const LICENCES_TEXT = "Keeper's Light: licence notices\n\nPhaser 4.2.1\nMIT License\n\nFraunces, Figtree\nSIL Open Font License 1.1\n";
+
 export interface FakePort extends BrowserPort {
   shareAnswer: 'shared' | 'cancelled' | 'failed';
+  /** BrowserPort.canShare: false in a frame that may not open the share sheet. */
+  canShareAnswer: boolean;
   copyAnswer: boolean;
   downloadAnswer: boolean;
+  /** The files next to the game, by path. A path that is not here reads as null. */
+  files: Record<string, string>;
+  /** Every readText call. */
+  readPaths: string[];
+  /** True: share, copy and readText do not answer until release() is called (a slow browser). */
+  hold: boolean;
+  /** Let everything that was held back answer, with the answers as they are set now. */
+  release(): void;
   reducedMotion: boolean;
   cached: boolean;
   installed: boolean;
@@ -746,10 +766,21 @@ export interface FakePort extends BrowserPort {
 }
 
 function fakePort(platform: FakePlatform): FakePort {
+  const held: Array<() => void> = [];
+  /** `answer` is read when the promise settles, as a browser decides at that moment. */
+  const answered = <T>(answer: () => T): Promise<T> =>
+    port.hold ? new Promise((resolve) => held.push(() => resolve(answer()))) : Promise.resolve(answer());
   const port: FakePort = {
     shareAnswer: 'shared',
+    canShareAnswer: true,
     copyAnswer: true,
     downloadAnswer: true,
+    files: { 'licenses.txt': LICENCES_TEXT },
+    readPaths: [],
+    hold: false,
+    release() {
+      for (const answer of held.splice(0)) answer();
+    },
     reducedMotion: false,
     cached: false,
     installed: false,
@@ -761,11 +792,16 @@ function fakePort(platform: FakePlatform): FakePort {
     reloads: 0,
     share(text) {
       port.sharedTexts.push(text);
-      return Promise.resolve(port.shareAnswer);
+      return answered(() => port.shareAnswer);
     },
+    canShare: () => port.canShareAnswer,
     copy(text) {
       port.copiedTexts.push(text);
-      return Promise.resolve(port.copyAnswer);
+      return answered(() => port.copyAnswer);
+    },
+    readText(path) {
+      port.readPaths.push(path);
+      return answered(() => port.files[path] ?? null);
     },
     download(_file, filename) {
       port.downloads.push(filename);

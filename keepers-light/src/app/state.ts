@@ -44,7 +44,9 @@ export type ControlId =
   | 'next_watch'
   | 'challenge_friend'
   | 'skip_watch'
-  | 'skip_lesson';
+  | 'skip_lesson'
+  /** On a friend's island in play: put it away for good and go back to the player's own watch. */
+  | 'leave_challenge';
 
 export interface ControlVM {
   id: ControlId;
@@ -186,11 +188,20 @@ export interface MoreVM {
   /** Null where reminders cannot be offered at all. */
   reminder: ReminderVM | null;
   canInstall: boolean;
+  /** False where no friend could open a link to the game: "Share the game" is not offered there. */
+  canShareGame: boolean;
   /** False when the browser refused storage: progress lasts for this visit only. */
   progressIsSaved: boolean;
   howToPlay: string[];
   privacy: string[];
   credits: string[];
+  /**
+   * The licence notices of the code and type the game is built with (the file `licenses.txt` that
+   * every build carries), under About, closed until the player opens them. `text` is what the open
+   * block shows: one quiet line while `loading`, the file as it is when `ready`, and one sentence
+   * saying where the notices are when the file could not be read (`missing`). '' while `closed`.
+   */
+  licences: { state: 'closed' | 'loading' | 'ready' | 'missing'; text: string };
   version: string;
 }
 
@@ -232,8 +243,13 @@ export type Sheet =
   | { kind: 'reminder_prompt'; title: string; body: string; capability: ReminderCapability; defaultTime: string; note: string; acceptLabel: string; declineLabel: string }
   /** The monthly one-question check-in. */
   | { kind: 'survey'; question: string; yes: string; unsure: string; no: string; skip: string }
-  /** Copying was refused: show the text to copy by hand. */
-  | { kind: 'share_fallback'; title: string; body: string; text: string; closeLabel: string };
+  /**
+   * What is about to be shared, shown exactly as it will go out. Every share opens this first.
+   * `text`: the complete text with its link; selectable, and shown with its line breaks.
+   * `note`: null, or one calm sentence once copying was refused (the text can be copied by hand).
+   * `shareLabel`: null where there is no system share sheet to hand the text to.
+   */
+  | { kind: 'share'; title: string; text: string; note: string | null; shareLabel: string | null; copyLabel: string; closeLabel: string };
 
 /**
  * What the player chose on a sheet. `primary` is always the filled button. Per sheet kind:
@@ -246,7 +262,8 @@ export type Sheet =
  *   streak_repair    primary = mendLabel                       secondary = freshLabel
  *   reminder_prompt  primary = acceptLabel, with value 'HH:MM' secondary = declineLabel
  *   survey           primary with value 'yes' | 'unsure' | 'no' (three equal buttons); `skip` is dismiss
- *   share_fallback   primary = closeLabel
+ *   share            primary = shareLabel (the system share sheet), or copyLabel where shareLabel is null
+ *                    secondary = copyLabel, only while shareLabel is set      `closeLabel` is dismiss
  *
  * `dismiss` (Escape, a tap on the scrim, the close mark) is always possible; the app decides what
  * it means for each sheet (usually the gentlest choice).
@@ -320,6 +337,8 @@ export type Intent =
   | { type: 'streak_chip' }
   | { type: 'house'; house: number | null }
   | { type: 'share_game' }
+  /** The "Open-source licences" disclosure in More was opened or closed. */
+  | { type: 'licences' }
   | { type: 'install' }
   | { type: 'erase_progress' }
   | { type: 'toast_action' }

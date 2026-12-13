@@ -128,15 +128,25 @@ function parts(sheet: Sheet, local: LocalState, on: Handlers): Parts {
         )}`,
         after: html`<div class="sheet__quiet">${button(sheet.skip, 'quiet', 'dismiss')}</div>`,
       };
-    case 'share_fallback':
+    case 'share':
+      // The text is a read-only field: every browser lets its content be selected and copied by
+      // hand, also where the game itself may not copy. A tap selects all of it. The field is named
+      // by the sheet's title; the interface fits its height to the text (data-share-text), so the
+      // whole of what goes out is in view. The note's paragraph is always there, empty until
+      // copying is refused, so that a screen reader hears it arrive.
       return {
         title: sheet.title,
         crown: false,
-        body: html`<p class="sheet__text">${sheet.body}</p>
-          <textarea class="copyfield" readonly rows="4" aria-label=${sheet.title} .value=${sheet.text} @focus=${on.selectAll}
-            @click=${on.selectAll}></textarea>`,
-        buttons: button(sheet.closeLabel, 'primary', 'primary', true),
-        after: nothing,
+        body: html`<div class="sharebox">
+          <textarea class="sharetext" readonly rows="4" spellcheck="false" aria-labelledby=${SHEET_TITLE_ID} data-share-text
+            .value=${sheet.text} @focus=${on.selectAll} @click=${on.selectAll}></textarea>
+          <p class="sharenote" role="status">${sheet.note ?? nothing}</p>
+        </div>`,
+        buttons:
+          sheet.shareLabel === null
+            ? button(sheet.copyLabel, 'primary', 'primary', true)
+            : html`${button(sheet.copyLabel, 'plain', 'secondary')}${button(sheet.shareLabel, 'primary', 'primary', true)}`,
+        after: html`<div class="sheet__quiet">${button(sheet.closeLabel, 'quiet', 'dismiss')}</div>`,
       };
   }
 }

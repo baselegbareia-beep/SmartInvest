@@ -6,7 +6,7 @@ its version, what it is in the game, its licence and its full notice.
 A package "built into" another one arrives inside that package's bundled file. The version
 printed for it is the one installed beside it when this file was made; its notice is the same.
 
-Code "inside" a package is code from elsewhere that the package's bundled file contains. It
+Code "inside" a package is code by someone else that the package's bundled file contains. It
 is listed with the notice the package ships for it. Where that is only a few lines naming
 an author and a licence, the package ships no fuller text.
 

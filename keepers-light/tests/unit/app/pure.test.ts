@@ -268,7 +268,14 @@ describe('wording', () => {
     world.press('hint');
     world.view.light();
     expect(world.sheet('daily_done').title.length).toBeGreaterThan(0);
+    // The share sheet, with copying refused once so that its note is among the words, then allowed.
+    world.port.copyAnswer = false;
     world.answer('secondary');
+    world.answer('primary');
+    await world.settle();
+    expect(world.sheet('share').note).not.toBeNull();
+    world.port.copyAnswer = true;
+    world.answer('primary');
     await world.settle();
     world.answer('primary');
     world.dispatch({ type: 'tab', tab: 'watch' });

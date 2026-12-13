@@ -78,18 +78,30 @@ export function withoutLaunchSource(search: string): string {
 }
 
 /**
- * May this document write to the clipboard at all? A frame whose host has not granted
- * `clipboard-write` is refused with an error in the console on every attempt, so the policy is
- * asked first. True where the browser has no policy to ask.
+ * May this document use a feature its host can withhold (`clipboard-write`, `web-share`)? A frame
+ * that has not been granted one is refused on every attempt, with an error in the console, so the
+ * policy is asked first. True where the browser has no policy to ask.
  */
-function clipboardAllowed(): boolean {
+function policyAllows(feature: string): boolean {
   try {
     const policied = document as Document & {
       permissionsPolicy?: { allowsFeature(feature: string): boolean };
       featurePolicy?: { allowsFeature(feature: string): boolean };
     };
     const policy = policied.permissionsPolicy ?? policied.featurePolicy;
-    return policy ? policy.allowsFeature('clipboard-write') : true;
+    return policy ? policy.allowsFeature(feature) : true;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * A frame without an origin of its own (sandboxed, without `allow-same-origin`): to it every
+ * address is another origin, its own files included.
+ */
+function hasNoOrigin(): boolean {
+  try {
+    return window.origin === 'null';
   } catch {
     return true;
   }
@@ -115,9 +127,17 @@ export function createBrowserPort(): BrowserPort {
       }
     },
 
+    canShare() {
+      try {
+        return typeof navigator.share === 'function' && policyAllows('web-share');
+      } catch {
+        return false;
+      }
+    },
+
     async copy(text) {
       try {
-        if (clipboardAllowed() && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        if (policyAllows('clipboard-write') && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           await navigator.clipboard.writeText(text);
           return true;
         }
@@ -125,6 +145,20 @@ export function createBrowserPort(): BrowserPort {
         /* refused (no permission, not focused, a sandboxed frame): try the older way */
       }
       return copyBySelection(text);
+    },
+
+    async readText(path) {
+      // Asked for only where it can be answered: a refused request would put an error in the console.
+      if (hasNoOrigin()) return null;
+      try {
+        const response = await fetch(path, { mode: 'same-origin', credentials: 'same-origin' });
+        if (!response.ok) return null;
+        // A host that answers every unknown address with its start page has no such file.
+        if ((response.headers.get('content-type') ?? '').includes('text/html')) return null;
+        return await response.text();
+      } catch {
+        return null;
+      }
     },
 
     download(file, filename) {

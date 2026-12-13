@@ -299,9 +299,12 @@ describe('Night Watch', () => {
     const code = world.levels.watchCode(world.levels.requested[0]!);
     world.view.light();
     world.press('challenge_friend');
+    // The sheet shows the text with the link of this very board; its copy button sends it.
+    expect(world.sheet('share').text).toContain(`https://kl.test/?source=share_watch#watch-${code}`);
+    expect(world.platform.shared).toContainEqual({ kind: 'watch_challenge', code });
+    world.answer('primary');
     await world.settle();
-    expect(world.platform.shared).toEqual([{ kind: 'watch_challenge', code }]);
-    expect(world.port.copiedTexts[0]).toContain(`https://kl.test/?source=share_watch#watch-${code}`);
+    expect(world.port.copiedTexts).toEqual([world.states.map((state) => state.sheet).find((sheet) => sheet?.kind === 'share')?.text]);
     expect(world.analytics.last('share_click')).toEqual({ type: 'watch_challenge', method: 'clipboard', wording: 'a' });
   });
 
@@ -314,6 +317,7 @@ describe('Night Watch', () => {
     });
     world.view.light();
     world.press('challenge_friend');
+    world.answer('primary');
     await world.settle();
     expect(world.analytics.last('share_click')).toMatchObject({ type: 'watch_challenge', method: 'portal' });
   });
@@ -482,17 +486,19 @@ describe("a friend's challenge", () => {
     expect(world.analytics.names()).toEqual(['load_time', 'session_start', 'night_watch_start']);
     expect(world.analytics.last('session_start')).toMatchObject({ source: 'share_watch' });
     expect(world.analytics.last('night_watch_start')).toEqual({ source: 'challenge_link', level: 4 });
-    expect(world.port.linkCleared).toBe(1);
+    // The code stays in the address until the note is answered: a reload now shows the note again.
+    expect(world.port.linkCleared).toBe(0);
 
     world.answer('primary');
+    expect(world.port.linkCleared).toBe(1);
     expect(world.state().sheet).toBeNull();
     expect(world.view.inputEnabled).toBe(true);
-    expect(world.state().play.controls.map((control) => control.id)).toEqual(['undo', 'restart', 'hint']);
+    expect(world.state().play.controls.map((control) => control.id)).toEqual(['undo', 'restart', 'hint', 'leave_challenge']);
     world.view.playSolution();
     expect(world.analytics.last('level_start')).toMatchObject({ mode: 'challenge', id: `challenge-${code}` });
     expect(world.analytics.last('level_complete')).toMatchObject({ mode: 'challenge', id: `challenge-${code}` });
-    // The player's own run is where it was, and nothing of the challenge is kept as a line in progress.
-    expect(world.save.watch).toMatchObject({ level: 0, solved: 0, progress: null });
+    // The player's own run is where it was, and a lit island is no longer kept to come back to.
+    expect(world.save.watch).toMatchObject({ level: 0, solved: 0, progress: null, challenge: null });
     expect(world.view.board.rare).toBeNull();
 
     world.view.celebrate();
@@ -513,9 +519,11 @@ describe("a friend's challenge", () => {
     world.answer('primary');
     world.view.light();
     world.answer('secondary');
+    expect(world.sheet('share').title).toBe('Send your result back');
+    world.answer('primary');
     await world.settle();
     expect(world.port.copiedTexts[0]).toContain('Thank you for sending it.');
-    expect(world.platform.shared).toEqual([{ kind: 'challenge_reply', code: undefined }]);
+    expect(world.platform.shared).toContainEqual({ kind: 'challenge_reply', code: undefined });
     expect(world.port.copiedTexts[0]).toContain('https://kl.test/?source=share_reply');
     expect(world.port.copiedTexts[0]).not.toContain('#watch-');
     expect(world.analytics.last('share_click')).toEqual({ type: 'challenge_reply', method: 'clipboard', wording: 'a' });
@@ -597,7 +605,7 @@ describe("a friend's challenge", () => {
     await world.settle();
     expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
     expect(world.view.board.run.level.id).toBe(`watch-${code}`);
-    expect(world.port.linkCleared).toBe(1);
+    expect(world.port.linkCleared).toBe(0);
     expect(world.state().badges).toEqual([]);
     // It is the same visit: nothing about the session is said again.
     expect(world.analytics.count('session_start')).toBe(1);
@@ -630,6 +638,9 @@ describe("a friend's challenge", () => {
     await world.settle();
     expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
     expect(world.analytics.of('night_watch_start').filter((props) => props.source === 'challenge_link')).toHaveLength(2);
+    // Once for each note answered.
+    expect(world.port.linkCleared).toBe(1);
+    world.answer('primary');
     expect(world.port.linkCleared).toBe(2);
   });
 

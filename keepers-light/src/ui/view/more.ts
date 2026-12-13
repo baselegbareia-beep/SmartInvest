@@ -2,7 +2,7 @@ import { html, nothing } from 'lit-html';
 import type { TemplateResult } from 'lit-html';
 import type { AppState, GlassVM, MoreVM, ReminderVM, ToggleVM } from '../../app/state';
 import type { Handlers, LocalState } from './context';
-import { checkIcon } from './icons';
+import { checkIcon, chevronIcon } from './icons';
 import { cssProps } from './style';
 
 function section(id: string, title: string, body: TemplateResult): TemplateResult {
@@ -92,6 +92,29 @@ function erase(local: LocalState, on: Handlers): TemplateResult {
   </div>`;
 }
 
+export const LICENCES_LABEL = 'Open-source licences';
+
+/**
+ * The licence notices, under About: a line that opens them, and beneath it what the app has to
+ * show. The file is long and is shown as it is written, in a block of its own that scrolls and
+ * takes the keyboard (a scrolling block that cannot be focused cannot be read without a pointer).
+ * The sentence shown while the file is read, or when it cannot be, has a paragraph that is always
+ * there, so that a screen reader hears it arrive; the file itself is not read out unasked.
+ */
+function licences(notices: MoreVM['licences'], on: Handlers): TemplateResult {
+  const open = notices.state !== 'closed';
+  return html`<div class="licences ${open ? 'is-open' : ''}">
+    <button class="link licences__toggle" type="button" aria-expanded=${open ? 'true' : 'false'} aria-controls="kl-licences"
+      data-intent="licences" @click=${on.simple}>${LICENCES_LABEL}${chevronIcon('right')}</button>
+    <div class="licences__block" id="kl-licences">
+      <p class="more__note licences__status" role="status">${notices.state === 'loading' || notices.state === 'missing' ? notices.text : nothing}</p>
+      ${notices.state === 'ready'
+        ? html`<div class="licences__scroll" role="group" aria-label=${LICENCES_LABEL} tabindex="0"><pre class="licences__text">${notices.text}</pre></div>`
+        : nothing}
+    </div>
+  </div>`;
+}
+
 /** The More tab: collection, statistics, settings, reminders, help, privacy, and erasing progress last. */
 export function moreView(state: AppState, local: LocalState, on: Handlers): TemplateResult {
   const more: MoreVM = state.more;
@@ -116,15 +139,19 @@ export function moreView(state: AppState, local: LocalState, on: Handlers): Temp
     )}
     ${section('settings', 'Settings', html`<div class="card">${more.toggles.map((toggle) => toggleRow(toggle, on))}</div>`)}
     ${more.reminder === null ? nothing : section('reminders', 'Reminders', reminders(more.reminder, on))}
-    <div class="more__actions">
-      ${more.canInstall
-        ? html`<button class="btn btn--plain" type="button" data-intent="install" @click=${on.simple}>Install the game</button>`
-        : nothing}
-      <button class="btn btn--plain" type="button" data-intent="share_game" @click=${on.simple}>Share the game</button>
-    </div>
+    ${more.canInstall || more.canShareGame
+      ? html`<div class="more__actions">
+          ${more.canInstall
+            ? html`<button class="btn btn--plain" type="button" data-intent="install" @click=${on.simple}>Install the game</button>`
+            : nothing}
+          ${more.canShareGame
+            ? html`<button class="btn btn--plain" type="button" data-intent="share_game" @click=${on.simple}>Share the game</button>`
+            : nothing}
+        </div>`
+      : nothing}
     ${section('how', 'How to play', prose(more.howToPlay))}
     ${section('privacy', 'Privacy', prose(more.privacy))}
-    ${section('about', 'About', html`${prose(more.credits)}<p class="more__version">${more.version}</p>`)}
+    ${section('about', 'About', html`${prose(more.credits)}${licences(more.licences, on)}<p class="more__version">${more.version}</p>`)}
     ${erase(local, on)}
   </div>`;
 }

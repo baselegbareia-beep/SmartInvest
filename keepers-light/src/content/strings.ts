@@ -1,4 +1,5 @@
 import { GAME } from '../config/game';
+import type { ShareType } from '../contracts/events';
 import type { ReminderCapability } from '../contracts/services';
 import type { Stars } from '../contracts/save';
 import type { Dir } from '../core/types';
@@ -97,6 +98,8 @@ export const CONTROLS = {
   challengeFriend: 'Challenge a friend',
   skip: 'Skip',
   skipLesson: "Skip to tonight's puzzle",
+  /** On a friend's island in play. The island is put away; the player's own watch is as they left it. */
+  leaveChallenge: 'Back to your own watch',
 };
 
 export const CAPTIONS = {
@@ -276,10 +279,26 @@ export const SURVEY = {
   skip: 'Skip',
 };
 
-export const SHARE_FALLBACK = {
-  title: 'Copy the text',
-  body: 'Copying was not possible here. Select the text and copy it by hand.',
-  close: 'Done',
+/**
+ * The sheet every share opens first: the text exactly as it will go out, and the ways to send it.
+ * Its title names what is being sent. Under wording 'b' it reads as an invitation, as the button
+ * for tonight's result does (CONTROLS.share).
+ */
+const SHARE_TITLES: Record<ShareType, { a: string; b: string }> = {
+  daily_result: { a: 'Share result', b: 'Send to a friend' },
+  watch_challenge: { a: 'Challenge a friend', b: 'Send this island to a friend' },
+  challenge_reply: { a: 'Send your result back', b: 'Send your result back' },
+  game_link: { a: 'Share the game', b: 'Send the game to a friend' },
+};
+
+export const SHARE = {
+  title: (type: ShareType, wording: 'a' | 'b'): string => SHARE_TITLES[type][wording],
+  /** Opens the device's own share sheet. */
+  share: 'Share',
+  copy: 'Copy the text',
+  close: 'Close',
+  /** Shown in the sheet once copying was refused. The text stays there, selectable. */
+  copyRefused: 'Copying is not possible here, but the text above can be selected and copied by hand.',
 };
 
 // --- Journal ----------------------------------------------------------------------------------------
@@ -358,6 +377,10 @@ export const MORE = {
     `${GAME.title} is made in code: every picture is drawn and every sound is synthesised as you play. There are no image files and no audio files.`,
     'Built with Phaser 4 and lit-html. Type: Fraunces and Figtree, under the SIL Open Font License.',
   ],
+  /** Under About, while the licence notices (the file `licenses.txt` beside the game) are being read. */
+  licencesLoading: 'Opening the licence notices.',
+  /** The file could not be read from inside the game (a sandboxed frame, a host that withholds it). */
+  licencesMissing: 'The notices could not be opened here; they are in the file licenses.txt, beside the game.',
   version: `Version ${GAME.version}`,
 };
 

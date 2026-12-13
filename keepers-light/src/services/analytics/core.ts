@@ -128,9 +128,9 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
     }
   }
 
+  /** The slot is out for the visit. What waited for it is let go; it is in the local log. */
   function fail(slot: Slot): void {
     slot.state = 'failed';
-    slot.factory = null;
     slot.pending = [];
   }
 
@@ -154,15 +154,17 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
     if (sink) guarded(() => sink.event(event, eventContext));
   }
 
-  /** The slot's file is here. Nothing is started unless an event is waiting and may be sent. */
+  /**
+   * The slot's file is here. Nothing is started unless an event is waiting for it, and events
+   * wait only while the slot is allowed: switching statistics off empties the queue (setEnabled).
+   * So a file that arrives after the switch went off finds nothing to deliver, the factory is
+   * kept, and the next event after statistics are switched on again builds the sink.
+   */
   function arrived(slot: Slot, factory: SinkFactory): void {
     slot.factory = factory;
     slot.state = 'loaded';
     const waiting = slot.pending;
     slot.pending = [];
-    // Switched off while the file was on its way: the factory is kept, and the next event after
-    // statistics are switched on again builds the sink. (`waiting` is empty then: see setEnabled.)
-    if (!allowed(slot)) return;
     for (const item of waiting) deliver(slot, item.event, item.context);
   }
 
@@ -214,6 +216,8 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
       enabled = on;
       for (const slot of slots) {
         if (!slot.spec.remote) continue;
+        // Nothing tracked before the switch went off is sent later, and nothing is left for
+        // which a file that is still on its way would be started when it arrives (see arrived).
         if (!on) slot.pending = [];
         // Only a sink that is built has anything to be told. One whose file is still on its way,
         // or here and not started, hears nothing: switching on starts no SDK, the next event does.

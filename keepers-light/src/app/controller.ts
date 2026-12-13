@@ -9,7 +9,7 @@ import {
   HEADER,
   PROLOGUE_SHEET,
   REMINDER,
-  SHARE_FALLBACK,
+  SHARE,
   TOASTS,
   TONIGHT,
   WATCH,
@@ -71,6 +71,7 @@ import {
   journalVM,
   lessonWords,
   levelRef,
+  licencesVM,
   lookVM,
   moreVM,
   progressPct,
@@ -114,6 +115,8 @@ const ERROR_MESSAGE_MAX = 120;
 const MAX_ERRORS_PER_SESSION = 20;
 /** A page that was asked to reload and is still here after this long was refused: it carries on. */
 const RELOAD_GRACE_MS = 2_000;
+/** The licence notices every build carries next to its index.html (public/licenses.txt). */
+const LICENCES_FILE = 'licenses.txt';
 
 type Entrance = BoardOptions['entrance'];
 /** A caption as the flows set it. Its serial (PlayVM.caption.said) is stamped on when the play screen is composed. */
@@ -146,6 +149,8 @@ interface Slot {
   board: number;
   /** Night Watch and challenges. */
   key: WatchKey | null;
+  /** A friend's island: its code, as the link carried it and the save keeps it. */
+  code: string | null;
   /** A lesson: the mechanic this small island is for. */
   mechanic: Mechanic | null;
   rare: { cell: number; glassId: string } | null;
@@ -253,6 +258,15 @@ export function createApp(deps: AppDeps): App {
   let watchTicket = 0;
   let pendingChallenge: { key: WatchKey; code: string } | null = null;
   let lastChallengeCode: string | null = null;
+  /**
+   * The device's share sheet refused in this visit, for a reason other than the player closing
+   * it: it is not offered again, and copying takes its place.
+   */
+  let systemShareRefused = false;
+  /** The licence notices under About: open or not, and the file once it was read (null: it could not be). */
+  let licencesOpen = false;
+  let licencesFile: string | null | undefined;
+  let licencesReading = false;
 
   const sheets: OpenSheet[] = [];
   const toasts: QueuedToast[] = [];
@@ -362,6 +376,9 @@ export function createApp(deps: AppDeps): App {
       capability: reminders.capability(),
       permission: reminders.permission(),
       canInstall: platform.canInstall(),
+      // Asked whenever this is composed, never once at start: a portal has its link only once its SDK has answered.
+      canShareGame: platform.shareUrl('game_link') !== '',
+      licences: licencesVM(licencesOpen, licencesFile),
       progressIsSaved: saves.persistent,
       remoteSinks: analytics.remoteSinks(),
       fetchesFile: config.fetchesFile,
@@ -501,13 +518,15 @@ export function createApp(deps: AppDeps): App {
           controls: [control('share_result', CONTROLS.share(tunables.share.wording)), control('go_watch', CONTROLS.goWatch, 'quiet')],
         };
       }
+      if (slot.mode === 'challenge') return { ...base, result: slot.result, controls: [control('next_watch', CONTROLS.ownWatch, 'primary')] };
       return {
         ...base,
         result: slot.result,
-        controls:
-          slot.mode === 'challenge'
-            ? [control('next_watch', CONTROLS.ownWatch, 'primary')]
-            : [control('challenge_friend', CONTROLS.challengeFriend), control('next_watch', CONTROLS.nextWatch, 'primary')],
+        controls: [
+          // Only where a friend could open the link: without one there is no island to send.
+          ...(challengeLink(slot) !== '' ? [control('challenge_friend', CONTROLS.challengeFriend)] : []),
+          control('next_watch', CONTROLS.nextWatch, 'primary'),
+        ],
       };
     }
 
@@ -517,9 +536,19 @@ export function createApp(deps: AppDeps): App {
       control('hint', CONTROLS.hint),
       ...(slot.mode === 'watch' ? [control('skip_watch', CONTROLS.skip, 'quiet')] : []),
       ...(slot.mode === 'lesson' ? [control('skip_lesson', CONTROLS.skipLesson, 'quiet')] : []),
+      ...(slot.mode === 'challenge' ? [control('leave_challenge', CONTROLS.leaveChallenge, 'quiet')] : []),
     ];
     const caption = slot.caption ?? (stuck ? notice(CAPTIONS.stuck) : openingCaption(slot, atKeeper));
     return { ...base, caption, controls };
+  }
+
+  /**
+   * The link that opens this Night Watch board for a friend, or '' where no friend could open one
+   * (a sandboxed preview, a portal that has given no link). Asked each time, never kept: on a
+   * portal the answer changes during the visit.
+   */
+  function challengeLink(slot: Slot): string {
+    return slot.key ? platform.shareUrl('watch_challenge', levels.watchCode(slot.key)) : '';
   }
 
   /**
@@ -628,6 +657,7 @@ export function createApp(deps: AppDeps): App {
       night: 0,
       board: 0,
       key: null,
+      code: null,
       mechanic: null,
       rare: null,
       ghost: null,
@@ -692,9 +722,14 @@ export function createApp(deps: AppDeps): App {
       return;
     }
     const fresh = slot.review ? [] : undiscovered(save, mechanicsOf(slot.level));
-    if (slot.mode === 'challenge') {
+    const code = slot.code;
+    // An island the player has already begun (it is the one in the save) comes back without its note.
+    if (slot.mode === 'challenge' && code !== null && save.watch.challenge?.code !== code) {
       const intro: Sheet = { kind: 'challenge_intro', title: CHALLENGE.introTitle, body: CHALLENGE.introBody, primary: CHALLENGE.introPrimary };
-      openSheet(intro, () => closeSheet(() => showDiscoveries(slot, fresh)));
+      openSheet(intro, () => {
+        keepChallenge(code);
+        closeSheet(() => showDiscoveries(slot, fresh));
+      });
     } else {
       showDiscoveries(slot, fresh);
     }
@@ -715,9 +750,9 @@ export function createApp(deps: AppDeps): App {
   }
 
   /**
-   * Keep the line of a board that is kept between visits: tonight's puzzle and the player's own
-   * watch. A first-night board, a lesson and a friend's island start again after a reload, so
-   * nothing is written for them.
+   * Keep the line of a board that is kept between visits: tonight's puzzle, the player's own
+   * watch and a friend's island that was begun. A first-night board and a lesson start again
+   * after a reload, so nothing is written for them.
    */
   function storeLine(slot: Slot): void {
     if (slot.mode === 'daily') {
@@ -727,6 +762,11 @@ export function createApp(deps: AppDeps): App {
     } else if (slot.mode === 'watch') {
       saves.update((s) => {
         s.watch.progress = slot.run.snapshot();
+      });
+    } else if (slot.mode === 'challenge') {
+      saves.update((s) => {
+        // Beside its own code only: a line is nothing without its board. The player's own watch is not touched.
+        if (s.watch.challenge && s.watch.challenge.code === slot.code) s.watch.challenge.progress = slot.run.snapshot();
       });
     }
   }
@@ -1040,12 +1080,14 @@ export function createApp(deps: AppDeps): App {
 
   /**
    * The `afterDaily` arm: Night Watch opens once tonight's puzzle is lit. A streak waiting to be
-   * mended keeps it open (mending is done there), and so does a friend's island waiting to be played.
+   * mended keeps it open (mending is done there), and so does a friend's island: one waiting to be
+   * played, and one that was begun and is kept in the save.
    */
   function watchClosed(): boolean {
     return (
       tunables.watch.access === 'afterDaily' &&
       pendingChallenge === null &&
+      save.watch.challenge === null &&
       dailyResult(save, currentNight) === null &&
       repairPending(save.streak, tunables.streak) === null
     );
@@ -1149,7 +1191,15 @@ export function createApp(deps: AppDeps): App {
     }
     // Until the board arrives (or while the watch is closed) the canvas rests: the scene of the tab just left is not this tab's.
     view?.show('none');
-    if (watchPending || watchLocked()) return;
+    if (watchPending) return;
+    // A friend's island that was begun and neither lit nor left comes before the player's own board.
+    const kept = keptChallenge();
+    if (kept) {
+      track('night_watch_start', { source, level: kept.key.index + 1 });
+      loadChallenge(kept, 'restore');
+      return;
+    }
+    if (watchLocked()) return;
     track('night_watch_start', { source, level: save.watch.level + 1 });
     loadOwnWatch('restore');
   }
@@ -1180,6 +1230,8 @@ export function createApp(deps: AppDeps): App {
         tonight: currentNight,
         ownRun: own,
       });
+      // A friend's island that is lit is no longer one to come back to.
+      if (!own && s.watch.challenge?.code === slot.code) s.watch.challenge = null;
     });
     saves.flush();
     track('level_complete', {
@@ -1254,32 +1306,89 @@ export function createApp(deps: AppDeps): App {
     publish();
   }
 
+  /**
+   * The friend's island the save keeps: one the player began (its note was answered) and has
+   * neither lit nor left. Null when there is none. A code that no longer names a board (the
+   * generator moved on since) is dropped without a word: there is nothing to come back to.
+   */
+  function keptChallenge(): { key: WatchKey; code: string } | null {
+    const kept = save.watch.challenge;
+    if (!kept) return null;
+    const key = levels.parseWatchCode(kept.code);
+    if (key === null) {
+      saves.update((s) => {
+        s.watch.challenge = null;
+      });
+      return null;
+    }
+    return { key, code: kept.code };
+  }
+
+  /**
+   * The player has answered the note of a friend's island: from here it is kept, with its line,
+   * until it is lit or left. It takes the place of an island kept before. The address has done
+   * its work, so the code leaves it, unless a newer link is waiting there for its own turn.
+   */
+  function keepChallenge(code: string): void {
+    saves.update((s) => {
+      s.watch.challenge = { code, progress: null };
+    });
+    saves.flush();
+    if (pendingChallenge === null) clearChallengeLink();
+  }
+
+  /** Put a friend's island on the table. One that is kept in the save comes back with its line. */
+  function loadChallenge(challenge: { key: WatchKey; code: string }, entrance: Entrance, onShown?: () => void): void {
+    requestWatch(challenge.key, 'challenge', (level) => {
+      const kept = save.watch.challenge;
+      const snapshot = kept && kept.code === challenge.code ? kept.progress : null;
+      const slot = newSlot('challenge', level, new LevelRun(level, snapshot), `challenge-${challenge.code}`);
+      slot.key = challenge.key;
+      slot.code = challenge.code;
+      slot.spotlight = undiscovered(save, mechanicsOf(level));
+      watchSlot = slot;
+      if (tab === 'watch') present(slot, snapshot && entrance !== 'next' ? 'restore' : entrance);
+      onShown?.();
+    });
+  }
+
+  /**
+   * Follow the link that was read. The code stays in the address until the island's note is
+   * answered and the island is in the save (keepChallenge), so a page reloaded with the note open
+   * shows the note again. A link to the island that is already kept is that island, with its line
+   * and without its note.
+   */
   function beginChallenge(entrance: Entrance, onShown?: () => void): void {
     const challenge = pendingChallenge;
     if (!challenge) return;
     pendingChallenge = null;
-    // From here a reload starts the game as usual instead of replaying the challenge.
-    clearChallengeLink();
+    if (save.watch.challenge?.code === challenge.code) clearChallengeLink();
+    // Another friend's island on the table gives way: it is left, as far as it was played in this session.
+    else if (watchSlot && watchSlot.mode === 'challenge') abandon(watchSlot, 'left');
     tab = 'watch';
     playTab = 'watch';
     badges = badges.filter((id) => id !== 'watch');
     whenReady(() => track('night_watch_start', { source: 'challenge_link', level: challenge.key.index + 1 }));
-    requestWatch(challenge.key, 'challenge', (level) => {
-      const slot = newSlot('challenge', level, new LevelRun(level), `challenge-${challenge.code}`);
-      slot.key = challenge.key;
-      slot.spotlight = undiscovered(save, mechanicsOf(level));
-      watchSlot = slot;
-      if (tab === 'watch') present(slot, entrance);
-      onShown?.();
-    });
+    loadChallenge(challenge, entrance, onShown);
     publish();
+  }
+
+  /** Put a friend's island away for good and go back to the player's own watch, which is as it was left. */
+  function leaveChallenge(slot: Slot): void {
+    sfx.ui('tap');
+    abandon(slot, 'left');
+    stopGameplay();
+    saves.update((s) => {
+      if (s.watch.challenge?.code === slot.code) s.watch.challenge = null;
+    });
+    nextWatch();
   }
 
   function openChallengeDone(slot: Slot): void {
     openSheet(challengeDoneSheet(slot.run, slot.run.stars()), (action) => {
       if (action === 'secondary') {
-        const text = challengeReplyText({ stars: slot.run.stars(), attempts: slot.run.attempts, url: platform.shareUrl('challenge_reply') });
-        share('challenge_reply', text, false);
+        const url = platform.shareUrl('challenge_reply');
+        openShare('challenge_reply', challengeReplyText({ stars: slot.run.stars(), attempts: slot.run.attempts, url }));
       } else if (action === 'tertiary') {
         closeSheet(() => nextWatch());
       } else {
@@ -1429,7 +1538,7 @@ export function createApp(deps: AppDeps): App {
         if (slot) showHint(slot);
         return;
       case 'share_result':
-        if (slot) shareDaily(slot.night);
+        if (slot && slot.mode === 'daily') shareDaily(slot.night);
         return;
       case 'go_watch':
         goTab('watch', 'done_screen');
@@ -1443,11 +1552,13 @@ export function createApp(deps: AppDeps): App {
         publish();
         return;
       case 'challenge_friend':
-        if (slot && slot.key) {
-          const url = platform.shareUrl('watch_challenge', levels.watchCode(slot.key));
+        if (slot && slot.mode === 'watch') {
+          // Asked again now: the sheet shows the link as it is at this moment.
+          const url = challengeLink(slot);
+          if (url === '') return;
           const text = watchChallengeText({ stars: slot.run.stars(), url, wording: tunables.share.wording });
           // On the portal a link that is not the game's own `#watch-` form came from the portal's invite feature.
-          share('watch_challenge', text, platform.id === 'crazygames' && url !== '' && !url.includes('#watch-'));
+          openShare('watch_challenge', text, platform.id === 'crazygames' && !url.includes('#watch-'));
         }
         return;
       case 'skip_watch':
@@ -1468,6 +1579,12 @@ export function createApp(deps: AppDeps): App {
           // Every lesson still to come is left as well: the sheets of tonight's puzzle explain what is new on it.
           session.lessonsSkipped = true;
           afterLesson();
+          publish();
+        }
+        return;
+      case 'leave_challenge':
+        if (slot && slot.mode === 'challenge' && slot.phase === 'playing') {
+          leaveChallenge(slot);
           publish();
         }
         return;
@@ -1493,43 +1610,100 @@ export function createApp(deps: AppDeps): App {
 
   // --- Sharing -----------------------------------------------------------------------------------------
 
+  /** May the text be handed to the device's own share sheet? Asked each time a share sheet opens. */
+  function systemShareOffered(): boolean {
+    return platform.capabilities.webShare && !systemShareRefused && port.canShare();
+  }
+
   /**
-   * One way out for every share: the system sheet where there is one, else the clipboard, else a
-   * sheet with the text to copy by hand. Closing the system sheet is the player's choice, not a
-   * failure, so nothing else is tried after it.
+   * Every share opens one sheet first: the text exactly as it will go out, link included, and the
+   * ways to send it. Opening it sends nothing and reports nothing; `share_click` tells of the
+   * action taken on it.
+   *
+   *   the device's share sheet took it      web_share   the sheet closes
+   *   the player closed that share sheet    nothing     the sheet stays: a choice, not a failure
+   *   that share sheet failed otherwise     nothing     the sheet stays, and for the rest of the
+   *                                                     visit copying takes the share button's place
+   *   copied                                clipboard   the sheet closes, a toast says "Copied"
+   *   copying refused                       manual      the sheet stays and says, once, that the text
+   *                                                     can be selected and copied by hand
+   *
+   * `viaPortal`: the link in the text is the portal's own invite link, so whatever way the text
+   * goes out is reported as `portal`.
    */
-  function share(type: ShareType, text: string, viaPortal: boolean): void {
+  function openShare(type: ShareType, text: string, viaPortal = false): void {
     const wording = tunables.share.wording;
-    sfx.ui('tap');
     const sent = (method: EventProps['share_click']['method']): void =>
       track('share_click', { type, method: viaPortal ? 'portal' : method, wording });
-    const byHand = (): void => {
-      if (destroyed) return;
-      sent('manual');
-      openSheet({ kind: 'share_fallback', title: SHARE_FALLBACK.title, body: SHARE_FALLBACK.body, text, closeLabel: SHARE_FALLBACK.close }, () =>
-        closeSheet(),
-      );
+    let offersShare = systemShareOffered();
+    let note: string | null = null;
+    /** The browser is answering: one request at a time, and a second tap meanwhile does nothing. */
+    let busy = false;
+    const compose = (): Sheet => ({
+      kind: 'share',
+      title: SHARE.title(type, wording),
+      text,
+      note,
+      shareLabel: offersShare ? SHARE.share : null,
+      copyLabel: SHARE.copy,
+      closeLabel: SHARE.close,
+    });
+    /** The sheet as the stack holds it, or null once the player has closed it (the browser may still be answering). */
+    const open = (): OpenSheet | null => {
+      const top = sheets[sheets.length - 1];
+      return top && top.act === answer ? top : null;
     };
-    const copy = (): void => {
-      void port.copy(text).then((copied) => {
+    const redraw = (): void => {
+      const entry = open();
+      if (!entry) return;
+      entry.sheet = compose();
+      publish();
+    };
+    const close = (): void => {
+      if (open()) closeSheet();
+    };
+
+    const shareOut = (): void => {
+      busy = true;
+      void port.share(text).then((outcome) => {
+        busy = false;
         if (destroyed) return;
-        if (!copied) {
-          byHand();
-          return;
+        if (outcome === 'shared') {
+          sent('web_share');
+          close();
+        } else if (outcome === 'failed') {
+          systemShareRefused = true;
+          offersShare = false;
+          redraw();
         }
-        sent('clipboard');
-        toast(TOASTS.copied);
       });
     };
-    if (!platform.capabilities.webShare) {
-      copy();
-      return;
+    const copy = (): void => {
+      busy = true;
+      void port.copy(text).then((copied) => {
+        busy = false;
+        if (destroyed) return;
+        if (copied) {
+          sent('clipboard');
+          close();
+          toast(TOASTS.copied);
+        } else if (open() && note === null) {
+          note = SHARE.copyRefused;
+          sent('manual');
+          redraw();
+        }
+      });
+    };
+
+    function answer(action: SheetAction): void {
+      if (action === 'dismiss') closeSheet();
+      else if (busy) return;
+      else if (action === 'primary') (offersShare ? shareOut : copy)();
+      // Copy stands beside Share only while there is a Share button; alone, it is the primary one.
+      else if (action === 'secondary' && offersShare) copy();
     }
-    void port.share(text).then((outcome) => {
-      if (destroyed) return;
-      if (outcome === 'failed') copy();
-      else sent('web_share');
-    });
+
+    openSheet(compose(), answer);
   }
 
   function shareDaily(night: number): void {
@@ -1543,7 +1717,30 @@ export function createApp(deps: AppDeps): App {
       url: platform.shareUrl('daily_result'),
       wording: tunables.share.wording,
     });
-    share('daily_result', text, false);
+    openShare('daily_result', text);
+  }
+
+  // --- The licence notices --------------------------------------------------------------------------------
+
+  /**
+   * The disclosure under About. The file is read when it is first opened, not before: most
+   * visits never ask for it. One that could not be read is asked for again the next time the
+   * block is opened; one that was read is kept for the visit.
+   */
+  function toggleLicences(): void {
+    licencesOpen = !licencesOpen;
+    invalidate();
+    if (!licencesOpen || licencesReading || typeof licencesFile === 'string') return;
+    licencesFile = undefined;
+    licencesReading = true;
+    void port.readText(LICENCES_FILE).then((file) => {
+      licencesReading = false;
+      if (destroyed) return;
+      // A file with nothing in it is no notice at all.
+      licencesFile = file !== null && file.trim() !== '' ? file : null;
+      invalidate();
+      publish();
+    });
   }
 
   // --- Streak ------------------------------------------------------------------------------------------
@@ -2273,8 +2470,15 @@ export function createApp(deps: AppDeps): App {
       case 'house':
         selectHouse(intent.house);
         break;
-      case 'share_game':
-        share('game_link', gameLinkText(platform.shareUrl('game_link')), false);
+      case 'share_game': {
+        // Asked again now: where no friend could open a link there is nothing to share, and More stops offering it.
+        const url = platform.shareUrl('game_link');
+        invalidate();
+        if (url !== '' && sheets.length === 0) openShare('game_link', gameLinkText(url));
+        break;
+      }
+      case 'licences':
+        toggleLicences();
         break;
       case 'install':
         void platform.promptInstall().then((accepted) => {
@@ -2419,8 +2623,14 @@ export function createApp(deps: AppDeps): App {
       // A portal hands its invite code over late. Before the first screen is chosen nothing needs
       // doing: choosing it reads the link.
       if (booted) followChallengeLink();
+      // What can be shared is final only now: a portal's link comes with its SDK.
+      invalidate();
+      publish();
     });
     levels.prefetchWatch(ownWatch().key);
+    // A friend's island that was begun waits in Night Watch: have its board ready as well.
+    const kept = keptChallenge();
+    if (kept) levels.prefetchWatch(kept.key);
   }
 
   function storageChanged(key: string | null): void {

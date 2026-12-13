@@ -22,8 +22,15 @@ export interface BrowserPort {
    * 'failed': there is none here, or it refused.
    */
   share(text: string): Promise<'shared' | 'cancelled' | 'failed'>;
+  /** True where this document may open the system share sheet at all. False in a frame that is not allowed to. */
+  canShare(): boolean;
   /** Copy text to the clipboard. False when the browser would not. */
   copy(text: string): Promise<boolean>;
+  /**
+   * The text of a file that is served next to the game (`path` relative to the page, same origin
+   * only). Null on any failure: no network, no such file, a frame that may not fetch.
+   */
+  readText(path: string): Promise<string | null>;
   /** Hand a file to the player. Must be called inside a tap. False when it could not be offered. */
   download(file: Blob, filename: string): boolean;
   /** Remove the `watch-<code>` part of the address, so a reload does not replay the challenge. */

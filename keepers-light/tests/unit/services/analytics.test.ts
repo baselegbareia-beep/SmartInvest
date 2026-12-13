@@ -1432,6 +1432,30 @@ describe('a statistics file that arrives after the switch went off', () => {
     expect(attempts).toBe(1);
     expect(analytics.recent()).toHaveLength(3);
   });
+
+  it('a factory that tracks an event while it starts its SDK is not called a second time for it', () => {
+    const delivered: number[] = [];
+    let builds = 0;
+    const tracker: { analytics: Analytics | null } = { analytics: null };
+    const spec: SinkSpec = {
+      name: 'talks-back',
+      remote: true,
+      load: () => () => {
+        builds++;
+        tracker.analytics?.track('map_view', { houses_lit: 99 });
+        return { event: (event) => void delivered.push((event as LoggedEvent<'map_view'>).props.houses_lit) };
+      },
+    };
+    const { analytics } = core([spec]);
+    tracker.analytics = analytics;
+
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.track('map_view', { houses_lit: 2 });
+    expect(builds).toBe(1);
+    // The event tracked from inside the factory found no sink yet; it is in the local log only.
+    expect(delivered).toEqual([1, 2]);
+    expect(analytics.recent()).toHaveLength(3);
+  });
 });
 
 /**

@@ -798,6 +798,7 @@ describe('More', () => {
     expect(world.state().toast).toMatchObject({ text: TOASTS.updateReady, action: { label: 'Reload' }, durationMs: 0 });
     // A passing toast goes first, and the notice is back when it has gone.
     world.dispatch({ type: 'share_game' });
+    world.answer('primary');
     await world.settle();
     expect(world.state().toast?.text).toBe(TOASTS.copied);
     world.dispatch({ type: 'toast_dismiss' });

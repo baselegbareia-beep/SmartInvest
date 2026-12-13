@@ -389,6 +389,7 @@ describe('the store', () => {
     world.press('share_result');
     await world.settle();
     expect(world.state().tab).toBe('tonight');
+    expect(world.sheet('daily_done').kind).toBe('daily_done');
     expect(world.analytics.count('share_click')).toBe(0);
     world.answer('primary');
     // A control that is not on screen.
@@ -441,7 +442,9 @@ describe('every analytics event has a real call site', () => {
     first.press('hint');
     first.press('restart');
     first.view.light();
+    // The share sheet, and its copy button.
     first.answer('secondary');
+    first.answer('primary');
     await first.settle();
     first.answer('primary');
     first.answer('primary', '08:00');
