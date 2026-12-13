@@ -21,6 +21,12 @@ import { mechanicsFromMask, mechanicsMask, normalizeWatchKey } from './recipes';
  */
 
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+/**
+ * What a code may be written with. Checked before upper-casing, because upper-casing turns some
+ * other characters into letters of the alphabet (the long s into S, the ligature ff into FF) and
+ * such text is not a code.
+ */
+const WRITTEN = /^[0-9A-Za-z-]*$/;
 const PAYLOAD_SYMBOLS = 13;
 const VERSION_BITS = 5;
 const INDEX_BITS = 24;
@@ -74,7 +80,7 @@ export function encodeWatchCode(key: WatchKey): string {
 
 /** The key a code stands for, or null when it is malformed, mistyped or from another generator version. */
 export function decodeWatchCode(code: string): WatchKey | null {
-  if (typeof code !== 'string' || code.length > 32) return null;
+  if (typeof code !== 'string' || code.length > 32 || !WRITTEN.test(code)) return null;
   const symbols: number[] = [];
   for (const char of code.toUpperCase()) {
     if (char === '-') continue;

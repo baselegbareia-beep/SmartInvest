@@ -144,6 +144,80 @@ describe('solver against plain enumeration', () => {
   });
 });
 
+describe('a search that stops early', () => {
+  /** Everything about a line that a search could leave changed. */
+  const stateOf = (level: Level, line: Line): unknown => ({
+    path: line.path.slice(),
+    lit: line.lit,
+    fogged: level.fog.map((c) => line.isFogged(c)),
+    heading: line.heading,
+    head: line.head,
+    moves: line.legalMoves(),
+    visited: Array.from(line.visited),
+  });
+
+  it('leaves the line exactly as it was: at the first solution, at maxSolutions, when onSolution says stop, and when the node budget runs out', () => {
+    const rng = mulberry32(6021);
+    const stoppedBy = { first: 0, cap: 0, callback: 0, budget: 0 };
+    for (let i = 0; i < 200; i++) {
+      const level = randomBoard(rng, 4, 4, 6, MIXES[i % MIXES.length]!);
+      const line = new Line(new Board(level));
+      const steps = randInt(rng, 5);
+      for (let s = 0; s < steps; s++) {
+        const moves = line.legalMoves();
+        if (moves.length === 0) break;
+        line.push(moves[randInt(rng, moves.length)]!);
+      }
+      const before = stateOf(level, line);
+      const total = bruteCount(line);
+      expect(stateOf(level, line)).toEqual(before);
+
+      const first = solveFrom(line, { maxSolutions: 1 });
+      expect(stateOf(level, line), `board ${i}, first solution`).toEqual(before);
+      expect(first.solutions).toBe(Math.min(1, total));
+      if (first.capped) stoppedBy.first++;
+
+      const byDefault = solveFrom(line);
+      expect(stateOf(level, line), `board ${i}, default options`).toEqual(before);
+      expect(byDefault).toEqual(first);
+
+      const capped = solveFrom(line, { ...UNLIMITED, maxSolutions: 2 });
+      expect(stateOf(level, line), `board ${i}, two solutions`).toEqual(before);
+      expect(capped.solutions).toBe(Math.min(2, total));
+      if (capped.capped) stoppedBy.cap++;
+
+      let calls = 0;
+      const told = solveFrom(line, { ...UNLIMITED, onSolution: () => ++calls === 1 });
+      expect(stateOf(level, line), `board ${i}, onSolution`).toEqual(before);
+      expect(told.solutions).toBe(Math.min(1, total));
+      if (calls === 1) stoppedBy.callback++;
+
+      const starved = solveFrom(line, { ...UNLIMITED, nodeBudget: 4 });
+      expect(stateOf(level, line), `board ${i}, node budget`).toEqual(before);
+      if (starved.exhausted) stoppedBy.budget++;
+
+      // The line is still good for a whole search afterwards.
+      expect(solveFrom(line, UNLIMITED).solutions).toBe(total);
+    }
+    // Each way of stopping early really happened, many times over (the boards are seeded: 37, 29, 37 and 86 of 200).
+    expect(stoppedBy.first).toBeGreaterThan(30);
+    expect(stoppedBy.cap).toBeGreaterThan(20);
+    expect(stoppedBy.callback).toBeGreaterThan(30);
+    expect(stoppedBy.budget).toBeGreaterThan(60);
+  });
+
+  it('leaves a line deep in a large board as it was, the search having stopped many tiles further on', () => {
+    const level = drawn(['K.....', '......', '..o...', '......', '...o..', '......']);
+    const line = new Line(new Board(level));
+    for (const to of [1, 2, 3, 9, 8]) line.push(to);
+    const before = stateOf(level, line);
+    const result = solveFrom(line, { maxSolutions: 1 });
+    expect(result.first).not.toBeNull();
+    expect(result.first!.length).toBe(36);
+    expect(stateOf(level, line)).toEqual(before);
+  });
+});
+
 describe('ChainCheck', () => {
   it('never rejects a position from which the bare island can still be covered', () => {
     const rng = mulberry32(99);

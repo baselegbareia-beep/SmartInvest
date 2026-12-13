@@ -5,7 +5,8 @@
  * that identifies a person: no names, no free text typed by the player, no precise location.
  */
 
-export type PlayMode = 'ftue' | 'daily' | 'watch' | 'challenge';
+/** 'lesson': the small board that introduces a mechanic to a player who joined after its first night. */
+export type PlayMode = 'ftue' | 'daily' | 'watch' | 'challenge' | 'lesson';
 export type DifficultyTier = 'gentle' | 'easy' | 'medium' | 'hard' | 'expert';
 export type ShareType = 'daily_result' | 'watch_challenge' | 'challenge_reply' | 'game_link';
 export type ShareMethod = 'web_share' | 'clipboard' | 'manual' | 'portal';
@@ -14,7 +15,7 @@ export type NightWatchSource = 'tab' | 'done_screen' | 'ftue' | 'challenge_link'
 /** Properties common to every level_* event. */
 export interface LevelRef {
   mode: PlayMode;
-  /** 'ftue-1', 'daily-12', 'watch-7', 'challenge-<code>'. */
+  /** 'ftue-1', 'daily-12', 'watch-7', 'challenge-<code>', 'lesson-mirror'. */
   id: string;
   /** 0..100, higher is harder (100 minus the casual-walker success percentage). */
   difficulty: number;
@@ -27,7 +28,8 @@ export interface LevelRef {
 
 export interface EventProps {
   // --- Session ---------------------------------------------------------------------------
-  session_start: { session_n: number; days_since_install: number; platform: string; installed: boolean; source: string };
+  /** `source`: LaunchParams.source of this visit. `first_source`: the source of the player's very first visit. */
+  session_start: { session_n: number; days_since_install: number; platform: string; installed: boolean; source: string; first_source: string };
   session_end: { duration_s: number; levels_completed: number; levels_started: number };
 
   // --- First-time experience: 1 board shown, 2 first move, 3-5 boards one to three lit -----

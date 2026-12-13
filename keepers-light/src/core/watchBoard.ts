@@ -1,6 +1,7 @@
 import type { WatchKey } from '../contracts/levels';
-import { generateLevel } from './generator';
+import { generateLevelSteps } from './generator';
 import { normalizeWatchKey, watchRecipe, watchSeed } from './recipes';
+import { finish, type Steps } from './steps';
 import type { Level } from './types';
 import { encodeWatchCode } from './watchCode';
 
@@ -16,6 +17,14 @@ export function watchLevelId(key: WatchKey): string {
 
 /** Generates the board of a key. Pure and deterministic: the worker and the main thread give the same board. */
 export function generateWatchLevel(key: WatchKey): Level {
+  return finish(watchLevelSteps(key));
+}
+
+/**
+ * generateWatchLevel(), a piece at a time (see steps.ts). The main thread runs these pieces in
+ * short slices where no worker is allowed; the worker runs the same pieces back to back.
+ */
+export function watchLevelSteps(key: WatchKey): Steps<Level> {
   const k = normalizeWatchKey(key);
-  return generateLevel(watchRecipe(k), watchSeed(k), watchLevelId(k));
+  return generateLevelSteps(watchRecipe(k), watchSeed(k), watchLevelId(k));
 }

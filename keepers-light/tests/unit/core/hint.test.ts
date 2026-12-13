@@ -4,7 +4,7 @@ import { computeHint } from '../../../src/core/hint';
 import { mulberry32, randInt } from '../../../src/core/rng';
 import { LevelRun } from '../../../src/core/run';
 import { Line } from '../../../src/core/rules';
-import { solveFrom } from '../../../src/core/solver';
+import { solveFrom, type SolveOptions, type SolveResult } from '../../../src/core/solver';
 import type { Level } from '../../../src/core/types';
 import dailiesFile from '../../../src/data/dailies.json';
 import packFile from '../../../src/data/first-nights.json';
@@ -223,6 +223,104 @@ describe('computeHint is quick enough to answer a tap', () => {
     expect(times.length).toBeGreaterThan(400);
     expect(at(0.95)).toBeLessThan(50);
     expect(times[times.length - 1]!).toBeLessThan(150);
+  });
+});
+
+describe('computeHint and its node budget', () => {
+  /** The budget of one hint, all its searches together (HINT_NODE_BUDGET in hint.ts). */
+  const WHOLE_BUDGET = 60_000;
+
+  /** What the watched solver saw: the node budget each search of a hint was given, and the positions it reported. */
+  const searches: { budget: number; nodes: number }[] = [];
+  /** Added to the positions every search reports, to use the budget up without a board that hard. */
+  let inflation = 0;
+
+  afterEach(() => {
+    vi.doUnmock('../../../src/core/solver');
+    vi.resetModules();
+    inflation = 0;
+  });
+
+  /** computeHint on the real solver, watched. */
+  async function watchedHint(): Promise<typeof computeHint> {
+    vi.resetModules();
+    vi.doMock('../../../src/core/solver', async (importOriginal) => {
+      const real = await importOriginal<typeof import('../../../src/core/solver')>();
+      return {
+        ...real,
+        solveFrom: (line: Line, options?: SolveOptions): SolveResult => {
+          const result = real.solveFrom(line, options);
+          searches.push({ budget: options?.nodeBudget ?? Number.NaN, nodes: result.nodes + inflation });
+          return { ...result, nodes: result.nodes + inflation };
+        },
+      };
+    });
+    return (await import('../../../src/core/hint')).computeHint;
+  }
+
+  /** Every search was given exactly what the searches before it left, and none was started on nothing. */
+  function expectSharedBudget(label: string): void {
+    let left = WHOLE_BUDGET;
+    for (const search of searches) {
+      expect(left, label).toBeGreaterThan(0);
+      expect(search.budget, label).toBe(left);
+      left -= search.nodes;
+    }
+  }
+
+  it('every search of a hint gets what the searches before it left, so a whole hint stays within one budget', async () => {
+    const watched = await watchedHint();
+    let bisected = 0;
+    for (const [i, level] of sundays.slice(0, 24).entries()) {
+      for (const steps of [5, 12, 22, 34]) {
+        const run = wander(level, 4000 + i * 10 + steps, steps);
+        if (run.complete) continue;
+        searches.length = 0;
+        expect(watched(run, 3), `${level.id} after ${steps} steps`).toEqual(computeHint(run, 3));
+        expectSharedBudget(level.id);
+        expect(searches.reduce((sum, search) => sum + search.nodes, 0)).toBeLessThanOrEqual(WHOLE_BUDGET);
+        if (searches.length >= 3) bisected++;
+      }
+    }
+    // Most wandering lines are doomed, and a doomed line takes a search for every halving.
+    expect(bisected).toBeGreaterThan(30);
+  });
+
+  it('once the searches have used the budget up, no further search is started and the reference solution answers', async () => {
+    const watched = await watchedHint();
+    let cutShort = 0;
+    let unharmed = 0;
+    for (const [i, level] of sundays.slice(0, 24).entries()) {
+      const run = wander(level, 7000 + i, 30);
+      if (run.complete) continue;
+      searches.length = 0;
+      inflation = 0;
+      const honest = watched(run, 2);
+      const needed = searches.length;
+
+      // Now every search reports 25 000 positions more than it visited: the third leaves nothing for a fourth.
+      searches.length = 0;
+      inflation = 25_000;
+      const hint = watched(run, 2);
+      expectSharedBudget(level.id);
+      if (needed <= 3) {
+        unharmed++;
+        expect(searches.length, level.id).toBe(needed);
+        expect(hint, level.id).toEqual(honest);
+        continue;
+      }
+      cutShort++;
+      expect(searches.length, level.id).toBe(3);
+      // The hint keeps the part of the line that follows the reference solution: valid, if not the shortest step back.
+      const reference = level.solution;
+      let shared = 1;
+      while (shared < run.line.length && run.line.path[shared] === reference[shared]) shared++;
+      expect(shared, level.id).toBeLessThan(run.line.length);
+      expect(hint, level.id).toEqual({ kind: 'step_back', keepLength: shared, cells: reference.slice(shared, shared + 2) });
+      expect(honest!.kind, level.id).toBe('step_back');
+    }
+    expect(cutShort).toBeGreaterThan(8);
+    expect(cutShort + unharmed).toBeGreaterThan(20);
   });
 });
 

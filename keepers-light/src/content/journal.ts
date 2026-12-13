@@ -135,12 +135,12 @@ export const PAGES: JournalPage[] = [
     short:
       'The footprints came again, and this time they left: down the stair, across the yard, into the sea. I followed them to the tide line, and the water was warm. What swims in warm water this far north?',
     more:
-      "I put my hand in up to the wrist. Warm as a bath, in a patch no wider than a rowing boat, and cold as iron all around it. The warmth drifted slowly out toward the harbour mouth while I watched, the way a lamp's light moves over a wall when someone carries it past, and then I could not find it any more.",
+      "I put my hand in up to the wrist. Warm as a bath, in a patch no wider than a rowing boat, and cold as iron all around it. The warmth drifted slowly out towards the harbour mouth while I watched, the way a lamp's light moves over a wall when someone carries it past, and then I could not find it any more.",
   },
   {
     n: 16,
     short:
-      'I rowed toward the far light at slack tide. After an hour of pulling, the island behind me had not grown any smaller. What kind of sea keeps you where you are?',
+      'I rowed towards the far light at slack tide. After an hour of pulling, the island behind me had not grown any smaller. What kind of sea keeps you where you are?',
     more:
       'I am a fair hand in a boat, and there was no current to speak of. I picked a mark on shore, the chapel roof, and pulled straight away from it for a count of six hundred strokes. The roof stood exactly as large as when I began. The far light stood exactly as small. When I turned for home I was on the beach in forty strokes.',
   },
@@ -196,7 +196,7 @@ export const PAGES: JournalPage[] = [
   {
     n: 24,
     short:
-      'The tide went out tonight farther than tides go. There are stepping stones under the bay, set by hand, leading toward the far light. How long have they been waiting?',
+      'The tide went out tonight farther than tides go. There are stepping stones under the bay, set by hand, leading towards the far light. How long have they been waiting?',
     more:
       'Flat-topped, each a long stride from the next, and worn in the middle as doorsteps are worn. The weed on them has been scraped back, recently, with something like a spade. I stood on the first and it did not rock. The harbour bell rang once, by itself, as it does when the wind is in the south, though there was no wind.',
   },

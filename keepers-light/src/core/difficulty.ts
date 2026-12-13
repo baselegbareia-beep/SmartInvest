@@ -1,7 +1,8 @@
 import type { DifficultyTier } from '../contracts/events';
 import { hash32, mulberry32, randInt } from './rng';
 import { Board, Line } from './rules';
-import { solve } from './solver';
+import { solveSteps } from './solver';
+import { finish, type Steps } from './steps';
 import type { Dir, Level, LevelGrade } from './types';
 
 /**
@@ -35,6 +36,8 @@ export const SOLUTION_CAP = 500;
 export const SOLUTION_COUNT_NODE_BUDGET = 40_000;
 
 const PLAYOUT_SALT = 0x6b4c5741;
+/** Playouts between two pauses when the walker is run in pieces: under a tenth of a millisecond on a desktop. */
+const PLAYOUTS_PER_PIECE = 8;
 
 /** Tier by the share of playouts won: gentle from 60%, easy from 30%, medium from 10%, hard from 3%, else expert. */
 export function tierOf(casualWins: number, playouts: number): DifficultyTier {
@@ -97,6 +100,11 @@ function hasLegalMove(line: Line): boolean {
 
 /** How many of `playouts` seeded runs of the casual walker light the whole board. */
 export function casualWins(level: Omit<Level, 'grade'>, playouts: number = PLAYOUTS): number {
+  return finish(casualWinsSteps(level, playouts));
+}
+
+/** casualWins(), a piece at a time (see steps.ts): a pause after every PLAYOUTS_PER_PIECE playouts. */
+export function* casualWinsSteps(level: Omit<Level, 'grade'>, playouts: number = PLAYOUTS): Steps<number> {
   const board = new Board(asLevel(level));
   const line = new Line(board);
   const rng = mulberry32(hash32(level.seed, PLAYOUT_SALT));
@@ -106,6 +114,7 @@ export function casualWins(level: Omit<Level, 'grade'>, playouts: number = PLAYO
   let wins = 0;
 
   for (let playout = 0; playout < playouts; playout++) {
+    if (playout > 0 && playout % PLAYOUTS_PER_PIECE === 0) yield;
     while (line.pop() !== null) {
       /* back to the keeper for the next playout */
     }
@@ -153,7 +162,12 @@ export function gradeLevel(level: Omit<Level, 'grade'>): LevelGrade {
 
 /** The grade of a board whose playouts have already been run (the generator runs them first, to aim). */
 export function gradeFromWins(level: Omit<Level, 'grade'>, wins: number): LevelGrade {
-  const counted = solve(asLevel(level), { maxSolutions: SOLUTION_CAP, nodeBudget: SOLUTION_COUNT_NODE_BUDGET });
+  return finish(gradeFromWinsSteps(level, wins));
+}
+
+/** gradeFromWins(), a piece at a time (see steps.ts): the pauses are those of counting the solutions. */
+export function* gradeFromWinsSteps(level: Omit<Level, 'grade'>, wins: number): Steps<LevelGrade> {
+  const counted = yield* solveSteps(asLevel(level), { maxSolutions: SOLUTION_CAP, nodeBudget: SOLUTION_COUNT_NODE_BUDGET });
   let cells = 0;
   for (const tile of level.land) if (tile) cells++;
   return {

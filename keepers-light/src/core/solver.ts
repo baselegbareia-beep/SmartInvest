@@ -1,5 +1,6 @@
 import { ChainCheck } from './chain';
 import { Board, Line } from './rules';
+import type { Steps } from './steps';
 import type { Dir, Level } from './types';
 
 /**
@@ -59,12 +60,21 @@ function coloursAllowALine(line: Line): boolean {
   return other === same || other === same + 1;
 }
 
-export function solve(level: Level, options?: SolveOptions): SolveResult {
-  return solveFrom(new Line(new Board(level)), options);
+/** Positions a search visits between two pauses when it is run in pieces: about a fifth of a millisecond on a desktop. */
+const NODES_PER_PIECE = 512;
+
+/**
+ * The search as a machine that can stop between two positions and go on later. It walks the tree
+ * with a stack of its own instead of recursion, in exactly the order described above, so running
+ * it in one go or a few positions at a time visits the same positions and gives the same answer.
+ */
+interface Search {
+  /** Visits up to `limit` more positions. True once the search is over; the line is then exactly as it was given. */
+  run(limit: number): boolean;
+  result(): SolveResult;
 }
 
-/** Continue an existing line. The line is left exactly as it was. `first` includes the existing tiles. */
-export function solveFrom(line: Line, options: SolveOptions = {}): SolveResult {
+function createSearch(line: Line, options: SolveOptions = {}): Search {
   const maxSolutions = Math.max(1, options.maxSolutions ?? 1);
   const nodeBudget = options.nodeBudget ?? DEFAULT_NODE_BUDGET;
   const onSolution = options.onSolution;
@@ -72,17 +82,28 @@ export function solveFrom(line: Line, options: SolveOptions = {}): SolveResult {
   const neighbours = board.neighbours;
   const covered = line.visited;
   const chain = new ChainCheck(board.size, neighbours);
-  /** Candidate moves of each depth, four slots per depth, so the search allocates nothing per node. */
+  /** Candidate moves of each line length, four slots per length, so the search allocates nothing per position. */
   const moves = new Int16Array((board.landCount + 1) * 4);
   const onward = new Uint8Array((board.landCount + 1) * 4);
+  /** How many moves the position at each line length has, and how many of them have been tried. */
+  const found = new Uint8Array(board.landCount + 1);
+  const tried = new Uint8Array(board.landCount + 1);
+  /** The length of the line as given: the search never takes a tile off below it. */
+  const floor = line.length;
 
   let solutions = 0;
   let nodes = 0;
   let exhausted = false;
   let first: number[] | null = null;
+  /** The position under the head has not been looked at yet. */
+  let unseen = true;
+  let over = !coloursAllowALine(line);
 
-  /** Returns true when the whole search should stop. */
+  /** Looks at the position under the head and lists its moves. Returns true when the whole search should stop. */
   const visit = (): boolean => {
+    const length = line.length;
+    found[length] = 0;
+    tried[length] = 0;
     nodes++;
     if (line.isComplete()) {
       solutions++;
@@ -94,9 +115,9 @@ export function solveFrom(line: Line, options: SolveOptions = {}): SolveResult {
       exhausted = true;
       return true;
     }
-    if (!chain.feasible(covered, line.head, board.landCount - line.length)) return false;
+    if (!chain.feasible(covered, line.head, board.landCount - length)) return false;
 
-    const base = line.length * 4;
+    const base = length * 4;
     let count = 0;
     for (let dir = 0; dir < 4; dir++) {
       const to = line.legalTarget(dir as Dir);
@@ -117,16 +138,56 @@ export function solveFrom(line: Line, options: SolveOptions = {}): SolveResult {
       onward[base + slot] = open;
       count++;
     }
-
-    for (let i = 0; i < count; i++) {
-      line.push(moves[base + i]!);
-      const stop = visit();
-      line.pop();
-      if (stop) return true;
-    }
+    found[length] = count;
     return false;
   };
 
-  if (coloursAllowALine(line)) visit();
-  return { solutions, capped: solutions >= maxSolutions, exhausted, first, nodes };
+  const run = (limit: number): boolean => {
+    let left = limit;
+    while (!over) {
+      if (unseen) {
+        if (left <= 0) return false;
+        left--;
+        unseen = false;
+        if (visit()) {
+          // Stopped early: take every tile the search added off again, so the caller's line is untouched.
+          while (line.length > floor) line.pop();
+          over = true;
+        }
+        continue;
+      }
+      const length = line.length;
+      const next = tried[length]!;
+      if (next < found[length]!) {
+        tried[length] = next + 1;
+        line.push(moves[length * 4 + next]!);
+        unseen = true;
+      } else if (length > floor) {
+        line.pop();
+      } else {
+        over = true;
+      }
+    }
+    return true;
+  };
+
+  return { run, result: () => ({ solutions, capped: solutions >= maxSolutions, exhausted, first, nodes }) };
+}
+
+export function solve(level: Level, options?: SolveOptions): SolveResult {
+  return solveFrom(new Line(new Board(level)), options);
+}
+
+/** Continue an existing line. The line is left exactly as it was. `first` includes the existing tiles. */
+export function solveFrom(line: Line, options?: SolveOptions): SolveResult {
+  const search = createSearch(line, options);
+  search.run(Infinity);
+  return search.result();
+}
+
+/** solve(), a piece at a time (see steps.ts): the same search, paused after every `nodesPerPiece` positions. */
+export function* solveSteps(level: Level, options?: SolveOptions, nodesPerPiece: number = NODES_PER_PIECE): Steps<SolveResult> {
+  const search = createSearch(new Line(new Board(level)), options);
+  while (!search.run(Math.max(1, nodesPerPiece))) yield;
+  return search.result();
 }

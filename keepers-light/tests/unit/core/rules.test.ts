@@ -390,6 +390,20 @@ describe('stuck detection, replay and isSolution', () => {
     expect(isSolution(level, [1, 0, 3, 4, 5, 2])).toBe(false);
   });
 
+  it('replay and isSolution refuse a path that does not start on the keeper, even when the rest of it is a whole line from the keeper', () => {
+    const level = drawn(['K..', '...']);
+    // Tiles 1 and 3 are beside the keeper, 5 is across the island, -1 and 6 are not tiles at all.
+    // What follows each of them is a complete line drawn from the keeper, and the length is right.
+    for (const first of [1, 3, 5, -1, 6]) {
+      const path = [first, 1, 2, 5, 4, 3];
+      expect(isSolution(level, path), `first tile ${first}`).toBe(false);
+      const line = lineOn(['K..', '...']);
+      expect(line.replay(path), `first tile ${first}`).toBe(1);
+      expect(line.path).toEqual([0]);
+    }
+    expect(isSolution(level, [0, 1, 2, 5, 4, 3])).toBe(true);
+  });
+
   it('mechanicsOf lists what is on the board in the order mirror, fog, bridge', () => {
     expect(mechanicsOf(drawn(['K..', '...']))).toEqual([]);
     expect(mechanicsOf(drawn(['K=.', './o'], { fog: [2] }))).toEqual(['mirror', 'fog', 'bridge']);

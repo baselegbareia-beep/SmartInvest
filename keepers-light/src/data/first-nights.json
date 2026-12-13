@@ -9,7 +9,7 @@
 {"id":"pack-7","w":4,"h":5,"rows":["o..o","...~","..o~",".K..","...."],"sol":"WSEEENWNNWSWNNEEE","seed":22,"grade":[1,51,97,200,8,0,11]},
 {"id":"pack-8","w":4,"h":5,"rows":[".o..",".~..",".o.o","..K.","~~.."],"sol":"SENNNNWSSWSWNNNE","seed":20,"grade":[2,73,53,200,7,0,11]},
 {"id":"pack-9","w":4,"h":5,"rows":["....",".oK.","~.~~","...o","o..."],"sol":"ENWWWSESSWSEEENW","seed":35,"grade":[2,84,31,200,3,0,12]},
-{"id":"pack-10","w":4,"h":4,"rows":["....",".~~.",".~~o","o..K"],"sol":"WWWNNNEEESS","seed":5,"grade":[0,0,200,200,2,0,10]},
+{"id":"pack-10","w":4,"h":4,"rows":["~.o~","K...","....","~o.~"],"sol":"SESENENWWNE","seed":51,"grade":[0,19,161,200,4,0,7]},
 {"id":"pack-11","w":5,"h":5,"rows":["K~~~o",".~~~.","..o..",".....","..o.."],"sol":"SSEEESWWWSEEEENNNN","seed":16,"grade":[1,54,92,200,8,0,11]},
 {"id":"pack-12","w":5,"h":5,"rows":["o....","~~...","...o.","...~~","o...K"],"sol":"WWNWSWNNEEEENNWSWNWW","seed":3,"grade":[1,46,108,200,4,0,13]},
 {"id":"pack-13","w":5,"h":5,"rows":["K...~","..o.~","....o","~....","~...o"],"sol":"SSESSENNNWNEESSSSENN","seed":7,"grade":[2,77,45,200,71,0,10]},
@@ -19,6 +19,6 @@
 {"id":"pack-17","w":5,"h":5,"rows":["..oK.",".~.~o",".~.~.",".~o~.","....."],"sol":"ESSSSWWWWNNNNEESSS","seed":2,"grade":[1,45,110,200,2,0,16]},
 {"id":"pack-18","w":5,"h":5,"rows":["..~..",".o...",".K..o",".....","o.~.o"],"sol":"WNNESESENNESSSSWNWWSWN","seed":28,"grade":[2,78,44,200,48,0,13]},
 {"id":"pack-19","w":5,"h":5,"rows":[".o..o",".....",".o~~~",".....","o..K."],"sol":"ENWWSWWNENWNNESENESEN","seed":20,"grade":[3,94,12,200,10,0,12]},
-{"id":"pack-20","w":5,"h":5,"rows":[".....",".~~~.","o~~~o","..oK.","....."],"sol":"ESWWNWSWNNNNEEEESS","seed":7,"grade":[0,9,181,200,12,0,14]}
+{"id":"pack-20","w":4,"h":5,"rows":["~.o.","....",".K.o","....","~.o~"],"sol":"SWNNENEESWSESWSW","seed":296,"grade":[0,16,168,200,15,0,10]}
 ]
 }

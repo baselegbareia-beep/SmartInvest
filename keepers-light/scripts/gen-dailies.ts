@@ -1,24 +1,37 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { GAME } from '../src/config/game';
-import { packLevel } from '../src/core/codec';
+import { packLevel, unpackLevel, type PackedLevel } from '../src/core/codec';
+import { dailiesFromText, dailiesToText, rangesExtendedTo, rangesFault, versionOfNight, type DailiesText, type NightRange } from '../src/core/dailiesFile';
 import { TIERS } from '../src/core/difficulty';
 import { generateLevel } from '../src/core/generator';
 import { dailyRecipe, dailySeed } from '../src/core/recipes';
-import { mechanicsOf } from '../src/core/rules';
+import { isSolution, mechanicsOf } from '../src/core/rules';
+import { solve } from '../src/core/solver';
 
 /**
- * Writes src/data/dailies.json: the daily puzzles of nights 1..GAME.pregeneratedNights, one board
- * per line so that a diff shows exactly which nights changed.
+ * Writes and checks src/data/dailies.json: the daily puzzles of nights 1..GAME.pregeneratedNights,
+ * and the record of which generator version made which of them (see src/core/dailiesFile.ts).
  *
- *   npm run gen:dailies              regenerate every night (before launch, or after bumping
- *                                    GAME.generatorVersion)
- *   npm run gen:dailies -- --extend  keep the nights already in the file byte for byte and append
- *                                    the missing ones (the only safe mode after launch)
+ *   npm run gen:dailies              make every night again with the generator as it is now. Right
+ *                                    only before the first public release: it rewrites every night.
+ *   npm run gen:dailies -- --extend  keep every night in the file byte for byte, under the generator
+ *                                    version recorded for it, and append the missing nights up to
+ *                                    GAME.pregeneratedNights, recorded under the current version.
+ *                                    The only way to write the file once nights are published.
+ *   npm run gen:dailies -- --check   write nothing. Fails unless the file is in its layout, every
+ *                                    night is a sound board, and every night recorded under the
+ *                                    current generator version is what the generator makes now.
+ *                                    Prints the hash of every range, for the pins in
+ *                                    tests/unit/core/data.test.ts.
  */
 
 const FILE = fileURLToPath(new URL('../src/data/dailies.json', import.meta.url));
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const USAGE = 'usage: npm run gen:dailies [-- --extend | -- --check]';
+
+type Mode = 'all' | 'extend' | 'check';
 
 interface Row {
   night: number;
@@ -32,52 +45,104 @@ interface Row {
   ms: number;
 }
 
-/** The board lines of an existing file, exactly as they are on disk. */
-function existingLines(): string[] {
-  if (!existsSync(FILE)) return [];
-  const lines = readFileSync(FILE, 'utf8').split('\n');
-  const open = lines.findIndex((line) => line.startsWith('"nights"'));
-  const close = lines.lastIndexOf(']');
-  if (open < 0 || close < open) throw new Error(`${FILE} is not in the one-board-per-line layout; regenerate it without --extend`);
-  return lines.slice(open + 1, close).map((line) => line.replace(/,$/, ''));
+/** Stops the script. Nothing has been written when this is called. */
+function stop(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
+/** One mode at most, and nothing else: a mistyped --extend must not fall through to making every night again. */
+function modeOf(args: readonly string[]): Mode {
+  if (args.length === 0) return 'all';
+  if (args.length === 1 && args[0] === '--extend') return 'extend';
+  if (args.length === 1 && args[0] === '--check') return 'check';
+  return stop(`gen-dailies: cannot do "${args.join(' ')}"\n${USAGE}`);
+}
+
+/** The file on disk, or null when there is none. A file in another layout stops the script. */
+function readExisting(): DailiesText | null {
+  if (!existsSync(FILE)) return null;
+  try {
+    return dailiesFromText(readFileSync(FILE, 'utf8'));
+  } catch (error) {
+    return stop(`${FILE}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** The line of a night as the generator makes it now. */
+function freshLine(night: number): string {
+  return JSON.stringify(packLevel(generateLevel(dailyRecipe(night), dailySeed(night), `daily-${night}`)));
+}
+
+/** The hash that pins a range: SHA-256 of its board lines as they are in the file, joined by line feeds. */
+function rangeHash(lines: readonly string[], range: NightRange): string {
+  return createHash('sha256')
+    .update(lines.slice(range.from - 1, range.to).join('\n'))
+    .digest('hex');
+}
+
+/** What is wrong with a stored night as a board, whatever made it; null when it is sound. */
+function boardFault(line: string, night: number): string | null {
+  try {
+    const level = unpackLevel(JSON.parse(line) as PackedLevel);
+    if (level.id !== `daily-${night}`) return `is named ${level.id}`;
+    if (JSON.stringify(packLevel(level)) !== line) return 'is not in the canonical packed form';
+    if (!isSolution(level, level.solution)) return 'has a stored solution that is not a solution';
+    const proof = solve({ ...level, solution: [level.start] }, { maxSolutions: 1 });
+    if (proof.first === null || !isSolution(level, proof.first)) return 'cannot be solved by the solver';
+    return null;
+  } catch (error) {
+    return `does not unpack (${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
+/** What stops a file from being extended, or checked further: its header against the game's constants. */
+function headerFaults(file: DailiesText): string[] {
+  const faults: string[] = [];
+  if (file.epochUtcMs !== GAME.launchEpochUtcMs) faults.push(`the file starts night 1 at ${file.epochUtcMs} and GAME.launchEpochUtcMs is ${GAME.launchEpochUtcMs}`);
+  const ranges = rangesFault(file.versions, file.lines.length);
+  if (ranges) faults.push(ranges);
+  for (const range of file.versions) {
+    if (range.generatorVersion > GAME.generatorVersion) faults.push(`nights ${range.from} to ${range.to} are recorded under generator version ${range.generatorVersion}, newer than GAME.generatorVersion ${GAME.generatorVersion}`);
+  }
+  return faults;
+}
+
+function describeRanges(file: DailiesText): void {
+  console.log('  made by generator version:');
+  for (const range of file.versions) {
+    const current = range.generatorVersion === GAME.generatorVersion ? ' (current)' : '';
+    console.log(`    nights ${range.from} to ${range.to}: version ${range.generatorVersion}${current}, sha256 ${rangeHash(file.lines, range)}`);
+  }
+}
+
+function check(): void {
+  const file = readExisting() ?? stop(`${FILE} does not exist`);
+  const faults = headerFaults(file);
+  if (file.lines.length !== GAME.pregeneratedNights) faults.push(`the file stores ${file.lines.length} nights and GAME.pregeneratedNights is ${GAME.pregeneratedNights}`);
+  let compared = 0;
+  file.lines.forEach((line, i) => {
+    const night = i + 1;
+    const fault = boardFault(line, night);
+    if (fault) {
+      faults.push(`night ${night} ${fault}`);
+    } else if (versionOfNight(file.versions, night) === GAME.generatorVersion) {
+      compared++;
+      if (freshLine(night) !== line) faults.push(`night ${night} is recorded under the current generator version and is not what the generator makes now`);
+    }
+  });
+
+  console.log(`${FILE}`);
+  describeRanges(file);
+  if (faults.length > 0) stop(`  NOT verified:\n${faults.map((fault) => `    ${fault}`).join('\n')}`);
+  console.log(`  ${file.lines.length} nights verified: every one a sound board, solved independently; ${compared} of the current generator version equal fresh generation, ${file.lines.length - compared} of older versions kept as stored.`);
 }
 
 function percentile(sorted: number[], share: number): number {
   return sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))]!;
 }
 
-function main(): void {
-  const extend = process.argv.includes('--extend');
-  const kept = extend ? existingLines() : [];
-  const started = performance.now();
-
-  const lines = kept.slice(0, GAME.pregeneratedNights);
-  const rows: Row[] = [];
-  for (let night = lines.length + 1; night <= GAME.pregeneratedNights; night++) {
-    const recipe = dailyRecipe(night);
-    const before = performance.now();
-    const level = generateLevel(recipe, dailySeed(night), `daily-${night}`);
-    const ms = performance.now() - before;
-    lines.push(JSON.stringify(packLevel(level)));
-    rows.push({
-      night,
-      tier: TIERS.indexOf(level.grade.tier),
-      difficulty: level.grade.difficulty,
-      cells: level.grade.cells,
-      mechanics: mechanicsOf(level).join('+') || 'base',
-      wanted: recipe.tiers.includes(level.grade.tier),
-      corridor: recipe.maxWins !== undefined && level.grade.casualWins > recipe.maxWins,
-      ms,
-    });
-  }
-
-  const text = `{\n"generatorVersion": ${GAME.generatorVersion},\n"epochUtcMs": ${GAME.launchEpochUtcMs},\n"nights": [\n${lines.join(',\n')}\n]\n}\n`;
-  writeFileSync(FILE, text);
-
-  console.log(`${FILE}`);
-  console.log(`  ${lines.length} nights (${kept.length} kept, ${rows.length} generated), ${text.length} bytes`);
-  if (rows.length === 0) return;
-
+function report(rows: Row[]): void {
   console.log('\nTier by weekday (generated nights):');
   console.log(`       ${TIERS.map((t) => t.padStart(7)).join('')}   avg difficulty  avg tiles`);
   for (let dow = 0; dow < 7; dow++) {
@@ -104,7 +169,58 @@ function main(): void {
   console.log(
     `\nGeneration: median ${percentile(times, 0.5).toFixed(1)} ms, 95th percentile ${percentile(times, 0.95).toFixed(1)} ms, slowest ${times[times.length - 1]!.toFixed(1)} ms`,
   );
+}
+
+/** The file to start from: what is on disk when extending, nothing otherwise. Refuses a file that cannot be extended safely. */
+function startingPoint(mode: Mode): DailiesText {
+  const existing = mode === 'extend' ? readExisting() : null;
+  if (!existing) return { epochUtcMs: GAME.launchEpochUtcMs, versions: [], lines: [] };
+  const faults = headerFaults(existing);
+  if (existing.lines.length > GAME.pregeneratedNights) faults.push(`the file stores ${existing.lines.length} nights, more than GAME.pregeneratedNights (${GAME.pregeneratedNights}); --extend only ever appends`);
+  if (faults.length > 0) stop(`${FILE} cannot be extended:\n${faults.map((fault) => `  ${fault}`).join('\n')}`);
+  return existing;
+}
+
+function write(mode: Mode): void {
+  const started = performance.now();
+  const kept = startingPoint(mode);
+  const lines = kept.lines.slice();
+  const rows: Row[] = [];
+  for (let night = lines.length + 1; night <= GAME.pregeneratedNights; night++) {
+    const recipe = dailyRecipe(night);
+    const before = performance.now();
+    const level = generateLevel(recipe, dailySeed(night), `daily-${night}`);
+    const ms = performance.now() - before;
+    lines.push(JSON.stringify(packLevel(level)));
+    rows.push({
+      night,
+      tier: TIERS.indexOf(level.grade.tier),
+      difficulty: level.grade.difficulty,
+      cells: level.grade.cells,
+      mechanics: mechanicsOf(level).join('+') || 'base',
+      wanted: recipe.tiers.includes(level.grade.tier),
+      corridor: recipe.maxWins !== undefined && level.grade.casualWins > recipe.maxWins,
+      ms,
+    });
+  }
+
+  const file: DailiesText = { epochUtcMs: kept.epochUtcMs, versions: rangesExtendedTo(kept.versions, lines.length, GAME.generatorVersion), lines };
+  const text = dailiesToText(file);
+  writeFileSync(FILE, text);
+
+  console.log(`${FILE}`);
+  console.log(`  ${lines.length} nights (${kept.lines.length} kept, ${rows.length} generated), ${text.length} bytes`);
+  describeRanges(file);
+  if (mode === 'all') console.log('  Every night was made again. Once nights are published, only --extend may write this file.');
+  if (rows.length === 0) return;
+  report(rows);
   console.log(`Done in ${((performance.now() - started) / 1000).toFixed(1)} s`);
+}
+
+function main(): void {
+  const mode = modeOf(process.argv.slice(2));
+  if (mode === 'check') check();
+  else write(mode);
 }
 
 main();

@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { GAME, type Mechanic } from '../../../src/config/game';
 import { packLevel, unpackLevel, type PackedLevel } from '../../../src/core/codec';
+import { dailiesFromText, rangesFault, versionOfNight, type DailiesFile, type NightRange } from '../../../src/core/dailiesFile';
 import { casualWins, gradeLevel, TIERS } from '../../../src/core/difficulty';
 import { generateLevel, withoutMechanic } from '../../../src/core/generator';
 import { dailyMechanics, dailyRecipe, dailySeed, MAX_CASUAL_WINS, weekdayOf } from '../../../src/core/recipes';
@@ -11,11 +13,69 @@ import type { Level } from '../../../src/core/types';
 import dailiesFile from '../../../src/data/dailies.json';
 import packFile from '../../../src/data/first-nights.json';
 
-const NIGHTS = (dailiesFile as { nights: PackedLevel[] }).nights;
+const NIGHTS = (dailiesFile as DailiesFile).nights;
+const VERSIONS = (dailiesFile as DailiesFile).versions;
 const PACK = (packFile as { boards: PackedLevel[] }).boards;
 
 const dailies: Level[] = NIGHTS.map(unpackLevel);
 const pack: Level[] = PACK.map(unpackLevel);
+
+/** The file as it is on disk; its board lines, night 1 first, without the commas between them. */
+const DAILIES_TEXT = readFileSync(new URL('../../../src/data/dailies.json', import.meta.url), 'utf8');
+const LINES = dailiesFromText(DAILIES_TEXT).lines;
+
+/**
+ * A stored night can be made again, and compared, only while the generator is the one that made
+ * it. Nights recorded under an older generator version are published boards that stay as they
+ * are: for those the tests below check what must hold for any stored board, and the pins.
+ */
+const madeByThisGenerator = (night: number): boolean => versionOfNight(VERSIONS, night) === GAME.generatorVersion;
+
+interface Pin extends NightRange {
+  /** SHA-256 of the board lines of nights from..to as they are in the file, joined by line feeds. */
+  sha256: string;
+}
+
+/**
+ * The nights that are published, pinned. `npm run gen:dailies -- --check` prints the hash of every
+ * range of the file. A published night never changes, so after launch a pin is only ever added
+ * (for the nights --extend appended), never edited. Before the first public release nothing is
+ * published: when the generator changes, the nights are made again and this pin is replaced.
+ */
+const PINNED: readonly Pin[] = [{ from: 1, to: 400, generatorVersion: 1, sha256: 'e8e508975fd35d0e1ce059ff37f7c19152c054c5091f9a4a652f095d047e1043' }];
+
+/**
+ * What the pins find wrong with a file: a pinned night that is missing, recorded under another
+ * generator version or changed, and a night of an older generator version that no pin covers.
+ */
+function pinFaults(pins: readonly Pin[], lines: readonly string[], versions: readonly NightRange[], generatorVersion: number): string[] {
+  const faults: string[] = [];
+  for (const pin of pins) {
+    const name = `nights ${pin.from} to ${pin.to}`;
+    if (pin.to > lines.length) {
+      faults.push(`${name}: pinned, and the file ends at night ${lines.length}`);
+      continue;
+    }
+    for (let night = pin.from; night <= pin.to; night++) {
+      if (versionOfNight(versions, night) !== pin.generatorVersion) {
+        faults.push(`${name}: pinned under generator version ${pin.generatorVersion}, and night ${night} is recorded under ${versionOfNight(versions, night)}`);
+        break;
+      }
+    }
+    const sha256 = createHash('sha256')
+      .update(lines.slice(pin.from - 1, pin.to).join('\n'))
+      .digest('hex');
+    if (sha256 !== pin.sha256) faults.push(`${name}: pinned as ${pin.sha256}, and the file has ${sha256}`);
+  }
+  for (let night = 1; night <= lines.length; night++) {
+    const version = versionOfNight(versions, night);
+    if (version !== null && version < generatorVersion && !pins.some((pin) => night >= pin.from && night <= pin.to)) {
+      faults.push(`night ${night} is of generator version ${version}, older than ${generatorVersion}, and is not pinned`);
+      break;
+    }
+  }
+  return faults;
+}
 
 /** A board is sound when its stored line is a solution and the solver, not shown that line, finds one too. */
 function soundness(level: Level): string | null {
@@ -30,22 +90,82 @@ function tiles(level: Level): number {
 }
 
 describe('src/data/dailies.json', () => {
-  it('belongs to this generator version and this launch date', () => {
-    expect(dailiesFile.generatorVersion).toBe(GAME.generatorVersion);
+  it('belongs to this launch date and records which generator version made which nights', () => {
     expect(dailiesFile.epochUtcMs).toBe(GAME.launchEpochUtcMs);
     expect(NIGHTS).toHaveLength(GAME.pregeneratedNights);
+    expect(rangesFault(VERSIONS, NIGHTS.length)).toBeNull();
+    for (const range of VERSIONS) expect(range.generatorVersion, `nights from ${range.from}`).toBeLessThanOrEqual(GAME.generatorVersion);
+    console.info(`dailies: ${VERSIONS.map((range) => `nights ${range.from} to ${range.to} made by generator version ${range.generatorVersion}`).join('; ')}; the generator is version ${GAME.generatorVersion}`);
   });
 
-  it('is written one board per line, in the canonical packed form', () => {
-    const text = readFileSync(new URL('../../../src/data/dailies.json', import.meta.url), 'utf8');
-    const lines = text.split('\n');
-    expect(lines.slice(0, 4)).toEqual(['{', `"generatorVersion": ${GAME.generatorVersion},`, `"epochUtcMs": ${GAME.launchEpochUtcMs},`, '"nights": [']);
+  it('is written one range and one board per line, in the canonical packed form', () => {
+    const lines = DAILIES_TEXT.split('\n');
+    const ranges = VERSIONS.map((range, i) => JSON.stringify({ from: range.from, to: range.to, generatorVersion: range.generatorVersion }) + (i < VERSIONS.length - 1 ? ',' : ''));
+    const header = ['{', `"epochUtcMs": ${GAME.launchEpochUtcMs},`, '"versions": [', ...ranges, '],', '"nights": ['];
+    expect(lines.slice(0, header.length)).toEqual(header);
     expect(lines.slice(-3)).toEqual([']', '}', '']);
-    const boards = lines.slice(4, -3);
+    const boards = lines.slice(header.length, -3);
     expect(boards).toHaveLength(NIGHTS.length);
     boards.forEach((line, i) => {
       expect(line).toBe(JSON.stringify(packLevel(dailies[i]!)) + (i < boards.length - 1 ? ',' : ''));
+      expect(LINES[i]).toBe(JSON.stringify(NIGHTS[i]));
     });
+  });
+
+  it('holds every pinned night unchanged, and no night of an older generator version without a pin', () => {
+    expect(pinFaults(PINNED, LINES, VERSIONS, GAME.generatorVersion)).toEqual([]);
+  });
+
+  it('the pins notice a published night that was changed, whichever night it is', () => {
+    expect(PINNED.length).toBeGreaterThan(0);
+    for (const pin of PINNED) {
+      for (const night of [pin.from, Math.floor((pin.from + pin.to) / 2), pin.to]) {
+        // The night's solution with its first move changed.
+        const altered = LINES.slice();
+        altered[night - 1] = LINES[night - 1]!.replace(/"sol":"(.)/, (_, move: string) => `"sol":"${move === 'N' ? 'S' : 'N'}`);
+        expect(altered[night - 1]).not.toBe(LINES[night - 1]);
+        expect(pinFaults(PINNED, altered, VERSIONS, GAME.generatorVersion), `night ${night}`).toHaveLength(1);
+      }
+    }
+  });
+
+  it('the pins do their work on a file of their own: quiet when the generator moves on, loud for a changed, relabelled, dropped or unpinned old night', () => {
+    const lines = [1, 2, 3, 4, 5, 6].map((night) => `{"id":"daily-${night}"}`);
+    const sha = (of: readonly string[], from: number, to: number): string =>
+      createHash('sha256')
+        .update(of.slice(from - 1, to).join('\n'))
+        .digest('hex');
+    // Nights 1 to 4 were made by generator version 1 and are pinned; nights 5 and 6 were appended by version 2.
+    const versions: NightRange[] = [
+      { from: 1, to: 4, generatorVersion: 1 },
+      { from: 5, to: 6, generatorVersion: 2 },
+    ];
+    const pins: Pin[] = [{ from: 1, to: 4, generatorVersion: 1, sha256: sha(lines, 1, 4) }];
+
+    // While version 2 is the generator, its own nights need no pin: they are compared with fresh generation.
+    expect(pinFaults(pins, lines, versions, 2)).toEqual([]);
+    expect(pinFaults(pins, lines.slice(0, 4), versions.slice(0, 1), 1)).toEqual([]);
+    expect(pinFaults(pins, lines.slice(0, 4), versions.slice(0, 1), 2)).toEqual([]);
+    // Once the generator is version 3, the nights of version 2 are old nights too, and must be pinned.
+    expect(pinFaults(pins, lines, versions, 3)).toEqual(['night 5 is of generator version 2, older than 3, and is not pinned']);
+    expect(pinFaults([...pins, { from: 5, to: 6, generatorVersion: 2, sha256: sha(lines, 5, 6) }], lines, versions, 3)).toEqual([]);
+    expect(pinFaults([], lines, versions, 2)).toEqual(['night 1 is of generator version 1, older than 2, and is not pinned']);
+    expect(pinFaults([], lines.slice(0, 4), versions.slice(0, 1), 1)).toEqual([]);
+
+    // A pinned night changed, or two of them swapped.
+    const altered = lines.slice();
+    altered[2] = '{"id":"daily-3","changed":true}';
+    expect(pinFaults(pins, altered, versions, 2)).toEqual([`nights 1 to 4: pinned as ${pins[0]!.sha256}, and the file has ${sha(altered, 1, 4)}`]);
+    expect(pinFaults(pins, [lines[1]!, lines[0]!, ...lines.slice(2)], versions, 2)).toHaveLength(1);
+    // A night outside every pin is not the pins' business (fresh generation covers it).
+    const newer = lines.slice();
+    newer[5] = '{"id":"daily-6","changed":true}';
+    expect(pinFaults(pins, newer, versions, 2)).toEqual([]);
+    // Pinned nights made again by the newer generator, or only relabelled as its work.
+    expect(pinFaults(pins, lines, [{ from: 1, to: 6, generatorVersion: 2 }], 2)).toEqual(['nights 1 to 4: pinned under generator version 1, and night 1 is recorded under 2']);
+    expect(pinFaults(pins, lines, [{ from: 1, to: 3, generatorVersion: 1 }, { from: 4, to: 6, generatorVersion: 2 }], 2)).toEqual(['nights 1 to 4: pinned under generator version 1, and night 4 is recorded under 2']);
+    // Pinned nights dropped from the file.
+    expect(pinFaults(pins, lines.slice(0, 3), [{ from: 1, to: 3, generatorVersion: 1 }], 2)).toEqual(['nights 1 to 4: pinned, and the file ends at night 3']);
   });
 
   it('every night unpacks to a sound board named after its night', () => {
@@ -62,7 +182,8 @@ describe('src/data/dailies.json', () => {
       expect(mechanicsOf(level), level.id).toEqual(dailyMechanics(night));
       expect(level.lanterns.length, level.id).toBeGreaterThanOrEqual(2);
       expect(level.lanterns.length, level.id).toBeLessThanOrEqual(7);
-      expect(level.seed, level.id).toBe(dailySeed(night));
+      // How a night's seed is derived belongs to the generator, so only its own nights are held to it.
+      if (madeByThisGenerator(night)) expect(level.seed, level.id).toBe(dailySeed(night));
     });
   });
 
@@ -116,26 +237,26 @@ describe('src/data/dailies.json', () => {
     expect(wanted / dailies.length).toBeGreaterThanOrEqual(0.9);
   });
 
-  it('no night is a corridor: the casual walker, run again on every board, lights none more than nine times in ten', () => {
+  it('no night is a corridor: the casual walker, run again on every board of this generator, lights none more than nine times in ten', () => {
     const corridors: string[] = [];
-    for (const level of dailies) {
-      const wins = casualWins(level);
-      expect(wins, level.id).toBe(level.grade.casualWins);
-      if (wins > MAX_CASUAL_WINS) corridors.push(`${level.id}: ${wins}`);
-    }
+    dailies.forEach((level, i) => {
+      // The walker is part of the generator: a night of an older version keeps the count it was stored with.
+      if (madeByThisGenerator(i + 1)) expect(casualWins(level), level.id).toBe(level.grade.casualWins);
+      if (level.grade.casualWins > MAX_CASUAL_WINS) corridors.push(`${level.id}: ${level.grade.casualWins}`);
+    });
     expect(corridors).toEqual([]);
   });
 
-  it('the stored grade of a sample of 40 nights is what grading gives now', () => {
-    for (let night = 5; night <= 400; night += 10) {
+  it('the stored grade of a sample of the nights of this generator (every tenth) is what grading gives now', () => {
+    for (let night = 5; night <= NIGHTS.length; night += 10) {
       const level = dailies[night - 1]!;
-      expect(gradeLevel(level), level.id).toEqual(level.grade);
+      if (madeByThisGenerator(night)) expect(gradeLevel(level), level.id).toEqual(level.grade);
     }
   });
 
-  it('the first 60 nights, and a spread of later ones, equal fresh generation: the runtime generator continues the file', () => {
-    const nights = Array.from({ length: 60 }, (_, i) => i + 1);
-    for (let night = 67; night <= 400; night += 9) nights.push(night);
+  it('the first 60 nights of this generator, and a spread of its later ones, equal fresh generation: the runtime generator continues the file', () => {
+    const own = dailies.map((_, i) => i + 1).filter(madeByThisGenerator);
+    const nights = own.filter((_, i) => i < 60 || (i - 66) % 9 === 0);
     for (const night of nights) {
       const fresh = generateLevel(dailyRecipe(night), dailySeed(night), `daily-${night}`);
       expect(fresh, `night ${night}`).toEqual(dailies[night - 1]);
@@ -266,6 +387,19 @@ describe('src/data/first-nights.json', () => {
     }
     // The pack ends on a breather, so the first generated board (an easy one) follows naturally.
     expect(TIERS.indexOf(tiers[tiers.length - 1]!)).toBe(0);
+  });
+
+  it('only board 1 cannot be lost: the casual walker, run again, loses every other board sometimes, and boards 4 to 20 at least one time in ten', () => {
+    const wins = pack.map((level) => casualWins(level));
+    pack.forEach((level, i) => expect(wins[i], level.id).toBe(level.grade.casualWins));
+    expect(wins[0]).toBe(200);
+    pack.slice(1).forEach((level, i) => expect(wins[i + 1], level.id).toBeLessThan(200));
+    pack.slice(3).forEach((level, i) => expect(wins[i + 3], level.id).toBeLessThanOrEqual(MAX_CASUAL_WINS));
+    // The three breathers (boards 10, 15 and 20) are a rest, not a corridor: won six to nine times in ten.
+    for (const board of [10, 15, 20]) {
+      expect(wins[board - 1], `pack-${board}`).toBeGreaterThanOrEqual(120);
+      expect(wins[board - 1], `pack-${board}`).toBeLessThanOrEqual(MAX_CASUAL_WINS);
+    }
   });
 
   it('boards 4 to 20 are all different silhouettes, none a plain rectangle', () => {

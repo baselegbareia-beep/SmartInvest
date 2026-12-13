@@ -3,6 +3,10 @@
  * (VITE_REMOTE_CONFIG_URL) may override them, and experiments (./experiments.ts) may override them
  * per player. Read them through the RemoteConfig service, never import DEFAULT_TUNABLES directly
  * from gameplay code.
+ *
+ * The remote file tunes; it cannot change the player-first rules. The RemoteConfig service drops
+ * any value outside the bounds that keep them (no reminder offer before three daily puzzles, at
+ * least one streak freeze, a streak that can be mended, a wellbeing check about once a month).
  */
 
 export interface Tunables {
@@ -50,10 +54,8 @@ export interface Tunables {
     surveyMinDailies: number;
   };
   reminders: {
-    /** The reminder offer appears only after this many daily puzzles have been solved. */
+    /** The reminder offer appears once, and only after this many daily puzzles have been solved. */
     minDailiesBeforePrompt: number;
-    /** After "Not now", do not offer again for this many days. */
-    promptCooldownDays: number;
   };
   hint: {
     /** How many steps ahead a hint shows. */
@@ -69,7 +71,7 @@ export const DEFAULT_TUNABLES: Tunables = {
   share: { wording: 'a' },
   streak: { mode: 'freeze', maxFreezes: 2, freezeEveryNights: 7, repairMaxMissedNights: 7 },
   wellbeing: { breakReminderMinutes: 30, surveyIntervalDays: 30, surveyMinDailies: 5 },
-  reminders: { minDailiesBeforePrompt: 3, promptCooldownDays: 14 },
+  reminders: { minDailiesBeforePrompt: 3 },
   hint: { steps: 3 },
 };
 

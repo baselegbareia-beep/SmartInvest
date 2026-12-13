@@ -1,6 +1,8 @@
 {
-"generatorVersion": 1,
 "epochUtcMs": 1796601600000,
+"versions": [
+{"from":1,"to":400,"generatorVersion":1}
+],
 "nights": [
 {"id":"daily-1","w":4,"h":5,"rows":[".o.~","....","....","o.o.","~~~K"],"sol":"NNNWNWWSESESWWN","seed":3809687646,"grade":[1,47,105,200,21,0,9]},
 {"id":"daily-2","w":5,"h":5,"rows":[".~..~","o.o..",".....","...K~","~.o~~"],"sol":"NENWNWSSSSWNWNENWN","seed":1731632084,"grade":[1,64,71,200,3,0,10]},

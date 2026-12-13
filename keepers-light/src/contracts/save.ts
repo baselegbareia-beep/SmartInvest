@@ -64,6 +64,8 @@ export interface SaveData {
   playerId: string;
   createdAt: number;
   lastSeenAt: number;
+  /** LaunchParams.source of the very first visit ('direct' for saves made before it was kept). */
+  firstSource: string;
 
   ftue: { boardsDone: number; done: boolean; skipped: boolean };
 
@@ -91,6 +93,11 @@ export interface SaveData {
     solved: number;
     clean: number;
     progress: RunSnapshot | null;
+    /**
+     * A friend's challenge the player has opened and not yet lit or left: its code, and the line
+     * drawn so far. Kept so that a reload returns to it. Null when there is none.
+     */
+    challenge: { code: string; progress: RunSnapshot | null } | null;
   };
 
   cosmetics: { owned: string[]; equipped: string };

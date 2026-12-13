@@ -1,5 +1,5 @@
 import type { Tunables } from '../config/tunables';
-import type { EventName, EventProps, LoggedEvent } from './events';
+import type { EventName, EventProps, LoggedEvent, ShareType } from './events';
 
 /**
  * Interfaces between the game and the outside world. Gameplay, UI and app code depend on these
@@ -22,7 +22,11 @@ export interface Clock {
 // --- Storage ----------------------------------------------------------------------------------
 
 export interface KeyValueStore {
-  /** false when the browser refused storage and values live in memory for this visit only. */
+  /**
+   * false when the browser refused storage and values live in memory for this visit only. Where
+   * the browser still lets the game READ what an earlier visit stored, the memory copy starts
+   * from those values, so the visit continues from the real save and only its changes are lost.
+   */
   readonly persistent: boolean;
   get(key: string): string | null;
   /** Returns false if the value could not be persisted (it is still kept in memory). */
@@ -41,12 +45,23 @@ export interface Analytics {
   setEnabled(on: boolean): void;
   /** Properties attached to every later event (experiment variants, app version, platform). */
   setContext(context: Record<string, string | number | boolean>): void;
+  /** A new session began without a page load: the number stamped on every later event. */
+  setSession(session: number): void;
   /** Send anything buffered now. Called when the page is being hidden. */
   flush(): void;
   /** The most recent events, oldest first. */
   recent(): LoggedEvent[];
-  /** Names of the active sinks, for example ['local', 'console', 'posthog']. */
+  /** Names of the sinks events go to right now, for example ['local', 'console', 'posthog']. */
   sinks(): string[];
+  /**
+   * Names of the remote sinks built into this copy of the game: a key was given at build time and
+   * the browser's own privacy signal allows them, whatever the player's switch says right now.
+   * Empty where nothing can ever leave the device. The privacy text is written from this, so it
+   * must be the truth for the whole visit.
+   */
+  remoteSinks(): string[];
+  /** The player erased their progress: empty the local event log, its stored copy included. */
+  forget(): void;
 }
 
 // --- Remote config and experiments ------------------------------------------------------------
@@ -59,6 +74,8 @@ export interface RemoteConfig {
   readonly tunables: Tunables;
   /** Variant name for each ENABLED experiment this player is in. */
   readonly variants: Readonly<Record<string, string>>;
+  /** True when this copy of the game fetches a settings file from an address built into it. */
+  readonly fetchesFile: boolean;
   /** Fetch the remote file and cache it for the NEXT session. Never changes `tunables` mid-session. */
   refresh(): Promise<void>;
 }
@@ -75,7 +92,14 @@ export interface LaunchParams {
   debug: boolean;
   /** `?e2e=1`: the end-to-end tests ask for the test hook (window.__kl). */
   e2e: boolean;
-  /** Where the visit came from, for acquisition analytics: 'direct', 'share', 'notification', 'installed', 'crazygames', ... */
+  /**
+   * Where the visit came from, for acquisition analytics. Either one of the game's own values
+   * ('direct', 'notification', 'installed', 'crazygames', and the four marks the game puts on the
+   * links it shares: 'share_daily', 'share_watch', 'share_reply', 'share_game'), or a campaign
+   * token read from the link (`?source=`, `?utm_source=` or `?ref=`, in that order): lower-case
+   * letters, digits, '_' and '-', at most 24 characters. Anything else is 'direct'. Never free
+   * text, never an address.
+   */
   source: string;
 }
 
@@ -102,8 +126,14 @@ export interface Platform {
   /** A moment of delight (a daily puzzle lit, a rare lantern kept). */
   happytime(): void;
 
-  /** A link that opens the game, optionally straight into a Night Watch challenge. */
-  shareUrl(watchCode?: string): string;
+  /**
+   * A link that opens the game, marked with the kind of share it travels in (so that a visit
+   * arriving through it can be told from a direct one), optionally straight into a Night Watch
+   * challenge. '' where there is no address a friend could open (the sandboxed preview, a portal
+   * that gives no invite link): the share text then goes out without a link, and "Share the
+   * game" is not offered.
+   */
+  shareUrl(kind: ShareType, watchCode?: string): string;
   /** The portal asks the game to mute or unmute. */
   onMuteChange(listener: (muted: boolean) => void): void;
 

@@ -104,6 +104,66 @@ describe('watch codes', () => {
     expect(decodeWatchCode(12345 as unknown as string)).toBeNull();
   });
 
+  it('refuse the four letters left out of the alphabet, even where they look like a digit or letter of the code', () => {
+    const rng = mulberry32(12);
+    const lookalikes: [string, string][] = [
+      ['1', 'I'],
+      ['1', 'L'],
+      ['0', 'O'],
+      ['V', 'U'],
+    ];
+    const tried = new Map<string, number>();
+    for (let i = 0; i < 200; i++) {
+      const code = encodeWatchCode({ seedBase: rng(), index: rng() % 100000, mechanics: SUBSETS[i % 8]!, curve: 'saw' });
+      expect(code).not.toMatch(/[ILOU]/);
+      for (const [symbol, lookalike] of lookalikes) {
+        if (!code.includes(symbol)) continue;
+        expect(decodeWatchCode(code.replace(symbol, lookalike)), `${code} with ${lookalike}`).toBeNull();
+        expect(decodeWatchCode(code.replace(symbol, lookalike.toLowerCase())), `${code} with ${lookalike}`).toBeNull();
+        tried.set(lookalike, (tried.get(lookalike) ?? 0) + 1);
+      }
+    }
+    for (const [, lookalike] of lookalikes) expect(tried.get(lookalike), lookalike).toBeGreaterThan(20);
+  });
+
+  it('refuse characters that only turn into letters of the alphabet when upper-cased', () => {
+    // The long s (U+017F) upper-cases to S: a code with one in the place of an S used to decode to the same key.
+    const rng = mulberry32(11);
+    let tried = 0;
+    for (let i = 0; i < 300; i++) {
+      const key: WatchKey = { seedBase: rng(), index: rng() % 100000, mechanics: SUBSETS[i % 8]!, curve: i % 2 === 0 ? 'saw' : 'linear' };
+      const code = encodeWatchCode(key);
+      if (!code.includes('S')) continue;
+      const withLongS = code.replace('S', '\u017f');
+      expect(withLongS.toUpperCase()).toBe(code);
+      expect(decodeWatchCode(code)).toEqual(key);
+      expect(decodeWatchCode(withLongS), code).toBeNull();
+      expect(decodeWatchCode(withLongS.toLowerCase()), code).toBeNull();
+      tried++;
+    }
+    expect(tried).toBeGreaterThan(50);
+    // The three strings of the review that found this.
+    for (const code of ['10000-31WDV-SP4M', '10000-3ATMS-PH62', '16000-3G000-0ZPS']) {
+      expect(decodeWatchCode(code.replace('S', '\u017f')), code).toBeNull();
+    }
+
+    // The ligature ff (U+FB00) upper-cases to the two letters FF.
+    const doubled = encodeWatchCode({ seedBase: 495, index: 20, mechanics: [], curve: 'saw' });
+    expect(doubled).toContain('FF');
+    expect(doubled.replace('FF', '\ufb00').toUpperCase()).toBe(doubled);
+    expect(decodeWatchCode(doubled)).not.toBeNull();
+    expect(decodeWatchCode(doubled.replace('FF', '\ufb00'))).toBeNull();
+
+    // Nothing outside ASCII letters, digits and hyphens is a code, whatever it looks like.
+    const code = encodeWatchCode(KEY);
+    for (const odd of ['\u212a', '\u0131', '\u0130', '\uff21', '\u00df', '\u0660', '\u00e9', '\u0391', '\n', '\u200b', '_', '+', '/', '%2D']) {
+      expect(decodeWatchCode(odd + code), JSON.stringify(odd)).toBeNull();
+      expect(decodeWatchCode(code + odd), JSON.stringify(odd)).toBeNull();
+      expect(decodeWatchCode(code.replace('-', odd)), JSON.stringify(odd)).toBeNull();
+      expect(decodeWatchCode(odd + code.slice(1)), JSON.stringify(odd)).toBeNull();
+    }
+  });
+
   it('reject a code made by a different generator version', async () => {
     const code = encodeWatchCode(KEY);
     vi.resetModules();

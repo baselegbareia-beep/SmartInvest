@@ -1,11 +1,12 @@
 import type { Mechanic } from '../config/game';
 import type { DifficultyTier } from '../contracts/events';
 import { ChainCheck, neighbourTable } from './chain';
-import { asLevel, casualWins, gradeFromWins, gradeLevel, PLAYOUTS, SOLUTION_CAP, SOLUTION_COUNT_NODE_BUDGET, tierOf, TIERS } from './difficulty';
+import { asLevel, casualWinsSteps, gradeFromWinsSteps, gradeLevel, PLAYOUTS, SOLUTION_CAP, SOLUTION_COUNT_NODE_BUDGET, tierOf, TIERS } from './difficulty';
 import { landTarget, type Recipe } from './recipes';
 import { hash32, mulberry32, pickWeighted, randInt, shuffle, type Rng } from './rng';
 import { axisOf, Board, isSolution, Line, mechanicsOf, mirrorFor } from './rules';
-import { solve } from './solver';
+import { solveSteps } from './solver';
+import { finish, type Steps } from './steps';
 import type { BridgeAxis, Dir, Level, MirrorKind } from './types';
 
 /**
@@ -23,7 +24,12 @@ import type { BridgeAxis, Dir, Level, MirrorKind } from './types';
  * DETERMINISM. Everything below is integer arithmetic on seeded generators, with fixed iteration
  * orders and stable, total-order selection. The same recipe and seed give the same board on every
  * engine. Any change to this file that changes a board for an existing seed needs
- * GAME.generatorVersion bumped, the pinned hashes re-pinned and the dailies regenerated.
+ * GAME.generatorVersion bumped and the procedure in CLAUDE.md ("Changing the generator") followed.
+ *
+ * IN PIECES. The work is written as Steps (see steps.ts): generateLevelSteps makes a board a
+ * fraction of a millisecond at a time, and generateLevel runs those same pieces back to back.
+ * There is no second implementation, so the board cannot depend on where the work was paused:
+ * nothing here reads a clock, and every board in the making keeps its state to itself.
  */
 
 const DRAFT_SALT = 0x4b4c4701;
@@ -31,6 +37,8 @@ const FALLBACK_SALT = 0x4b4c4702;
 
 /** Positions the reference-path search may visit before the attempt is given up. */
 const PATH_NODE_BUDGET = 3000;
+/** Positions the reference-path search visits between two pauses: about a fifth of a millisecond on a desktop. */
+const PATH_NODES_PER_PIECE = 512;
 /** Different keepers tried on one island before it is given up. */
 const PATH_START_TRIES = 6;
 /** Islands carved in one attempt before the attempt is given up. */
@@ -208,60 +216,80 @@ function carveIsland(w: number, h: number, target: number, rng: Rng): Uint8Array
  * A line over every land tile, by randomised depth-first search. Moves are tried in Warnsdorff
  * order (fewest onward tiles first) with a random jitter of `spread` added to each key: 8 only
  * breaks ties at random, larger values make twistier paths. Null when the budget runs out.
+ *
+ * The search keeps its own stack instead of recursing, so that it can pause between two
+ * positions (every PATH_NODES_PER_PIECE of them). The random numbers are drawn when a position is
+ * first looked at, north to west, so pausing never changes which ones a position gets.
  */
-function searchPath(neighbours: Int16Array, size: number, landCount: number, start: number, rng: Rng, spread: number): number[] | null {
+function* searchPathSteps(neighbours: Int16Array, size: number, landCount: number, start: number, rng: Rng, spread: number): Steps<number[] | null> {
   const covered = new Uint8Array(size);
   const chain = new ChainCheck(size, neighbours);
   const path: number[] = [start];
   covered[start] = 1;
+  /** The moves of the position at each path length, four slots per length, in the order they are tried. */
+  const options = new Int16Array((landCount + 1) * 4);
+  /** How many moves the position at each path length has, and how many of them have been tried. */
+  const found = new Uint8Array(landCount + 1);
+  const tried = new Uint8Array(landCount + 1);
+  const keys: number[] = [0, 0, 0, 0];
   let nodes = 0;
+  /** The position under the head has not been looked at yet. */
+  let unseen = true;
 
-  const extend = (): boolean => {
-    if (path.length === landCount) return true;
-    if (++nodes > PATH_NODE_BUDGET) return false;
-    const head = path[path.length - 1]!;
-    if (!chain.feasible(covered, head, landCount - path.length)) return false;
-
-    const options: number[] = [];
-    const keys: number[] = [];
-    for (let d = 0; d < 4; d++) {
-      const to = neighbours[head * 4 + d]!;
-      if (to < 0 || covered[to]) continue;
-      let open = 0;
-      for (let e = 0; e < 4; e++) {
-        const beyond = neighbours[to * 4 + e]!;
-        if (beyond >= 0 && !covered[beyond]) open++;
+  for (;;) {
+    const length = path.length;
+    if (unseen) {
+      unseen = false;
+      if (length === landCount) return path;
+      if (++nodes > PATH_NODE_BUDGET) return null;
+      if (nodes % PATH_NODES_PER_PIECE === 0) yield;
+      found[length] = 0;
+      tried[length] = 0;
+      const head = path[length - 1]!;
+      if (chain.feasible(covered, head, landCount - length)) {
+        const base = length * 4;
+        let count = 0;
+        for (let d = 0; d < 4; d++) {
+          const to = neighbours[head * 4 + d]!;
+          if (to < 0 || covered[to]) continue;
+          let open = 0;
+          for (let e = 0; e < 4; e++) {
+            const beyond = neighbours[to * 4 + e]!;
+            if (beyond >= 0 && !covered[beyond]) open++;
+          }
+          const key = open * 8 + randInt(rng, spread);
+          // Insertion sort by key; equal keys keep the direction order, so the order is total.
+          let slot = count;
+          while (slot > 0 && keys[slot - 1]! > key) {
+            options[base + slot] = options[base + slot - 1]!;
+            keys[slot] = keys[slot - 1]!;
+            slot--;
+          }
+          options[base + slot] = to;
+          keys[slot] = key;
+          count++;
+        }
+        found[length] = count;
       }
-      const key = open * 8 + randInt(rng, spread);
-      // Insertion sort by key; equal keys keep the direction order, so the order is total.
-      let slot = options.length;
-      options.push(to);
-      keys.push(key);
-      while (slot > 0 && keys[slot - 1]! > key) {
-        options[slot] = options[slot - 1]!;
-        keys[slot] = keys[slot - 1]!;
-        slot--;
-      }
-      options[slot] = to;
-      keys[slot] = key;
     }
 
-    for (const to of options) {
+    const next = tried[length]!;
+    if (next < found[length]!) {
+      tried[length] = next + 1;
+      const to = options[length * 4 + next]!;
       covered[to] = 1;
       path.push(to);
-      if (extend()) return true;
-      path.pop();
-      covered[to] = 0;
-      if (nodes > PATH_NODE_BUDGET) return false;
+      unseen = true;
+    } else if (length > 1) {
+      covered[path.pop()!] = 0;
+    } else {
+      return null;
     }
-    return false;
-  };
-
-  return extend() ? path : null;
+  }
 }
 
 /** Chooses the keeper's tile and finds the reference path, or null when this island resists. */
-function findReferencePath(w: number, h: number, land: Uint8Array, rng: Rng): number[] | null {
+function* findReferencePathSteps(w: number, h: number, land: Uint8Array, rng: Rng): Steps<number[] | null> {
   const size = w * h;
   const neighbours = neighbourTable(w, h, land);
   let landCount = 0;
@@ -294,7 +322,8 @@ function findReferencePath(w: number, h: number, land: Uint8Array, rng: Rng): nu
 
   const spread = [8, 8, 14, 22][randInt(rng, 4)]!;
   for (let i = 0; i < starts.length && i < PATH_START_TRIES; i++) {
-    const path = searchPath(neighbours, size, landCount, starts[i]!, rng, spread);
+    if (i > 0) yield;
+    const path = yield* searchPathSteps(neighbours, size, landCount, starts[i]!, rng, spread);
     if (path) return path;
   }
   return null;
@@ -488,15 +517,16 @@ function decorate(recipe: Recipe, land: Uint8Array, path: number[], rng: Rng, se
   return { draft, exact };
 }
 
-function buildDraft(recipe: Recipe, seed: number, attempt: number, id: string): Built | null {
+function* buildDraftSteps(recipe: Recipe, seed: number, attempt: number, id: string): Steps<Built | null> {
   const rng = mulberry32(hash32(DRAFT_SALT, seed, attempt));
   const { w, h } = recipe;
   // Many eroded islands admit no line at all, and the search finds that out in well under a
   // millisecond, so one attempt may carve a few islands before it gives up.
   for (let island = 0; island < ISLAND_TRIES; island++) {
+    if (island > 0) yield;
     const land = recipe.shape ? landFromShape(recipe.shape, w, h) : carveIsland(w, h, landTarget(w, h, recipe.coverage), rng);
     if (!land) continue;
-    const path = findReferencePath(w, h, land, rng);
+    const path = yield* findReferencePathSteps(w, h, land, rng);
     if (!path) continue;
     const built = decorate(recipe, land, path, rng, seed, id);
     if (built && isSolution(asLevel(built.draft), path)) return built;
@@ -509,7 +539,7 @@ function buildDraft(recipe: Recipe, seed: number, attempt: number, id: string): 
  * the attempt produces no board. For scripts/gen-pack.ts and for measuring recipes.
  */
 export function generateCandidate(recipe: Recipe, seed: number, attempt: number, id: string): Level | null {
-  const built = buildDraft(recipe, seed, attempt, id);
+  const built = finish(buildDraftSteps(recipe, seed, attempt, id));
   if (!built) return null;
   const grade = gradeLevel(built.draft);
   return grade.solutions > 0 ? { ...built.draft, grade } : null;
@@ -562,9 +592,13 @@ export function withoutMechanic(level: Level, mechanic: Mechanic): Level {
  * solutions and each is replayed on the real board. False means "not shown within the budget".
  */
 export function mechanicMatters(level: Level, mechanic: Mechanic): boolean {
+  return finish(mechanicMattersSteps(level, mechanic));
+}
+
+function* mechanicMattersSteps(level: Level, mechanic: Mechanic): Steps<boolean> {
   const board = new Board(level);
   let matters = false;
-  solve(withoutMechanic(level, mechanic), {
+  yield* solveSteps(withoutMechanic(level, mechanic), {
     maxSolutions: SOLUTION_CAP,
     nodeBudget: SOLUTION_COUNT_NODE_BUDGET,
     onSolution: (path) => {
@@ -614,13 +648,16 @@ function beats(a: Standing, b: Standing): boolean {
 }
 
 /** Proves the board with the independent solver, counts its solutions and checks that its mechanics matter. */
-function score(recipe: Recipe, built: Built, wins: number, corridor: number, miss: number, rank: number): Scored | null {
-  const grade = gradeFromWins(built.draft, wins);
+function* scoreSteps(recipe: Recipe, built: Built, wins: number, corridor: number, miss: number, rank: number): Steps<Scored | null> {
+  const grade = yield* gradeFromWinsSteps(built.draft, wins);
   // The solver must find a line of its own, whatever the reference path says.
   if (grade.solutions === 0) return null;
   const level: Level = { ...built.draft, grade };
   let idle = 0;
-  for (const mechanic of mechanicsOf(level)) if (!mechanicMatters(level, mechanic)) idle++;
+  for (const mechanic of mechanicsOf(level)) {
+    yield;
+    if (!(yield* mechanicMattersSteps(level, mechanic))) idle++;
+  }
   const broken = recipe.strict && (!built.exact || idle > 0) ? 1 : 0;
   return { level, broken, corridor, miss, rank, idle };
 }
@@ -645,14 +682,26 @@ const ATTEMPTS_PER_TIER = 2;
  * produced anything else (or, for a strict recipe, anything else that meets it).
  */
 export function generateLevel(recipe: Recipe, seed: number, id: string): Level {
+  return finish(generateLevelSteps(recipe, seed, id));
+}
+
+/**
+ * generateLevel(), a piece at a time (see steps.ts). This is the one implementation: it pauses
+ * between attempts, between the islands and keepers one attempt tries, every few playouts of the
+ * walker and every few hundred positions of a search, so that no piece is long enough to hold up
+ * a frame even on a slow phone.
+ */
+export function* generateLevelSteps(recipe: Recipe, seed: number, id: string): Steps<Level> {
   const wanted = recipe.tiers.length > 0 ? recipe.tiers : TIERS;
   const patience = Math.ceil(recipe.attempts / 2);
   let best: Scored | null = null;
 
   for (let attempt = 0; attempt < recipe.attempts; attempt++) {
-    const built = buildDraft(recipe, seed, attempt, id);
+    if (attempt > 0) yield;
+    const built = yield* buildDraftSteps(recipe, seed, attempt, id);
     if (built) {
-      const wins = casualWins(built.draft);
+      yield;
+      const wins = yield* casualWinsSteps(built.draft);
       const tier = tierOf(wins, PLAYOUTS);
       const miss = tierMiss(tier, wanted);
       const rank = miss === 0 ? wanted.indexOf(tier) : wanted.length;
@@ -661,7 +710,8 @@ export function generateLevel(recipe: Recipe, seed: number, id: string): Level {
       // best, that is, boards that would beat it if they met a strict recipe with no idle mechanic.
       const mayWin = best === null || beats({ broken: 0, corridor, miss, rank, idle: 0 }, best);
       if (mayWin) {
-        const scored = score(recipe, built, wins, corridor, miss, rank);
+        yield;
+        const scored = yield* scoreSteps(recipe, built, wins, corridor, miss, rank);
         if (scored && (best === null || beats(scored, best))) best = scored;
       }
     }
@@ -673,5 +723,6 @@ export function generateLevel(recipe: Recipe, seed: number, id: string): Level {
   if (best !== null) return best.level;
 
   const draft = fallbackDraft(recipe, seed, id);
-  return { ...draft, grade: gradeFromWins(draft, casualWins(draft)) };
+  const wins = yield* casualWinsSteps(draft);
+  return { ...draft, grade: yield* gradeFromWinsSteps(draft, wins) };
 }
