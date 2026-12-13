@@ -3,9 +3,8 @@ import { resolve } from 'node:path';
 import { defineConfig, loadEnv } from 'vite';
 import type { Plugin, PluginOption } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
-// The extension is written out because Vite's native config loader resolves nothing for us. The
-// compiler accepts it only with "allowImportingTsExtensions", which tsconfig.json does not set.
-// @ts-expect-error TS5097: see the two lines above; delete this line once tsconfig.json allows it.
+// The extension is written out because Vite's native config loader resolves nothing for us
+// ("allowImportingTsExtensions" in tsconfig.json lets the compiler accept it).
 import { crazyGamesTagAttributes } from './src/services/platform/crazygamesTag.ts';
 
 /**

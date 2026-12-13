@@ -71,6 +71,24 @@ Without keys the game sends nothing anywhere. With keys it sends the events decl
 off in More, and a browser that sends the Global Privacy Control or Do Not Track signal never
 loads the statistics code at all.
 
+## Browsers
+
+Chrome and Edge 88, Firefox 79, Safari 14.1 (iOS 14.5) or newer. That floor was found by reading
+the built files, not by running those browsers; the game itself has been run only in current
+Chromium.
+
+- The scripts need class fields and logical assignment (`??=` and its kin), which Chrome and Edge
+  85, Firefox 79 and Safari 14.1 can read; `build.target` is `es2022`, and no built-in newer than
+  those browsers is called.
+- The style sheet needs `inset` and `:is()` / `:where()` for its layout (Chrome and Edge 88).
+  Newer refinements have a fallback or are only a refinement: `dvh` units fall back to `vh`,
+  `color-mix()` is asked for with `@supports`, `text-wrap` is skipped.
+- A browser that cannot read the scripts gets one sentence instead of an empty page: "Keeper's
+  Light needs a newer browser than this one. Your progress is not affected."
+- On the oldest of these browsers one thing differs: the screen behind an open sheet is not made
+  inert (that needs Chrome 102, Safari 15.5 or Firefox 112). The scrim still takes every tap and
+  the sheet keeps the Tab key to itself.
+
 ## The daily puzzle and the calendar
 
 Night 1 is the UTC day of `GAME.launchEpochUtcMs` in `src/config/game.ts`, which must be a Monday.

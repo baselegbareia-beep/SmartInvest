@@ -61,7 +61,7 @@ dozen tiles later. It is feedback after the move, never advice before it.
 
 | Source | What | Notes |
 |---|---|---|
-| `src/data/first-nights.json` | 20 hand-checked boards | 1-3 are the first-night boards (the 60-second script). 4-20 are the opening stretch of Night Watch. Base rules only. |
+| `src/data/first-nights.json` | 20 hand-checked boards | 1-3 are the first-night boards (the 60-second script). 4-20 are the opening stretch of Night Watch. Base rules only. Boards 1 and 2 cannot be lost (every walk from the keeper finishes); `npm run gen:pack -- --check` refuses a pack where they can. |
 | `src/data/dailies.json` | pre-generated daily puzzles, night 1 to 400, and which generator version made which nights | Written by `npm run gen:dailies`, committed. A stored night is served exactly as stored, whatever the generator would make today, so everyone gets the same board whatever app version they run. After launch the file only grows (`-- --extend`); `-- --check` verifies it. Past the end, the client generates from the same seed formula with its own generator version. |
 | runtime generator | Night Watch from its 18th board on (after the 17 pack boards), and friend challenges | Generated in a Web Worker one board ahead, so the next board is always instant. Where workers are refused, the main thread makes the same board in slices of 4 ms with the event loop in between (one slice a frame for a board that was only prefetched), so no frame waits for a board. A prefetched board that is asked for before it is ready moves to the front and is finished in slices from where it was. |
 
@@ -139,6 +139,11 @@ implementation, and no clock is read in generation or grading.
 **Hints** (`hint.ts`): run the solver from the current line. If it can be finished, show the next
 `tunables.hint.steps` tiles. If not, find the longest prefix of the line that can still be finished
 and show where to step back to. Budgeted; falls back to the reference solution's common prefix.
+A way on stays on the board for 4 s or until the next step. A step-back mark (the ring on the tile
+to go back to, the dimmed tail, the framed tiles to take from there) has no clock: it stays until
+the head is back on the marked tile, or the line grows, or the board is restarted or replaced. An
+Undo that stops short of the marked tile leaves the mark in place with a shorter tail
+(`src/game/board/hintLife.ts`); the caption that goes with the mark lives exactly as long.
 
 **Night Watch curve.** `saw`: laps of five boards: three easy, one hard, then a breather. The
 three easy boards all want `easy`: the first is the lightest (the smallest island of the three,
@@ -187,8 +192,17 @@ previous one is lit, with no sheet in between.
 | Board | Size | Shows | Teaches |
 |---|---|---|---|
 | 1 | 3x3 box, keeper in the centre, 1 lantern: every walk from the centre finishes, so it cannot be lost | board only: no counters, no buttons, no caption, no tab bar (`AppState.bare`); the header carries just the game's name and "First night". A ghost fingertip traces a path from the first frame. | drag through every tile |
-| 2 | 4x4 box, 2 lanterns, almost forced | board only. Ghost only after 5 idle seconds. | longer line, more lanterns |
+| 2 | 4x4 island of 13 tiles (two corners and one inner tile are water), the keeper inside, a lantern in each of the other two corners: every walk from the keeper finishes, so it cannot be lost either | board only. Ghost only after 5 idle seconds (`ftue.idleHintMs`), from wherever the player's line is. | longer line, more lanterns |
 | 3 | 4x4 box with a tempting dead end | the Undo button appears; it glows when the line is stuck. | mistakes are free |
+
+**The ghost** (`BoardOptions.ghost`, `src/game/board/ghost.ts`). After `ftue.idleHintMs` without
+input (board 1: from the first frame) a ghost fingertip answers the line the player has drawn,
+whatever it is. On the reference line, the untouched board included, it goes on along the
+reference line. On any other line that can still be finished it goes on from the head along one
+way to finish (the hint's search, asked for every tile that is left). On a line that cannot be
+finished it goes back along the line, from the head to the last tile from which it can be: the
+gesture that rescues the board. Any input sends it away and the idle wait starts again. Boards 1
+and 2 cannot be lost; on board 3 the way back is what the ghost shows after a wrong start.
 
 Events: `ftue_step_1` board 1 on screen, `ftue_step_2` first move, `ftue_step_3..5` boards 1-3 lit.
 Then the **prologue sheet**: the journal's Prologue ("The last lantern went out at three in the
@@ -475,9 +489,16 @@ The CrazyGames SDK tag is `async`: the first board never waits for the portal's 
 waits at most 4 s for the script and 4 s for the SDK's own start; an SDK that arrives later is
 still attached and told the current state. What the portal hands over late (an invite code, the
 source of the visit) is read by the app again once `init()` has resolved.
-If one of the game's own scripts or style sheets cannot be loaded, an inline script in
-`index.html` shows the `BOOT.failed` sentence; a refused outside script, or a file blocked after
-the game has started, shows nothing.
+If one of the game's own scripts or style sheets cannot be loaded, or one of its scripts stops
+while it starts (it throws while its imports are evaluated, or an import fails), an inline script
+in `index.html` shows the `BOOT.failed` sentence. If a script of the game cannot be read at all (a
+syntax error: the browser is older than the bundle), or the browser knows no modules (a second,
+`nomodule` script reports that), it shows the `BOOT.tooOld` sentence instead: "Keeper's Light
+needs a newer browser than this one. Your progress is not affected." The note covers the page
+and goes by itself as soon as the game has drawn into `#app`; the note about a missing style
+sheet stays. A refused outside script, an error in code that is not a file of the game, or a file
+blocked after the game has started, shows nothing. The inline script is written in old JavaScript
+on purpose: it has to run where the game cannot.
 
 **Reminders.** Off by default. Offered once, after `reminders.minDailiesBeforePrompt` (3) daily
 puzzles, on a sheet that explains the value before any browser permission dialog. Once that sheet
@@ -573,6 +594,11 @@ with a ring; a small chevron shows the forced exit on a mirror or bridge.
 
 **Renderer.** WebGL where the browser has it. Without it the engine draws on a 2D canvas and the
 game plays the same; the sea is then plain, with no swell.
+A board draws from two sprite sheets: the common one, shared by every board of one tile size and
+look and kept for up to four sizes after its last board has gone, and a small one with the rare
+lantern's three frames, painted only for a board that has one. The island picture is painted once
+per board; each soft shoal and each tile face is painted once into a small canvas and set down per
+tile. Canvases become textures without being read back (`src/game/shared/texture.ts`).
 
 **What a screen reader hears.** The caption under the board is `PlayVM.caption`:
 `{ text, tone, spoken, said }`. `spoken` marks the captions a screen reader must hear (every
@@ -588,8 +614,10 @@ falls during a page's life and is not saved.
   streak tables, calendar edges, share text, challenge codes, experiments, config overrides,
   analytics call sites for every planned event, journal text rules. Where a fix is a single
   statement in a scene, which cannot run without the engine, a source-text check holds it
-  (`tests/unit/game/wiring.test.ts`, `tests/unit/game-island/wiring.test.ts`); the page's inline
-  script is run against a stand-in document (`tests/unit/services/page.test.ts`).
+  (`tests/unit/game/wiring.test.ts`, `tests/unit/game-island/wiring.test.ts`, and the "wired in"
+  blocks of `ghost.test.ts`, `hintLife.test.ts` and `atlas.test.ts` in `tests/unit/game`); the
+  page's two inline scripts are run against a stand-in document
+  (`tests/unit/services/page.test.ts`).
 - **End to end (Playwright):** the first night with real pointer drags, the daily flow, sharing,
   Night Watch, persistence across reload, day rollover, challenge link, storage blocked, keyboard
   only play, restart under 300 ms, and the artifact build inside a sandboxed, CSP-restricted iframe.
