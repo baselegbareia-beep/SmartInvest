@@ -25,6 +25,13 @@ describe('keyDir', () => {
       expect(keyDir(key)).toBeNull();
     }
   });
+
+  it('takes a key that is not a string for no key at all (quality-5)', () => {
+    // A keydown made by a script or an extension may carry no `key`: reading its length threw.
+    for (const key of [undefined, null, 0, 87, {}, ['w'], true]) {
+      expect(keyDir(key)).toBeNull();
+    }
+  });
 });
 
 /** A stand-in for a DOM element: as much of one as the board reads. */
@@ -98,7 +105,7 @@ describe('attachBoardInput: key presses', () => {
     };
     const canvas = { addEventListener: () => undefined, removeEventListener: () => undefined };
     const detach = attachBoardInput(canvas as unknown as HTMLCanvasElement, board);
-    const press = (key: string, target: unknown, more: Record<string, unknown> = {}): boolean => {
+    const press = (key: unknown, target: unknown, more: Record<string, unknown> = {}): boolean => {
       let prevented = false;
       const event = { key, target, repeat: false, defaultPrevented: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault: () => (prevented = true), ...more };
       listeners.get('keydown')?.(event);
@@ -140,6 +147,18 @@ describe('attachBoardInput: key presses', () => {
     expect(press('z', body)).toBe(false);
     expect(press('Enter', element('BUTTON'))).toBe(false);
     expect(keys).toEqual([]);
+  });
+
+  it('lets a keydown without a key pass: nothing thrown, nothing steered, nothing prevented (quality-5)', () => {
+    const { keys, press } = attach();
+    const body = element('BODY');
+    expect(press(undefined, body)).toBe(false);
+    expect(press(null, body)).toBe(false);
+    expect(press(undefined, null)).toBe(false);
+    expect(keys).toEqual([]);
+    // The board still hears the next real key.
+    expect(press('ArrowRight', body)).toBe(true);
+    expect(keys).toEqual([{ dir: 1, repeat: false }]);
   });
 
   it('prevents the default only when the board used the key', () => {

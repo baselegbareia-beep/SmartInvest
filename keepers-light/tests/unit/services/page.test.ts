@@ -1,20 +1,49 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { BOOT } from '../../../src/content/strings';
+import { codeOf } from '../game/source';
 
 const page = readFileSync('index.html', 'utf8');
+/** The script in the head: it shows the note. */
 const script = /<script>([\s\S]*?)<\/script>/.exec(page)?.[1] ?? '';
+/** The script only a browser without modules runs. */
+const fallback = /<script nomodule>([\s\S]*?)<\/script>/.exec(page)?.[1] ?? '';
 
 /**
- * index.html carries a few lines of plain script that say "could not start" when one of the
- * game's own files cannot be loaded. It cannot import the sentence, so this test keeps its copy
- * equal to the one the game shows for failures after loading (src/main.ts, BOOT.failed).
+ * The sentence for a browser that is too old for the game (review finding quality-3). It is
+ * written in index.html, which cannot import it. src/content/strings.ts is to declare the same
+ * words as BOOT.tooOld; from the day it does, the check below holds the two equal.
+ */
+const TOO_OLD = "Keeper's Light needs a newer browser than this one. Your progress is not affected.";
+
+/** A sentence as the script holds it: `var NAME = "...";`. */
+function sentence(name: string): string | undefined {
+  const literal = new RegExp(`var ${name} = ("(?:[^"\\\\]|\\\\.)*");`).exec(script)?.[1];
+  return literal === undefined ? undefined : (JSON.parse(literal) as string);
+}
+
+/**
+ * index.html carries a few lines of plain script that say "could not start" when the game cannot:
+ * a file of its own that cannot be loaded, a script that cannot be read or that stops while it is
+ * starting, a browser without modules. It cannot import the sentences, so this test keeps its
+ * copies equal to the ones in src/content/strings.ts (BOOT; src/main.ts shows BOOT.failed for
+ * failures after loading).
  */
 describe('the page the game is served in', () => {
-  it('says the same sentence as the game when a script or stylesheet of its own is blocked', () => {
-    const literal = /note\.textContent = ("(?:[^"\\]|\\.)*");/.exec(script)?.[1];
-    expect(literal).toBeDefined();
-    expect(JSON.parse(literal ?? '""')).toBe(BOOT.failed);
+  it('says the same sentence as the game when the game cannot start', () => {
+    expect(sentence('FAILED')).toBe(BOOT.failed);
+    expect(script).toMatch(/show\(FAILED/);
+  });
+
+  it('has a sentence of its own for a browser that is too old, which does not send the player reloading', () => {
+    const text = sentence('TOO_OLD');
+    expect(text).toBe(TOO_OLD);
+    expect(text).not.toBe(BOOT.failed);
+    expect(text).toMatch(/needs a newer browser/);
+    expect(text).toMatch(/progress is not affected/);
+    expect(text).not.toMatch(/reload|refresh|again|!/i);
+    const declared: Record<string, string> = BOOT;
+    if ('tooOld' in declared) expect(declared.tooOld).toBe(TOO_OLD);
   });
 
   it('uses the same element as the game, so the two never show at once', () => {
@@ -24,12 +53,70 @@ describe('the page the game is served in', () => {
   });
 
   it('listens before any file of the game is asked for', () => {
-    const listener = page.indexOf("addEventListener(\n        'error'");
-    expect(listener).toBeGreaterThan(-1);
-    expect(listener).toBeLessThan(page.indexOf('src="/src/main.ts"'));
+    expect(script).not.toBe('');
+    expect(page.indexOf('<script>')).toBeGreaterThan(-1);
     expect(page.indexOf('<script>')).toBeLessThan(page.indexOf('</head>'));
-    // Capture phase: a failed load does not bubble.
-    expect(script).toMatch(/,\s*true\s*\);\s*$/);
+    expect(page.indexOf('<script>')).toBeLessThan(page.indexOf('src="/src/main.ts"'));
+    // Nothing of the game is named before it: no style sheet, no script, no preload.
+    expect(page.slice(0, page.indexOf('<script>'))).not.toMatch(/<script|rel="(stylesheet|modulepreload)"/);
+  });
+
+  it('has a script that only a browser without modules runs, after the element the note is checked against', () => {
+    expect(fallback).not.toBe('');
+    expect(page.indexOf('<script nomodule>')).toBeGreaterThan(page.indexOf('<div id="app"></div>'));
+    expect(page.indexOf('<script nomodule>')).toBeGreaterThan(page.indexOf('<body>'));
+    // It holds no sentence of its own: it reports to the script in the head.
+    expect(codeOf(fallback)).not.toMatch(/Keeper|textContent/);
+    expect(codeOf(fallback)).toMatch(/initEvent\('kl-too-old', false, false\);/);
+    expect(codeOf(script)).toMatch(/addEventListener\('kl-too-old', /);
+  });
+
+  it('is written in JavaScript that a browser too old for the game can read', () => {
+    for (const text of [codeOf(script), codeOf(fallback)]) {
+      expect(text).not.toMatch(/=>|`|\?\.|\?\?|\.\.\./);
+      expect(text).not.toMatch(/\b(const|let|class|async|await|import|of)\b/);
+    }
+    // Nothing leaks into the page: both scripts are one function each, called at once.
+    expect(codeOf(script).trim()).toMatch(/^\(function \(\) \{[\s\S]*\}\)\(\);$/);
+    expect(codeOf(fallback).trim()).toMatch(/^\(function \(\) \{[\s\S]*\}\)\(\);$/);
+  });
+});
+
+/**
+ * Review finding quality-7: the portal and the preview shipped three icons that only an installed
+ * web app uses, and every build printed a warning about the configuration file's own import.
+ */
+describe('what the three builds are made of (quality-7)', () => {
+  const config = readFileSync('vite.config.ts', 'utf8');
+  const code = codeOf(config);
+  const icons = /const INSTALL_ICONS = \[([^\]]*)\] as const;/.exec(code)?.[1].match(/'[^']+'/g)?.map((text) => text.slice(1, -1)) ?? [];
+
+  it('the configuration names the file it imports in full, so the loader has nothing to guess', () => {
+    expect(code).toMatch(/import \{ crazyGamesTagAttributes \} from '\.\/src\/services\/platform\/crazygamesTag\.ts';/);
+    expect(existsSync('src/services/platform/crazygamesTag.ts')).toBe(true);
+    for (const from of code.match(/from '\.[^']*'/g) ?? []) expect(from).toMatch(/\.ts'$/);
+  });
+
+  it('the icons left out are exactly the ones the manifest names, and they exist', () => {
+    expect(icons).toEqual(['icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png']);
+    const manifest = code.match(/\{ src: '([^']+)', sizes: /g)?.map((entry) => /'([^']+)'/.exec(entry)?.[1]) ?? [];
+    expect(manifest).toEqual(icons);
+    for (const icon of icons) expect(existsSync(`public/${icon}`), icon).toBe(true);
+  });
+
+  it('only the web build keeps them: every other build takes them out of its folder', () => {
+    expect(code).toMatch(/platform === 'web' \? pwa\(\) : withoutInstallIcons\(\),/);
+    expect(code).toMatch(/async closeBundle\(\) \{\s*await Promise\.all\(INSTALL_ICONS\.map\(\(icon\) => rm\(resolve\(outDir, icon\), \{ force: true \}\)\)\);/);
+    expect(code).toMatch(/apply: 'build',/);
+  });
+
+  it('nothing outside the web build asks for them: the page names the favicon and the touch icon only', () => {
+    for (const icon of icons) expect(page).not.toContain(icon.replace('icons/', ''));
+    expect(page).toContain('href="./favicon.svg"');
+    expect(page).toContain('href="./icons/apple-touch-icon.png"');
+    expect(existsSync('public/icons/apple-touch-icon.png')).toBe(true);
+    // The one place in the game that names an install icon is the service worker, which only the web build has.
+    expect(readFileSync('src/sw.ts', 'utf8')).toContain("'icons/icon-192.png'");
   });
 });
 
@@ -40,23 +127,26 @@ interface FakeElement {
   textContent: string;
   style: { cssText: string };
   children: FakeElement[];
+  parentNode: FakeElement | null;
   readonly firstChild: FakeElement | null;
   getAttribute(name: string): string | null;
   setAttribute(name: string, value: string): void;
   appendChild(child: FakeElement): FakeElement;
+  removeChild(child: FakeElement): FakeElement;
 }
 
 /** As much of an element as the script touches. `rel` is a property there, as on a real link. */
 function element(tagName: string, attributes: Record<string, string> = {}): FakeElement {
   const held: Record<string, string> = { ...attributes };
   const children: FakeElement[] = [];
-  return {
+  const self: FakeElement = {
     tagName,
     id: attributes.id ?? '',
     rel: attributes.rel ?? '',
     textContent: '',
     style: { cssText: '' },
     children,
+    parentNode: null,
     get firstChild() {
       return children[0] ?? null;
     },
@@ -66,9 +156,18 @@ function element(tagName: string, attributes: Record<string, string> = {}): Fake
     },
     appendChild(child) {
       children.push(child);
+      child.parentNode = self;
+      return child;
+    },
+    removeChild(child) {
+      const at = children.indexOf(child);
+      if (at < 0) throw new Error('removeChild: not a child of this element');
+      children.splice(at, 1);
+      child.parentNode = null;
       return child;
     },
   };
+  return self;
 }
 
 function byId(root: FakeElement, id: string): FakeElement | null {
@@ -80,42 +179,112 @@ function byId(root: FakeElement, id: string): FakeElement | null {
   return null;
 }
 
+type PageEvent = Record<string, unknown>;
+
 interface Listener {
   type: string;
-  handler: (event: { target: unknown }) => void;
+  handler: (event: PageEvent) => void;
   capture: unknown;
 }
+
+/** A stand-in for MutationObserver that writes down what it was asked to watch. */
+interface Watcher {
+  callback: () => void;
+  watched: { target: FakeElement; options: unknown }[];
+  connected: boolean;
+}
+
+const PAGE_URL = 'https://play.example/games/keepers-light/index.html?e2e=1#night';
+/** The directory of PAGE_URL: a file of the game lives under it. */
+const HOME = 'https://play.example/games/keepers-light/';
 
 /**
  * Runs the page's own script, as written in index.html, against a stand-in for the window and
  * the document. `parsed: false` is the moment a file in the head fails: there is no body yet.
+ * `observer: false` is a browser without MutationObserver.
  */
-function servedPage(options: { parsed?: boolean } = {}) {
+function servedPage(options: { parsed?: boolean; url?: string; observer?: boolean } = {}) {
   const body = element('BODY');
   const app = body.appendChild(element('DIV', { id: 'app' }));
   const onWindow: Listener[] = [];
   const onDocument: Listener[] = [];
+  const watchers: Watcher[] = [];
   const document = {
+    URL: options.url ?? PAGE_URL,
     body: options.parsed === false ? null : (body as FakeElement | null),
     getElementById: (id: string): FakeElement | null => (document.body ? byId(document.body, id) : null),
     createElement: (tag: string): FakeElement => element(tag.toUpperCase()),
     addEventListener: (type: string, handler: Listener['handler'], capture?: unknown): void => {
       onDocument.push({ type, handler, capture });
     },
+    /** The old way to make an event, which is all a browser without modules is sure to have. */
+    createEvent: (kind: string): PageEvent => {
+      const event: PageEvent = { kind };
+      event.initEvent = (type: string): void => {
+        event.type = type;
+      };
+      return event;
+    },
   };
   const addEventListener = (type: string, handler: Listener['handler'], capture?: unknown): void => {
     onWindow.push({ type, handler, capture });
   };
-  const run = new Function('addEventListener', 'document', script) as (add: typeof addEventListener, doc: typeof document) => void;
-  run(addEventListener, document);
+  const send = (type: string, event: PageEvent): void => {
+    for (const listener of onWindow.slice()) if (listener.type === type) listener.handler(event);
+  };
+  // A function, as the real one is: the script asks `typeof MutationObserver === 'function'`.
+  function FakeObserver(this: { observe: unknown; disconnect: unknown }, callback: () => void): void {
+    const watcher: Watcher = { callback, watched: [], connected: false };
+    watchers.push(watcher);
+    this.observe = (target: FakeElement, how: unknown): void => {
+      watcher.watched.push({ target, options: how });
+      watcher.connected = true;
+    };
+    this.disconnect = (): void => {
+      watcher.connected = false;
+    };
+  }
+  /** What the browser does after a change to the children of `target`. */
+  const changed = (target: FakeElement): void => {
+    for (const watcher of watchers.slice()) {
+      if (watcher.connected && watcher.watched.some((entry) => entry.target === target)) watcher.callback();
+    }
+  };
+  const run = new Function('addEventListener', 'document', 'MutationObserver', script) as (add: typeof addEventListener, doc: typeof document, observer: unknown) => void;
+  run(addEventListener, document, options.observer === false ? undefined : FakeObserver);
 
   return {
     app,
+    body,
     onWindow,
     onDocument,
+    watchers,
     /** A file could not be loaded: the browser fires `error` at the element, seen by the window in the capture phase. */
     fail(target: unknown): void {
-      for (const listener of onWindow) if (listener.type === 'error') listener.handler({ target });
+      send('error', { target });
+    },
+    /** A script stopped with an error nobody caught: the browser fires an ErrorEvent at the window. */
+    stop(filename: unknown, message: unknown, error?: unknown): void {
+      send('error', { target: { window: true }, message, filename, error: error ?? null });
+    },
+    /** A promise was rejected and nobody caught it. */
+    reject(reason: unknown): void {
+      send('unhandledrejection', { reason });
+    },
+    /** A browser without modules runs the page's second script. */
+    runFallback(): void {
+      const fallbackRun = new Function('document', 'dispatchEvent', fallback) as (doc: typeof document, dispatch: (event: PageEvent) => void) => void;
+      fallbackRun(document, (event) => send(String(event.type), event));
+    },
+    /** The game draws: `#app` gets a child. */
+    mount(): FakeElement {
+      const child = app.appendChild(element('DIV'));
+      changed(app);
+      return child;
+    },
+    /** A change to `#app` that leaves it empty. */
+    stir(): void {
+      changed(app);
     },
     finishParsing(): void {
       document.body = body;
@@ -134,11 +303,17 @@ const ownScript = (): FakeElement => element('SCRIPT', { type: 'module', src: '.
  * show it for a portal's blocked SDK, or show it over a running game, and nothing failed.
  */
 describe('the note the page shows when a file of the game cannot be loaded', () => {
-  it('listens for failed loads on the window, in the capture phase, and for nothing else', () => {
+  it('listens on the window: for errors in the capture phase (a failed load does not bubble), for rejections, for the report of the second script', () => {
     const served = servedPage();
-    expect(served.onWindow.map((listener) => [listener.type, listener.capture])).toEqual([['error', true]]);
+    expect(served.onWindow.map((listener) => [listener.type, listener.capture])).toEqual([
+      ['error', true],
+      ['unhandledrejection', undefined],
+      ['kl-too-old', undefined],
+    ]);
     expect(served.onDocument).toEqual([]);
     expect(served.notes()).toEqual([]);
+    // Nothing watches the page while there is no note: a normal start costs three listeners.
+    expect(served.watchers).toEqual([]);
   });
 
   it("shows for the game's own script", () => {
@@ -241,5 +416,351 @@ describe('the note the page shows when a file of the game cannot be loaded', () 
     served.app.appendChild(element('CANVAS'));
     served.finishParsing();
     expect(served.notes()).toEqual([]);
+  });
+});
+
+/** An error object as a browser hands it over: only `name`, `message` and the trace are read. */
+function thrown(name: string, message: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { name, message, stack: `${name}: ${message}`, ...extra };
+}
+
+/**
+ * Review finding quality-3 (results/review-quality.md): the script handled only files that could
+ * not be LOADED. An entry script the browser could not read (every browser below the game's
+ * floor), or one that threw while its imports were evaluated, left an empty dark page: `#app`
+ * empty, no sentence. The shapes below are what Chromium hands over in each case (recorded with a
+ * probe page); the older shapes are what browsers below the floor send.
+ */
+describe('the note the page shows when a script of the game cannot be read or stops while starting (quality-3)', () => {
+  it('says the browser is too old when a file of the game has a syntax error', () => {
+    const served = servedPage();
+    served.stop(`${HOME}assets/index-B1x2y3z4.js`, 'Uncaught SyntaxError: Invalid left-hand side in assignment', thrown('SyntaxError', 'Invalid left-hand side in assignment'));
+
+    const notes = served.notes();
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.textContent).toBe(TOO_OLD);
+    expect(notes[0]?.tagName).toBe('P');
+    expect(notes[0]?.getAttribute('role')).toBe('alert');
+    expect(notes[0]?.style.cssText).toContain('position:fixed');
+  });
+
+  it('knows a syntax error by its words alone, as browsers that send no error object report it', () => {
+    for (const message of ["SyntaxError: Unexpected token '?'", "Uncaught SyntaxError: Unexpected token '.'", 'SyntaxError: expected expression, got \'.\'']) {
+      const served = servedPage();
+      served.stop(`${HOME}assets/phaser-BD9WVfHR.js`, message);
+      expect(served.notes()[0]?.textContent, message).toBe(TOO_OLD);
+    }
+  });
+
+  it('says "could not start" when a file of the game throws while it starts', () => {
+    for (const file of ['assets/index-B1x2y3z4.js', 'assets/phaser-BD9WVfHR.js', 'index.html?e2e=1', '']) {
+      const served = servedPage();
+      served.stop(`${HOME}${file}`, 'Uncaught Error: boom in entry', thrown('Error', 'boom in entry'));
+      expect(served.notes(), file).toHaveLength(1);
+      expect(served.notes()[0]?.textContent, file).toBe(BOOT.failed);
+    }
+    // What Phaser throws while it is imported in a browser that refuses a 2D canvas.
+    const served = servedPage();
+    served.stop(`${HOME}assets/phaser-BD9WVfHR.js`, "Uncaught TypeError: Cannot set properties of null (setting 'fillStyle')", thrown('TypeError', "Cannot set properties of null (setting 'fillStyle')"));
+    expect(served.notes()[0]?.textContent).toBe(BOOT.failed);
+  });
+
+  it('data that cannot be read is not a script that cannot be read: no talk of an old browser', () => {
+    const served = servedPage();
+    served.stop(`${HOME}assets/index-B1x2y3z4.js`, "Uncaught SyntaxError: Expected property name or '}' in JSON at position 1", thrown('SyntaxError', "Expected property name or '}' in JSON at position 1"));
+    expect(served.notes()[0]?.textContent).toBe(BOOT.failed);
+  });
+
+  it("takes a file for the game's own by the directory the page is served from, whatever the page is called", () => {
+    const cases: [string, string, boolean][] = [
+      [PAGE_URL, `${HOME}assets/index.js`, true],
+      [PAGE_URL, `${HOME}index.html`, true],
+      [PAGE_URL, 'https://play.example/games/other-game/assets/index.js', false],
+      [PAGE_URL, 'https://play.example/assets/index.js', false],
+      [PAGE_URL, 'https://play.example.evil.example/games/keepers-light/assets/index.js', false],
+      [PAGE_URL, 'http://play.example/games/keepers-light/assets/index.js', false],
+      ['https://play.example/kl/', 'https://play.example/kl/assets/index.js', true],
+      ['https://play.example/kl/?next=/somewhere/else', 'https://play.example/kl/assets/index.js', true],
+      ['https://play.example/kl/#/a/b', 'https://play.example/kl/assets/index.js', true],
+      ['http://127.0.0.1:5360/index.html?e2e=1', 'http://127.0.0.1:5360/assets/index-Dz9mYQ9v.js', true],
+      ['http://127.0.0.1:5360/index.html?e2e=1', 'http://127.0.0.1:5361/assets/index-Dz9mYQ9v.js', false],
+      // A page without a directory of its own (a frame filled from a string): nothing with an address is its own.
+      ['about:srcdoc', 'https://play.example/kl/assets/index.js', false],
+      ['about:srcdoc', 'about:srcdoc', false],
+    ];
+    for (const [url, file, own] of cases) {
+      const served = servedPage({ url });
+      served.stop(file, 'Uncaught Error: boom', thrown('Error', 'boom'));
+      expect(served.notes().length, `${file} on ${url}`).toBe(own ? 1 : 0);
+    }
+  });
+
+  it("stays silent for an error that is not the game's: a browser extension, a portal's script, a script made on the spot", () => {
+    for (const file of [
+      'chrome-extension://abcdefghijklmnop/content.js',
+      'moz-extension://1b2c3d4e/inject.js',
+      'safari-web-extension://1B2C3D4E/page.js',
+      'webkit-masked-url://hidden/',
+      'https://sdk.crazygames.com/crazygames-sdk-v3.js',
+      'blob:https://play.example/1b2c3d4e-0000',
+      `blob:${HOME}1b2c3d4e-0000`,
+      'data:text/javascript,null.x',
+    ]) {
+      for (const error of [thrown('TypeError', "Cannot read properties of null (reading 'x')"), thrown('SyntaxError', "Unexpected token '.'")]) {
+        const served = servedPage();
+        served.stop(file, `Uncaught ${String(error.name)}: ${String(error.message)}`, error);
+        expect(served.notes(), file).toEqual([]);
+      }
+    }
+  });
+
+  it('takes code without an address for its own, except the error browsers hide for a script of another site', () => {
+    const own = servedPage();
+    own.stop('', "Uncaught TypeError: Cannot read properties of null (reading 'x')", thrown('TypeError', "Cannot read properties of null (reading 'x')"));
+    expect(own.notes()[0]?.textContent).toBe(BOOT.failed);
+
+    const missing = servedPage();
+    missing.stop(undefined, 'Uncaught Error: boom');
+    expect(missing.notes()[0]?.textContent).toBe(BOOT.failed);
+
+    for (const message of ['Script error.', 'Script error', 'script error.']) {
+      const hidden = servedPage();
+      hidden.stop('', message);
+      expect(hidden.notes(), message).toEqual([]);
+    }
+  });
+
+  it('stays silent for an error event that says nothing', () => {
+    const served = servedPage();
+    served.stop(`${HOME}assets/index.js`, '');
+    served.stop(`${HOME}assets/index.js`, undefined);
+    served.stop(`${HOME}assets/index.js`, 404);
+    served.stop(`${HOME}assets/index.js`, null, thrown('Error', 'boom'));
+    expect(served.notes()).toEqual([]);
+  });
+
+  it('stays silent once the game has drawn something, and shows once however much goes wrong', () => {
+    const drawn = servedPage();
+    drawn.mount();
+    drawn.stop(`${HOME}assets/index.js`, 'Uncaught Error: boom', thrown('Error', 'boom'));
+    drawn.stop(`${HOME}assets/index.js`, "Uncaught SyntaxError: Unexpected token '.'", thrown('SyntaxError', "Unexpected token '.'"));
+    expect(drawn.notes()).toEqual([]);
+
+    const twice = servedPage();
+    twice.stop(`${HOME}assets/index.js`, "Uncaught SyntaxError: Unexpected token '.'", thrown('SyntaxError', "Unexpected token '.'"));
+    twice.stop(`${HOME}assets/index.js`, 'Uncaught Error: boom', thrown('Error', 'boom'));
+    twice.fail(ownScript());
+    expect(twice.notes()).toHaveLength(1);
+    // The first sentence stays: the later ones are consequences.
+    expect(twice.notes()[0]?.textContent).toBe(TOO_OLD);
+  });
+
+  it('leaves the sentence the game itself has put up alone', () => {
+    const served = servedPage();
+    const fromGame = served.body.appendChild(element('P', { id: 'kl-failed' }));
+    fromGame.textContent = BOOT.failed;
+    // src/main.ts shows its note and throws the error on: the window then hears of it.
+    served.stop(`${HOME}assets/index.js`, "Uncaught SyntaxError: Unexpected token '.'", thrown('SyntaxError', "Unexpected token '.'"));
+    expect(served.notes()).toEqual([fromGame]);
+    expect(fromGame.textContent).toBe(BOOT.failed);
+    expect(served.watchers).toEqual([]);
+  });
+
+  it('waits for the page to be parsed, and keeps the right sentence for then', () => {
+    const served = servedPage({ parsed: false });
+    served.stop(`${HOME}assets/index.js`, "Uncaught SyntaxError: Unexpected token '.'", thrown('SyntaxError', "Unexpected token '.'"));
+    expect(served.notes()).toEqual([]);
+    served.finishParsing();
+    expect(served.notes()).toHaveLength(1);
+    expect(served.notes()[0]?.textContent).toBe(TOO_OLD);
+  });
+});
+
+describe('the note the page shows when an import of the game fails (quality-3)', () => {
+  it('shows for a file of the game that could not be fetched: the address is in the words', () => {
+    // Chromium, then Firefox.
+    for (const message of [`Failed to fetch dynamically imported module: ${HOME}assets/sdk-posthog-C0ffee.js`, `error loading dynamically imported module: ${HOME}assets/sdk-posthog-C0ffee.js`]) {
+      const served = servedPage();
+      served.reject(thrown('TypeError', message));
+      expect(served.notes(), message).toHaveLength(1);
+      expect(served.notes()[0]?.textContent, message).toBe(BOOT.failed);
+    }
+  });
+
+  it('shows for a file of the game that threw while it was imported: the address is in the trace', () => {
+    const chromium = servedPage();
+    chromium.reject({ name: 'Error', message: 'boom', stack: `Error: boom\n    at ${HOME}assets/index-B1x2y3z4.js:1:7` });
+    expect(chromium.notes()[0]?.textContent).toBe(BOOT.failed);
+
+    const firefox = servedPage();
+    firefox.reject({ name: 'Error', message: 'boom', stack: `@${HOME}assets/index-B1x2y3z4.js:1:7\n`, fileName: `${HOME}assets/index-B1x2y3z4.js` });
+    expect(firefox.notes()[0]?.textContent).toBe(BOOT.failed);
+
+    const safari = servedPage();
+    safari.reject({ name: 'Error', message: 'boom', stack: `module code@${HOME}assets/index-B1x2y3z4.js:1:16`, sourceURL: `${HOME}assets/index-B1x2y3z4.js` });
+    expect(safari.notes()[0]?.textContent).toBe(BOOT.failed);
+  });
+
+  it('says the browser is too old when the imported file could not be read', () => {
+    // Chromium gives no address at all for this one.
+    const chromium = servedPage();
+    chromium.reject(thrown('SyntaxError', 'Invalid left-hand side in assignment'));
+    expect(chromium.notes()[0]?.textContent).toBe(TOO_OLD);
+
+    const firefox = servedPage();
+    firefox.reject({ name: 'SyntaxError', message: "expected expression, got '.'", stack: '', fileName: `${HOME}assets/index-B1x2y3z4.js` });
+    expect(firefox.notes()[0]?.textContent).toBe(TOO_OLD);
+  });
+
+  it('takes the browser at its word when it names no address but speaks of a module', () => {
+    const served = servedPage();
+    served.reject({ name: 'TypeError', message: 'Importing a module script failed.', stack: '' });
+    expect(served.notes()[0]?.textContent).toBe(BOOT.failed);
+  });
+
+  it("stays silent for a rejection that is not the game's", () => {
+    const reasons: unknown[] = [
+      // An extension and a portal's script: the first address named is theirs.
+      { name: 'Error', message: 'no receiver', stack: 'Error: no receiver\n    at chrome-extension://abcdefghijklmnop/content.js:1:7' },
+      { name: 'TypeError', message: 'Failed to fetch dynamically imported module: https://sdk.crazygames.com/chunk.js', stack: '' },
+      { name: 'SyntaxError', message: "Unexpected token '.'", stack: '', fileName: 'moz-extension://1b2c3d4e/inject.js' },
+      { name: 'Error', message: 'boom', stack: `Error: boom\n    at blob:${HOME}1b2c3d4e:1:6` },
+      { name: 'Error', message: 'boom', stack: 'Error: boom\n    at https://play.example/games/other-game/assets/index.js:1:7' },
+      // No address, and nothing that speaks of a script: a request that failed, an answer that was not JSON.
+      { name: 'TypeError', message: 'Failed to fetch', stack: 'TypeError: Failed to fetch' },
+      { name: 'SyntaxError', message: 'Unexpected token \'<\', "<!DOCTYPE "... is not valid JSON', stack: '' },
+      { name: 'SyntaxError', message: 'JSON.parse: unexpected character at line 1 column 1 of the JSON data', stack: '' },
+      { name: 'NotAllowedError', message: 'play() failed because the user did not interact with the document first.' },
+      { name: 'AbortError', message: 'The operation was aborted.' },
+      // Not an error at all.
+      'text',
+      404,
+      null,
+      undefined,
+      {},
+      { message: 404 },
+    ];
+    for (const reason of reasons) {
+      const served = servedPage();
+      served.reject(reason);
+      expect(served.notes(), JSON.stringify(reason)).toEqual([]);
+    }
+  });
+
+  it('stays silent once the game has drawn something', () => {
+    const served = servedPage();
+    served.mount();
+    served.reject(thrown('TypeError', `Failed to fetch dynamically imported module: ${HOME}assets/sdk-posthog-C0ffee.js`));
+    served.reject(thrown('SyntaxError', "Unexpected token '.'"));
+    expect(served.notes()).toEqual([]);
+  });
+});
+
+describe('the note goes by itself when the game starts after all (quality-3)', () => {
+  it('watches the element the game draws into, and only its own children', () => {
+    const served = servedPage();
+    served.stop(`${HOME}assets/index.js`, 'Uncaught Error: boom', thrown('Error', 'boom'));
+    expect(served.watchers).toHaveLength(1);
+    expect(served.watchers[0]?.connected).toBe(true);
+    expect(served.watchers[0]?.watched).toEqual([{ target: served.app, options: { childList: true } }]);
+  });
+
+  it('takes the note away when the game draws, and stops watching', () => {
+    for (const raise of [
+      (served: ReturnType<typeof servedPage>) => served.stop(`${HOME}assets/index.js`, 'Uncaught Error: boom', thrown('Error', 'boom')),
+      (served: ReturnType<typeof servedPage>) => served.stop(`${HOME}assets/index.js`, "Uncaught SyntaxError: Unexpected token '.'", thrown('SyntaxError', "Unexpected token '.'")),
+      (served: ReturnType<typeof servedPage>) => served.reject(thrown('TypeError', `Failed to fetch dynamically imported module: ${HOME}assets/sdk.js`)),
+      (served: ReturnType<typeof servedPage>) => served.fail(element('LINK', { rel: 'modulepreload', href: './assets/phaser-BD9WVfHR.js' })),
+      (served: ReturnType<typeof servedPage>) => served.fail(ownScript()),
+      (served: ReturnType<typeof servedPage>) => served.runFallback(),
+    ]) {
+      const served = servedPage();
+      raise(served);
+      expect(served.notes()).toHaveLength(1);
+
+      served.mount();
+      expect(served.notes()).toEqual([]);
+      expect(served.watchers.map((watcher) => watcher.connected)).toEqual([false]);
+      // Nothing is left behind that could act on the running game.
+      served.mount();
+      expect(served.notes()).toEqual([]);
+    }
+  });
+
+  it('keeps the note while the element is still empty', () => {
+    const served = servedPage();
+    served.stop(`${HOME}assets/index.js`, 'Uncaught Error: boom', thrown('Error', 'boom'));
+    served.stir();
+    served.stir();
+    expect(served.notes()).toHaveLength(1);
+    expect(served.watchers[0]?.connected).toBe(true);
+  });
+
+  it('keeps the note for a style sheet that could not be loaded: the game without it is no game', () => {
+    const served = servedPage();
+    served.fail(element('LINK', { rel: 'stylesheet', href: './assets/index-C5d6e7f8.css' }));
+    expect(served.watchers).toEqual([]);
+    served.mount();
+    expect(served.notes()).toHaveLength(1);
+    expect(served.notes()[0]?.textContent).toBe(BOOT.failed);
+  });
+
+  it('removes only the note it made: a later sentence of the game stays', () => {
+    const served = servedPage();
+    served.stop(`${HOME}assets/index.js`, 'Uncaught Error: boom', thrown('Error', 'boom'));
+    served.mount();
+    const fromGame = served.body.appendChild(element('P', { id: 'kl-failed' }));
+    served.mount();
+    expect(served.notes()).toEqual([fromGame]);
+  });
+
+  it('does not stumble when the note is already gone, or when the browser cannot watch', () => {
+    const gone = servedPage();
+    gone.stop(`${HOME}assets/index.js`, 'Uncaught Error: boom', thrown('Error', 'boom'));
+    const note = gone.notes()[0];
+    if (note) gone.body.removeChild(note);
+    expect(() => gone.mount()).not.toThrow();
+    expect(gone.watchers[0]?.connected).toBe(false);
+
+    const old = servedPage({ observer: false });
+    old.stop(`${HOME}assets/index.js`, "SyntaxError: Unexpected token '?'");
+    expect(old.notes()).toHaveLength(1);
+    expect(old.notes()[0]?.textContent).toBe(TOO_OLD);
+    expect(old.watchers).toEqual([]);
+  });
+
+  it('a start that goes well never has a note, and nothing watches it', () => {
+    const served = servedPage();
+    served.mount();
+    served.mount();
+    expect(served.notes()).toEqual([]);
+    expect(served.watchers).toEqual([]);
+    expect(served.onDocument).toEqual([]);
+  });
+});
+
+describe('a browser that knows no modules (quality-3)', () => {
+  it('runs the second script, which makes the first one say that the browser is too old', () => {
+    const served = servedPage();
+    served.runFallback();
+    expect(served.notes()).toHaveLength(1);
+    expect(served.notes()[0]?.textContent).toBe(TOO_OLD);
+  });
+
+  it('says it once, and not over a game that has drawn', () => {
+    const twice = servedPage();
+    twice.runFallback();
+    twice.runFallback();
+    expect(twice.notes()).toHaveLength(1);
+
+    const drawn = servedPage();
+    drawn.mount();
+    drawn.runFallback();
+    expect(drawn.notes()).toEqual([]);
+  });
+
+  it('a browser that knows modules never runs it: the attribute is what decides', () => {
+    expect(page).toMatch(/<script nomodule>/);
+    expect(page.match(/<script[^>]*>/g)).toEqual(['<script>', '<script nomodule>', '<script type="module" src="/src/main.ts">']);
   });
 });

@@ -8,6 +8,8 @@ import type { Emitter } from '../shared/emitter';
 import { guard } from '../shared/guard';
 import { AtlasCache } from './atlas';
 import { BoardLayer } from './BoardLayer';
+import { ghostRoute } from './ghost';
+import { hintLifetime, hintStays } from './hintLife';
 import { cueTime } from './juice';
 import type { BoardLayout } from './layout';
 import { cellCentreX, cellCentreY, computeLayout, sameScale } from './layout';
@@ -41,8 +43,6 @@ export interface StageSize {
   dpr: number;
 }
 
-const HINT_FORWARD_MS = 4000;
-const HINT_BACK_MS = 6000;
 /** After the player has touched the board the ghost stays away at least this long. */
 const GHOST_RETURN_MS = 1400;
 
@@ -198,7 +198,9 @@ export class BoardScene extends Phaser.Scene {
     this.hint = hint.kind === 'forward' ? { kind: 'forward', cells: hint.cells.slice() } : { kind: 'step_back', keepLength: hint.keepLength, cells: hint.cells.slice() };
     this.restGhost();
     this.layer?.showHint(this.hint);
-    this.hintTimer = this.time.delayedCall(hint.kind === 'forward' ? HINT_FORWARD_MS : HINT_BACK_MS, () => {
+    const lifetime = hintLifetime(this.hint);
+    if (lifetime === null) return;
+    this.hintTimer = this.time.delayedCall(lifetime, () => {
       this.hintTimer = null;
       this.clearHint();
     });
@@ -415,7 +417,7 @@ export class BoardScene extends Phaser.Scene {
 
     this.layer?.follow();
     const cutOff = this.noteStranded();
-    this.clearHint();
+    if (this.hint && !hintStays(this.hint, true, run.line.length)) this.clearHint();
     this.restGhost();
     if (this.spotlight.length) {
       this.spotlight = [];
@@ -442,7 +444,8 @@ export class BoardScene extends Phaser.Scene {
     this.layer?.follow();
     // Taking tiles off can only give cut-off tiles back: the tile uncovered is next to the new head.
     this.noteStranded();
-    this.clearHint();
+    // A step-back mark stays until the head is back on the marked tile; the layer shortens its dimmed tail with the line.
+    if (this.hint && !hintStays(this.hint, false, run.line.length)) this.clearHint();
     this.restGhost();
     // Sounds still waiting belong to tiles that may just have been taken off again.
     this.cues.length = 0;
@@ -600,17 +603,18 @@ export class BoardScene extends Phaser.Scene {
     if (this.ghostIdle >= this.ghostWait) this.showGhost();
   }
 
-  /** Sends the ghost along what is left of the reference line, if the player's line is still on it. */
+  /**
+   * Sends the ghost along a way to finish from where the player's line is: on from the head, or,
+   * from a line that cannot be finished, back to the last tile from which there is one (ghost.ts).
+   */
   private showGhost(): void {
     const run = this.options?.run;
     if (!run || !this.layer) return;
-    const path = run.line.path;
-    const solution = run.level.solution;
-    const onIt = path.length < solution.length && path.every((cell, i) => solution[i] === cell);
-    if (onIt) {
-      this.layer.setGhost(solution.slice(path.length - 1));
+    const route = ghostRoute(run);
+    if (route) {
+      this.layer.setGhost(route);
     } else {
-      // Off the reference line: look again later, not on every frame.
+      // Nothing to trace: look again later, not on every frame (finding a route is a search).
       this.ghostIdle = 0;
       this.ghostWait = Math.max(this.ghostWait, GHOST_RETURN_MS);
     }

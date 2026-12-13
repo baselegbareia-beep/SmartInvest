@@ -104,7 +104,7 @@ export function weekdayOf(night: number): number {
  */
 export function dailyMechanics(night: number): Mechanic[] {
   const n = nightOf(night);
-  const dow = (n - 1) % 7;
+  const dow = weekdayOf(n);
   if (n < GAME.mechanicDebutNight.mirror) return [];
   if (n < GAME.mechanicDebutNight.fog) return ['mirror'];
   if (n < GAME.mechanicDebutNight.bridge) return dow >= 3 ? ['mirror', 'fog'] : ['fog'];
@@ -163,7 +163,7 @@ function mechanicCounts(mechanics: readonly Mechanic[], land: number, variety: n
 
 export function dailyRecipe(night: number): Recipe {
   const n = nightOf(night);
-  const dow = (n - 1) % 7;
+  const dow = weekdayOf(n);
   const shape = DAILY_SHAPES[dow]!;
   const style = hash32(DAILY_STYLE_SALT, n);
   const mechanics = dailyMechanics(n);

@@ -12,11 +12,6 @@ export type Dir = 0 | 1 | 2 | 3;
 
 export const DIR_DX: readonly number[] = [0, 1, 0, -1];
 export const DIR_DY: readonly number[] = [-1, 0, 1, 0];
-export const DIR_NAMES: readonly string[] = ['north', 'east', 'south', 'west'];
-
-export function opposite(dir: Dir): Dir {
-  return ((dir + 2) & 3) as Dir;
-}
 
 /** '/' runs from the south-west corner to the north-east corner; '\\' from north-west to south-east. */
 export type MirrorKind = '/' | '\\';

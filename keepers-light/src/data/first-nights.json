@@ -1,7 +1,7 @@
 {
 "boards": [
 {"id":"ftue-1","w":3,"h":3,"rows":["o..",".K.","..."],"sol":"NESSWWNN","seed":1,"grade":[0,0,200,200,8,0,6]},
-{"id":"ftue-2","w":4,"h":4,"rows":["....","K~~.","o..o","...."],"sol":"NEEESSSWNWSWN","seed":9,"grade":[0,12,176,200,5,0,9]},
+{"id":"ftue-2","w":4,"h":4,"rows":["o..~",".~..","..K.","~..o"],"sol":"ESWWNWNNEESE","seed":9,"grade":[0,0,200,200,8,0,10]},
 {"id":"ftue-3","w":4,"h":4,"rows":["~o~~","K...","...o","...."],"sol":"SSEEENNWSWNN","seed":29,"grade":[1,60,80,200,2,0,6]},
 {"id":"pack-4","w":4,"h":4,"rows":["....",".~K.",".o..","...o"],"sol":"SSENNNWWWSSSEN","seed":7,"grade":[0,25,149,200,13,0,10]},
 {"id":"pack-5","w":4,"h":5,"rows":["....",".~o.","K~..","...o","o..."],"sol":"NNEEESWSESSWNWSWN","seed":21,"grade":[0,34,131,200,8,0,10]},

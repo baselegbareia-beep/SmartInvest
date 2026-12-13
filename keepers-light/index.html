@@ -31,38 +31,114 @@
       }
     </style>
     <script>
-      // One of the game's own files could not be loaded (a host that blocks it): say so instead of
-      // showing an empty night. Only for a script or stylesheet this page refers to by a relative
-      // address, and only while the game has not drawn anything. The sentence is BOOT.failed
-      // (src/content/strings.ts); a unit test keeps the two equal.
-      addEventListener(
-        'error',
-        function (event) {
-          var el = event.target;
-          var tag = el && el.tagName;
-          var address =
-            tag === 'SCRIPT' ? el.getAttribute('src') : tag === 'LINK' && /^(stylesheet|modulepreload)$/.test(el.rel) ? el.getAttribute('href') : null;
-          if (!address || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(address)) return;
-          (function show() {
-            if (!document.body) return document.addEventListener('DOMContentLoaded', show);
-            var app = document.getElementById('app');
-            if ((app && app.firstChild) || document.getElementById('kl-failed')) return;
-            var note = document.createElement('p');
-            note.id = 'kl-failed';
-            note.setAttribute('role', 'alert');
-            note.textContent = "Keeper's Light could not start in this browser. Reloading the page may help; your progress is not affected.";
-            note.style.cssText =
-              'position:fixed;inset:0;margin:0;padding:2rem 1.25rem;display:grid;place-items:center;text-align:center;font:1rem/1.5 system-ui,sans-serif;z-index:1000;background:#0b1420';
-            document.body.appendChild(note);
-          })();
-        },
-        true
-      );
+      // The game could not start: say so instead of showing an empty night. Three things end here,
+      // each only while the game has not drawn anything:
+      //  - a file of the game could not be loaded (a host that blocks it): a script or style sheet
+      //    this page refers to by a relative address;
+      //  - a script of the game could not be read, or stopped while it was starting: an error or a
+      //    failed import in a file from this page's own directory. An error from anywhere else (a
+      //    browser extension, a portal's script) is not the game's and shows nothing;
+      //  - the browser knows no modules at all: the script at the end of the page reports that.
+      // A script that cannot be read means a browser that is too old, and reloading does not help
+      // there, so that case has its own sentence. Both sentences are BOOT's in
+      // src/content/strings.ts; a unit test keeps the copies equal. Old JavaScript on purpose: this
+      // has to run where the game cannot.
+      (function () {
+        var FAILED = "Keeper's Light could not start in this browser. Reloading the page may help; your progress is not affected.";
+        var TOO_OLD = "Keeper's Light needs a newer browser than this one. Your progress is not affected.";
+        // The directory this page is served from: the address of every file of the game begins with it.
+        var home = document.URL.replace(/[?#].*$/, '').replace(/[^\/]*$/, '');
+
+        function own(address) {
+          return home.slice(-1) === '/' && address.indexOf(home) === 0;
+        }
+
+        // A script the browser could not read, as opposed to data it could not read.
+        function unreadable(error, message) {
+          var text = (error && error.name === 'SyntaxError' ? 'SyntaxError: ' + error.message : '') + message;
+          return /SyntaxError/.test(text) && !/JSON/i.test(text);
+        }
+
+        // `lasting`: the note stays even if the game draws after all (without its style sheet it is no game).
+        function show(text, lasting) {
+          if (!document.body) {
+            document.addEventListener('DOMContentLoaded', function () {
+              show(text, lasting);
+            });
+            return;
+          }
+          var app = document.getElementById('app');
+          if ((app && app.firstChild) || document.getElementById('kl-failed')) return;
+          var note = document.createElement('p');
+          note.id = 'kl-failed';
+          note.setAttribute('role', 'alert');
+          note.textContent = text;
+          note.style.cssText =
+            'position:fixed;top:0;right:0;bottom:0;left:0;margin:0;padding:2rem 1.25rem;display:flex;align-items:center;justify-content:center;text-align:center;font:1rem/1.5 system-ui,sans-serif;z-index:1000;background:#0b1420';
+          document.body.appendChild(note);
+          // The game may start after all (a file that loads at the second attempt, an error that
+          // stopped nothing): the note was wrong then, and goes when the game draws.
+          if (lasting || !app || typeof MutationObserver !== 'function') return;
+          var watch = new MutationObserver(function () {
+            if (!app.firstChild) return;
+            watch.disconnect();
+            if (note.parentNode) note.parentNode.removeChild(note);
+          });
+          watch.observe(app, { childList: true });
+        }
+
+        // Capture phase: a failed load does not bubble.
+        addEventListener(
+          'error',
+          function (event) {
+            var el = event.target;
+            var tag = el && el.tagName;
+            if (tag) {
+              var address =
+                tag === 'SCRIPT' ? el.getAttribute('src') : tag === 'LINK' && /^(stylesheet|modulepreload)$/.test(el.rel) ? el.getAttribute('href') : null;
+              if (address && !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(address)) show(FAILED, tag === 'LINK' && el.rel === 'stylesheet');
+              return;
+            }
+            var message = event.message;
+            if (typeof message !== 'string' || !message) return;
+            var file = typeof event.filename === 'string' ? event.filename : '';
+            // Without an address it is code that has no file. The one exception is the error of
+            // another site's script, which browsers hide behind these two words.
+            if (file ? !own(file) : /^Script error\.?$/i.test(message)) return;
+            show(unreadable(event.error, message) ? TOO_OLD : FAILED);
+          },
+          true
+        );
+
+        // An import that failed says where in its words or in its trace. When it names no address
+        // at all, only a script that could not be read or the browser's own word "module" counts.
+        addEventListener('unhandledrejection', function (event) {
+          var reason = event.reason;
+          if (!reason || typeof reason.message !== 'string') return;
+          var named = /[a-z][a-z0-9+.:-]*:\/\/[^\s'")]+/i.exec([reason.fileName, reason.sourceURL, reason.stack, reason.message].join('\n'));
+          var cannotRead = unreadable(reason, '');
+          if (named ? !own(named[0]) : !cannotRead && !/module/i.test(reason.message)) return;
+          show(cannotRead ? TOO_OLD : FAILED);
+        });
+
+        addEventListener('kl-too-old', function () {
+          show(TOO_OLD);
+        });
+      })();
     </script>
   </head>
   <body>
     <div id="app"></div>
     <noscript>Keeper's Light needs JavaScript to run. Please turn it on and reload the page.</noscript>
+    <script nomodule>
+      // Only a browser that knows no modules runs this, and such a browser never asks for the game.
+      // The script in the head has the sentence: tell it.
+      (function () {
+        var event = document.createEvent('Event');
+        event.initEvent('kl-too-old', false, false);
+        dispatchEvent(event);
+      })();
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

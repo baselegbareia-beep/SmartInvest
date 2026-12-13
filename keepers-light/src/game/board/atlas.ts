@@ -205,7 +205,7 @@ function buildAtlas(textures: Phaser.Textures.TextureManager, key: string, spec:
     frame.paint(ctx, frame.w, frame.h);
     ctx.restore();
   }
-  const texture = textures.addCanvas(key, canvas);
+  const texture = addPaintedCanvas(textures, key, canvas);
   if (!texture) throw new Error(`The texture ${key} could not be created`);
   for (const frame of placed) texture.add(frame.name, 0, frame.x, frame.y, frame.w, frame.h);
 }

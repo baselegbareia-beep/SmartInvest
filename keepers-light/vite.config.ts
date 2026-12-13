@@ -1,7 +1,12 @@
+import { rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { defineConfig, loadEnv } from 'vite';
 import type { Plugin, PluginOption } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
-import { crazyGamesTagAttributes } from './src/services/platform/crazygamesTag';
+// The extension is written out because Vite's native config loader resolves nothing for us. The
+// compiler accepts it only with "allowImportingTsExtensions", which tsconfig.json does not set.
+// @ts-expect-error TS5097: see the two lines above; delete this line once tsconfig.json allows it.
+import { crazyGamesTagAttributes } from './src/services/platform/crazygamesTag.ts';
 
 /**
  * Three builds from one source, chosen with --mode:
@@ -56,6 +61,31 @@ function previewDescription(): Plugin {
     name: 'kl-preview-description',
     transformIndexHtml: (html) =>
       html.replace('</title>', `</title>\n    <meta name="claude:search" content="${PREVIEW_DESCRIPTION}" />`),
+  };
+}
+
+/**
+ * Icons only an installed web app uses: the manifest and the service worker name them, and the
+ * web build has both. The portal and the preview have neither, and their page refers only to the
+ * favicon and the touch icon.
+ */
+const INSTALL_ICONS = ['icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'] as const;
+
+/**
+ * Takes the install icons out of a build that has no manifest. Vite copies `public/` whole and
+ * has no filter for it, so they are removed from the output once it is written.
+ */
+function withoutInstallIcons(): Plugin {
+  let outDir = '';
+  return {
+    name: 'kl-without-install-icons',
+    apply: 'build',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    async closeBundle() {
+      await Promise.all(INSTALL_ICONS.map((icon) => rm(resolve(outDir, icon), { force: true })));
+    },
   };
 }
 
@@ -121,7 +151,7 @@ export default defineConfig(({ mode }) => {
     base: './',
     define,
     plugins: [
-      platform === 'web' ? pwa() : null,
+      platform === 'web' ? pwa() : withoutInstallIcons(),
       platform === 'crazygames' ? crazyGamesSdk() : null,
       platform === 'artifact' ? previewDescription() : null,
     ],

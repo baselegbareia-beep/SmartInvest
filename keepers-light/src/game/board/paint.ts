@@ -93,34 +93,64 @@ function radial(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number
 /** Space kept around the grid in the island picture, as a share of a tile: room for the shoal's soft edge. */
 export const BASE_PAD = 0.3;
 
+/** How far the soft edge of the shoal reaches past a tile, as a share of the tile. */
+const SHOAL_GROW = 0.07;
+const SHOAL_BLUR = 0.16;
+
+/**
+ * A small picture painted once and then set down as often as needed. `paint` draws around its own
+ * (0, 0); the picture keeps `reach` pixels on every side of the box (0, 0) .. (size, size).
+ *
+ * A shape with a shadow, a gradient or a clip costs the browser a pass of its own every time it is
+ * drawn, and an island has one such shoal and one such face for every tile: that was most of the
+ * time a new board took to appear. Copying a picture costs next to nothing, and on whole pixels
+ * (all the board ever uses) it gives the same picture as drawing the shape there.
+ */
+function stamp(ctx: CanvasRenderingContext2D, size: number, reach: number, paint: (ctx: CanvasRenderingContext2D) => void): (x: number, y: number) => void {
+  const canvas = document.createElement('canvas');
+  canvas.width = size + 2 * reach;
+  canvas.height = size + 2 * reach;
+  const own = canvas.getContext('2d');
+  if (!own) {
+    // No second canvas to be had: draw the shape in place, as slowly as it takes.
+    return (x, y) => {
+      ctx.save();
+      ctx.translate(x, y);
+      paint(ctx);
+      ctx.restore();
+    };
+  }
+  own.translate(reach, reach);
+  paint(own);
+  return (x, y) => ctx.drawImage(canvas, x - reach, y - reach);
+}
+
 /**
  * Paints the still picture of a level: the shoal, the tile faces, unlit lanterns and bridges.
- * `ctx` must be translated so that (0, 0) is the top-left corner of cell 0.
+ * `ctx` must be translated, by whole pixels, so that (0, 0) is the top-left corner of cell 0.
  */
 export function paintIsland(ctx: CanvasRenderingContext2D, board: Board, look: PaintLook, rare: { cell: number; color: number } | null): void {
   const { m, palette } = look;
   const t = m.tile;
 
   // The shoal: pale water close around the land, so the island sits IN the sea instead of on it.
-  ctx.save();
-  ctx.fillStyle = rgba(palette.seaSoft, look.highContrast ? 0.9 : 1);
-  ctx.shadowColor = rgba(palette.seaSoft, 1);
-  ctx.shadowBlur = t * 0.16;
+  const grow = t * SHOAL_GROW;
+  const blur = t * SHOAL_BLUR;
+  // A canvas shadow is a blur of half its `shadowBlur` as deviation: past three deviations there is nothing left of it.
+  const shoal = stamp(ctx, t, Math.ceil(grow + 1.5 * blur) + 1, (own) => {
+    own.fillStyle = rgba(palette.seaSoft, look.highContrast ? 0.9 : 1);
+    own.shadowColor = rgba(palette.seaSoft, 1);
+    own.shadowBlur = blur;
+    roundedRect(own, -grow, -grow, t + 2 * grow, t + 2 * grow, m.radius + grow);
+    own.fill();
+  });
   for (let cell = 0; cell < board.size; cell++) {
-    if (!board.land[cell]) continue;
-    const grow = t * 0.07;
-    roundedRect(ctx, board.x(cell) * t - grow, board.y(cell) * t - grow, t + 2 * grow, t + 2 * grow, m.radius + grow);
-    ctx.fill();
+    if (board.land[cell]) shoal(board.x(cell) * t, board.y(cell) * t);
   }
-  ctx.restore();
 
+  const face = stamp(ctx, t, 0, (own) => paintTileFace(own, 0, 0, look));
   for (let cell = 0; cell < board.size; cell++) {
-    if (!board.land[cell]) continue;
-    const x = board.x(cell) * t;
-    const y = board.y(cell) * t;
-    const axis = board.bridgeAxis(cell);
-    if (axis) continue;
-    paintTileFace(ctx, x, y, look);
+    if (board.land[cell] && !board.bridgeAxis(cell)) face(board.x(cell) * t, board.y(cell) * t);
   }
 
   // Bridges go on last: their decks reach over the gap to the tiles at both ends.

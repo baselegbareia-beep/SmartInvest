@@ -16,6 +16,8 @@ import {
   watchSeed,
   weekdayOf,
 } from '../../../src/core/recipes';
+import * as coreTypes from '../../../src/core/types';
+import { bodyOf, codeOf, countOf, sourceOf } from '../game/source';
 import { fingerprint } from './helpers';
 
 const ALL: Mechanic[] = ['mirror', 'fog', 'bridge'];
@@ -365,5 +367,29 @@ describe('watch key helpers', () => {
     expect(landTarget(4, 5, 83)).toBe(17);
     expect(landTarget(6, 7, 100)).toBe(42);
     expect(landTarget(5, 5, 78)).toBe(20);
+  });
+});
+
+/**
+ * Review finding quality-6 (results/review-quality.md): `weekdayOf` was exercised by the tests
+ * while the generator worked the weekday out again, inline, in two places, and `types.ts` exported
+ * two names nothing used. A function only the tests call proves nothing about the boards; these
+ * hold the generator to the tested one. They read source text (see ../game/source.ts for why).
+ */
+describe('one weekday function, and no export nothing uses (quality-6)', () => {
+  const recipes = sourceOf('src/core/recipes.ts');
+
+  it('the daily mechanics and the daily recipe ask weekdayOf, and nothing else divides by seven for a weekday', () => {
+    const mechanics = codeOf(bodyOf(recipes, /\nexport function dailyMechanics\(night: number\): Mechanic\[\] \{/));
+    const recipe = codeOf(bodyOf(recipes, /\nexport function dailyRecipe\(night: number\): Recipe \{/));
+    expect(countOf(mechanics, /const dow = weekdayOf\(n\);/g)).toBe(1);
+    expect(countOf(recipe, /const dow = weekdayOf\(n\);/g)).toBe(1);
+    // The one remainder by seven left in the file is weekdayOf's own.
+    expect(countOf(codeOf(recipes), /% 7\b/g)).toBe(1);
+    expect(codeOf(bodyOf(recipes, /\nexport function weekdayOf\(night: number\): number \{/))).toMatch(/% 7;/);
+  });
+
+  it('src/core/types.ts exports the two direction tables and nothing else at run time', () => {
+    expect(Object.keys(coreTypes).sort()).toEqual(['DIR_DX', 'DIR_DY']);
   });
 });

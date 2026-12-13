@@ -33,8 +33,13 @@ const KEY_DIRS: ReadonlyMap<string, Dir> = new Map<string, Dir>([
   ['a', 3],
 ]);
 
-/** The direction an arrow key or W, A, S, D stands for, or null for any other key. */
-export function keyDir(key: string): Dir | null {
+/**
+ * The direction an arrow key or W, A, S, D stands for, or null for any other key. `key` is what a
+ * keydown event carries, which is not always a string: an event made by a script or an extension
+ * may have no `key` at all, and that is simply not a key of the board.
+ */
+export function keyDir(key: unknown): Dir | null {
+  if (typeof key !== 'string') return null;
   return KEY_DIRS.get(key.length === 1 ? key.toLowerCase() : key) ?? null;
 }
 

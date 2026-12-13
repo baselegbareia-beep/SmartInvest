@@ -4,7 +4,7 @@ import { packLevel, unpackLevel, type PackedLevel } from '../src/core/codec';
 import { gradeLevel } from '../src/core/difficulty';
 import { generateCandidate } from '../src/core/generator';
 import type { Recipe } from '../src/core/recipes';
-import { isSolution, mechanicsOf } from '../src/core/rules';
+import { Board, isSolution, Line, mechanicsOf } from '../src/core/rules';
 import { solve } from '../src/core/solver';
 import type { Level } from '../src/core/types';
 
@@ -135,6 +135,28 @@ function canonicalSilhouette(level: Level): string {
   return variants.sort()[0]!;
 }
 
+/**
+ * True when every walk from the keeper covers the island, whatever the player does: the board
+ * cannot be lost. Counted exactly, by walking the whole tree of lines (a few hundred on a board of
+ * first-night size); the casual walker's wins would only say that a careful player does not lose.
+ */
+function everyWalkFinishes(level: Level): boolean {
+  const line = new Line(new Board(level));
+  const explore = (): boolean => {
+    if (line.isComplete()) return true;
+    const moves = line.legalMoves();
+    if (moves.length === 0) return false;
+    for (const to of moves) {
+      line.push(to);
+      const finishes = explore();
+      line.pop();
+      if (!finishes) return false;
+    }
+    return true;
+  };
+  return explore();
+}
+
 function check(): void {
   const faults: string[] = [];
   const boards = readPack();
@@ -168,11 +190,12 @@ function check(): void {
       if (level.w !== 3 || level.h !== 3 || g.cells !== 9) fault('must be the full 3x3 box');
       if (level.start !== 4) fault('the keeper must stand in the centre');
       if (lanterns !== 1 || ![0, 2, 6, 8].includes(level.lanterns[0]!)) fault('must have one lantern, on a corner');
-      if (g.casualWins !== g.playouts) fault('must be impossible to lose');
+      if (!everyWalkFinishes(level)) fault('must be impossible to lose: every walk from the keeper has to finish');
     } else if (number === 2) {
       if (level.w !== 4 || level.h !== 4 || g.cells < 12) fault('must be 12 to 16 tiles in a 4x4 box');
       if (lanterns !== 2) fault('must have 2 lanterns');
-      if (g.casualWins < 150) fault('casual wins must be at least 150');
+      // It is shown with no button and no caption, before Undo has been taught (board 3 teaches it).
+      if (!everyWalkFinishes(level)) fault('must be impossible to lose: every walk from the keeper has to finish');
     } else if (number === 3) {
       if (level.w !== 4 || (level.h !== 4 && level.h !== 5)) fault('must sit in a 4x4 or 4x5 box');
       if (lanterns < 2 || lanterns > 3) fault('must have 2 or 3 lanterns');

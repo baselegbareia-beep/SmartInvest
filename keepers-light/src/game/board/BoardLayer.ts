@@ -136,7 +136,7 @@ export class BoardLayer {
   private interactive: boolean;
 
   private readonly root: Container;
-  private readonly baseTexture: Phaser.Textures.CanvasTexture;
+  private readonly baseTexture: Phaser.Textures.Texture;
   /** Clear space around the grid in the island picture, in pixels. */
   private readonly basePad: number;
   private readonly hintBox: Container;
@@ -158,7 +158,7 @@ export class BoardLayer {
   private readonly jointEdge: Image[] = [];
   private readonly glowCanvas: HTMLCanvasElement;
   private readonly glowCtx: CanvasRenderingContext2D;
-  private readonly glowTexture: Phaser.Textures.CanvasTexture;
+  private readonly glowTexture: Phaser.Textures.Texture;
   /** Glow-canvas pixels per device pixel. */
   private readonly glowScale: number;
   private readonly glowPad: number;
@@ -166,7 +166,7 @@ export class BoardLayer {
   /** One picture per lantern of its glow, shaped to where the lantern stands in the stage. */
   private readonly lightCanvas: HTMLCanvasElement;
   private readonly lightCtx: CanvasRenderingContext2D;
-  private readonly lightTexture: Phaser.Textures.CanvasTexture;
+  private readonly lightTexture: Phaser.Textures.Texture;
 
   // Marks on tiles.
   private readonly lit: Image[] = [];
@@ -271,7 +271,7 @@ export class BoardLayer {
     if (!baseCtx) throw new Error('Canvas 2D is not available: the board cannot be drawn');
     baseCtx.translate(pad, pad);
     paintIsland(baseCtx, board, this.paintLook(), this.rare);
-    const baseTexture = scene.textures.addCanvas(this.baseKey, baseCanvas);
+    const baseTexture = addPaintedCanvas(scene.textures, this.baseKey, baseCanvas);
     if (!baseTexture) throw new Error('The island texture could not be created');
     this.baseTexture = baseTexture;
     this.basePad = pad;
@@ -301,7 +301,7 @@ export class BoardLayer {
     const lightCtx = this.lightCanvas.getContext('2d');
     if (!lightCtx) throw new Error('Canvas 2D is not available: the board cannot be drawn');
     this.lightCtx = lightCtx;
-    const lightTexture = scene.textures.addCanvas(this.lightKey, this.lightCanvas);
+    const lightTexture = addPaintedCanvas(scene.textures, this.lightKey, this.lightCanvas);
     if (!lightTexture) throw new Error('The lantern glow texture could not be created');
     this.lightTexture = lightTexture;
     lanterns.forEach((cell, li) => {
@@ -319,7 +319,7 @@ export class BoardLayer {
     const glowCtx = this.glowCanvas.getContext('2d');
     if (!glowCtx) throw new Error('Canvas 2D is not available: the board cannot be drawn');
     this.glowCtx = glowCtx;
-    const glowTexture = scene.textures.addCanvas(this.glowKey, this.glowCanvas);
+    const glowTexture = addPaintedCanvas(scene.textures, this.glowKey, this.glowCanvas);
     if (!glowTexture) throw new Error('The glow texture could not be created');
     this.glowTexture = glowTexture;
     this.root.add(
@@ -869,8 +869,10 @@ export class BoardLayer {
   private conceal(index: number, animate: boolean): void {
     const warm = this.warm[index];
     this.drop(`core${index}`);
-    this.segCore[index].setAlpha(1);
-    this.jointCore[index].setAlpha(1);
+    // A tail a hint has dimmed stays dim while it draws back: the mark outlives the tiles that come off.
+    const core = index >= this.dimFrom ? 0 : 1;
+    this.segCore[index].setAlpha(core);
+    this.jointCore[index].setAlpha(core);
     if (animate) {
       this.slot(`warm${index}`, { targets: warm, alpha: 0, duration: 140, ease: 'Sine.easeIn', onComplete: () => warm.setVisible(false) });
     } else {
@@ -913,7 +915,7 @@ export class BoardLayer {
     }
     this.glowCtx.clearRect(0, 0, this.glowCanvas.width, this.glowCanvas.height);
     paintLineGlow(this.glowCtx, points, count, this.m.line * scale, this.look.glass & 0xffffff, this.look.highContrast ? 0.5 : 1, this.dimFrom);
-    this.glowTexture.refresh();
+    repainted(this.glowTexture);
   }
 
   private placeHead(): void {
@@ -1059,7 +1061,7 @@ export class BoardLayer {
         bottom: fadeSpan(stage.height - y, bands.bottom, largest, GLOW_PX),
       });
     });
-    this.lightTexture.refresh();
+    repainted(this.lightTexture);
   }
 
   /** A lit lantern's glow breathes, very slightly. Not with reduced motion. */

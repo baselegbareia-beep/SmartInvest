@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { EXPERIMENTS } from '../../../src/config/experiments';
 import type { Experiment } from '../../../src/config/experiments';
@@ -5,6 +6,7 @@ import { GAME } from '../../../src/config/game';
 import { DEFAULT_TUNABLES } from '../../../src/config/tunables';
 import { TUNABLE_RULES, applyOverrides, assignVariant, createRemoteConfig, hashString, parseRemoteFile, validOverrides } from '../../../src/services/remoteConfig';
 import { createMemoryStore } from '../../../src/services/storage';
+import { codeOf, countOf, sourceOf } from '../game/source';
 
 /** Every leaf of an object as a dotted path. */
 function leafPaths(value: object, prefix = ''): string[] {
@@ -541,5 +543,77 @@ describe('refresh', () => {
     await expect(config.refresh()).resolves.toBeUndefined();
     expect(signal?.aborted).toBe(true);
     expect(store.get(GAME.storage.remoteConfig)).toBeNull();
+  });
+});
+
+/**
+ * Review finding quality-2 (results/review-quality.md): `Object.hasOwn` (Safari 15.4, Chrome 93)
+ * was the one built-in that kept the game from starting in older browsers, and four of its five
+ * call sites were here, on the path of every start. The helper (../../../src/services/hasOwn.ts,
+ * tested in hasOwn.test.ts) answers the same question without it.
+ */
+describe('a browser without Object.hasOwn (quality-2)', () => {
+  /** Runs `work` as such a browser would: the built-in is gone for its duration. */
+  function withoutTheBuiltIn<T>(work: () => T): T {
+    const builtIn = Object.getOwnPropertyDescriptor(Object, 'hasOwn');
+    Reflect.deleteProperty(Object, 'hasOwn');
+    try {
+      return work();
+    } finally {
+      if (builtIn) Object.defineProperty(Object, 'hasOwn', builtIn);
+    }
+  }
+
+  it('really is without it inside the helper, and has it back afterwards', () => {
+    expect(withoutTheBuiltIn(() => typeof (Object as { hasOwn?: unknown }).hasOwn)).toBe('undefined');
+    expect(typeof Object.hasOwn).toBe('function');
+  });
+
+  it('still starts: the cached file, an enabled experiment and a remembered arm are all read', () => {
+    const store = storeWith({
+      tunables: { 'hint.steps': 5, constructor: 'x', 'no.such': 1 },
+      experiments: { juice: { enabled: true, weights: { full: 0, minimal: 1, toString: 9 } }, hasOwnProperty: { enabled: true } },
+    });
+    const config = withoutTheBuiltIn(() => createRemoteConfig({ store, playerId: 'p', sticky: { juice: 'full', gone: 'x' }, url: '', experiments: [juice] }));
+    expect(config.tunables.hint.steps).toBe(5);
+    // The remembered arm has weight zero now, so the player moves to the one that is left.
+    expect(config.variants).toEqual({ juice: 'minimal' });
+    expect(config.tunables.juice).toBe('minimal');
+    expect(config.assignments).toEqual({ juice: 'minimal' });
+  });
+
+  it('still validates a fetched file and a map of overrides', () => {
+    const file = withoutTheBuiltIn(() =>
+      parseRemoteFile(JSON.parse('{"tunables":{"juice":"minimal","__proto__":{"polluted":true}},"experiments":{"juice":{"weights":{"full":3}}}}'), [juice]),
+    );
+    expect(file).toEqual({ tunables: { juice: 'minimal' }, experiments: { juice: { weights: { full: 3 } } } });
+    expect(withoutTheBuiltIn(() => validOverrides({ 'hint.steps': 2, valueOf: 1 }))).toEqual({ 'hint.steps': 2 });
+  });
+});
+
+describe('where the old-browser fix is wired in (quality-2)', () => {
+  /** Every TypeScript file under a folder of src, by path. */
+  function filesUnder(folder: string): string[] {
+    return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+      const path = `${folder}/${entry.name}`;
+      if (entry.isDirectory()) return filesUnder(path);
+      return entry.name.endsWith('.ts') ? [path] : [];
+    });
+  }
+
+  const BUILT_IN = /Object\s*\.\s*hasOwn\b(?!Property)/g;
+
+  it('the four places of the remote config ask the helper', () => {
+    const code = codeOf(sourceOf('src/services/remoteConfig.ts'));
+    expect(code).toMatch(/import \{ hasOwn \} from '\.\/hasOwn';/);
+    expect(countOf(code, /(?<![.\w])hasOwn\(/g)).toBe(4);
+    expect(countOf(code, BUILT_IN)).toBe(0);
+  });
+
+  it('no file of the engine, the rules, the remote config or the helper calls the built-in', () => {
+    // src/services/analytics/gameanalytics.ts has the fifth call; it runs only once statistics are loaded.
+    const files = [...filesUnder('src/game'), ...filesUnder('src/core'), 'src/services/remoteConfig.ts', 'src/services/hasOwn.ts'];
+    expect(files.length).toBeGreaterThan(40);
+    for (const file of files) expect(countOf(codeOf(sourceOf(file)), BUILT_IN), file).toBe(0);
   });
 });

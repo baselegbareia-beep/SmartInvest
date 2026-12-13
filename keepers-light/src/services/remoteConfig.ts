@@ -4,6 +4,7 @@ import { GAME } from '../config/game';
 import { DEFAULT_TUNABLES } from '../config/tunables';
 import type { Tunables } from '../config/tunables';
 import type { KeyValueStore, RemoteConfig } from '../contracts/services';
+import { hasOwn } from './hasOwn';
 
 /**
  * Tunables and experiments for one session.
@@ -97,7 +98,7 @@ export function validOverrides(overrides: unknown): Record<string, string | numb
   const valid: Record<string, string | number | boolean> = {};
   if (!isRecord(overrides)) return valid;
   for (const [path, value] of Object.entries(overrides)) {
-    const rule = Object.hasOwn(TUNABLE_RULES, path) ? TUNABLE_RULES[path] : undefined;
+    const rule = hasOwn(TUNABLE_RULES, path) ? TUNABLE_RULES[path] : undefined;
     if (rule && accepts(rule, value)) valid[path] = value as string | number | boolean;
   }
   return valid;
@@ -189,14 +190,14 @@ export function parseRemoteFile(raw: unknown, experiments: readonly Experiment[]
   const file: RemoteFile = { tunables: validOverrides(raw.tunables), experiments: {} };
   const remoteExperiments = raw.experiments ?? {};
   for (const experiment of experiments) {
-    const entry = Object.hasOwn(remoteExperiments, experiment.key) ? remoteExperiments[experiment.key] : undefined;
+    const entry = hasOwn(remoteExperiments, experiment.key) ? remoteExperiments[experiment.key] : undefined;
     if (!isRecord(entry)) continue;
     const parsed: RemoteExperiment = {};
     if (typeof entry.enabled === 'boolean') parsed.enabled = entry.enabled;
     if (isRecord(entry.weights)) {
       const weights: Record<string, number> = {};
       for (const variant of experiment.variants) {
-        const weight = Object.hasOwn(entry.weights, variant.name) ? entry.weights[variant.name] : undefined;
+        const weight = hasOwn(entry.weights, variant.name) ? entry.weights[variant.name] : undefined;
         if (typeof weight === 'number' && Number.isFinite(weight) && weight >= 0) weights[variant.name] = weight;
       }
       if (Object.keys(weights).length > 0) parsed.weights = weights;
@@ -259,7 +260,7 @@ export function createRemoteConfig(deps: RemoteConfigDeps): RemoteConfigService 
 
   for (const definition of experiments) {
     const experiment = withRemote(definition, cached?.experiments[definition.key]);
-    const remembered = Object.hasOwn(deps.sticky, experiment.key) ? deps.sticky[experiment.key] : undefined;
+    const remembered = hasOwn(deps.sticky, experiment.key) ? deps.sticky[experiment.key] : undefined;
     const rememberedVariant = experiment.variants.find((variant) => variant.name === remembered);
 
     if (!experiment.enabled) {

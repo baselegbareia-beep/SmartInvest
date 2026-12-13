@@ -12,6 +12,7 @@ import { solve } from '../../../src/core/solver';
 import type { Level } from '../../../src/core/types';
 import dailiesFile from '../../../src/data/dailies.json';
 import packFile from '../../../src/data/first-nights.json';
+import { eyeLines, walksOf } from './lines';
 
 const NIGHTS = (dailiesFile as DailiesFile).nights;
 const VERSIONS = (dailiesFile as DailiesFile).versions;
@@ -332,13 +333,100 @@ describe('src/data/first-nights.json', () => {
     expect(walks).toBe(8);
   });
 
-  it('board 2 is a forgiving 4x4 island with two lanterns', () => {
+  /**
+   * Review finding playtest-1 (results/review-playtest.md). Board 2 is shown with no button and no
+   * caption, before Undo has been taught. On the board it replaces, the line a newcomer's eye draws
+   * (onto the lantern under the keeper, across to the other one) could never be finished, one of
+   * the two first steps led to a single solution, and a walker taking any legal step finished 31
+   * times in 100. The measurements are in ./lines.ts.
+   */
+  describe('board 2 cannot be lost either, and still looks like an island', () => {
     const level = pack[1]!;
-    expect([level.w, level.h]).toEqual([4, 4]);
-    expect(tiles(level)).toBeGreaterThanOrEqual(12);
-    expect(tiles(level)).toBeLessThanOrEqual(16);
-    expect(level.lanterns).toHaveLength(2);
-    expect(level.grade.casualWins).toBeGreaterThanOrEqual(150);
+    const walks = walksOf(level);
+    const eye = eyeLines(level);
+
+    it('is a 4x4 island of at least 12 tiles with two lanterns', () => {
+      expect([level.w, level.h]).toEqual([4, 4]);
+      expect(tiles(level)).toBeGreaterThanOrEqual(12);
+      expect(tiles(level)).toBeLessThanOrEqual(16);
+      expect(level.lanterns).toHaveLength(2);
+    });
+
+    it('every legal first step begins a solution', () => {
+      expect(walks.firstSteps.length).toBeGreaterThanOrEqual(2);
+      expect(walks.finishableFirstSteps).toEqual(walks.firstSteps);
+    });
+
+    it('every line of the eye begins a solution: to a lantern by a shortest way, on to the other, in both orders', () => {
+      expect(eye.lines.length).toBeGreaterThanOrEqual(2);
+      for (const line of eye.lines) {
+        expect(walks.canBeFinished(line), line.join(',')).toBe(true);
+        // Each really is such a line: it starts at the keeper and lights both lanterns.
+        expect(line[0]).toBe(level.start);
+        for (const lantern of level.lanterns) expect(line, line.join(',')).toContain(lantern);
+      }
+    });
+
+    it('every walk finishes, so a walker who takes any legal step lights it every time', () => {
+      expect(walks.ends).toBe(walks.solutions);
+      expect(walks.randomSuccess).toBe(1);
+      expect(walks.solutions).toBe(level.grade.solutions);
+      expect(level.grade.casualWins).toBe(level.grade.playouts);
+    });
+
+    it('the reference line, which the ghost traces on the untouched board, is a line of the eye to the nearer lantern first', () => {
+      const [first, second] = level.lanterns as [number, number];
+      const near = eye.distance[0]! < eye.distance[1]! ? first : second;
+      const far = near === first ? second : first;
+      // One lantern is plainly the nearer one, so "the nearer lantern first" names one order.
+      expect(eye.distance[0]).not.toBe(eye.distance[1]);
+      const followed = eye.lines.filter((line) => line.every((cell, i) => level.solution[i] === cell));
+      expect(followed).toHaveLength(1);
+      expect(followed[0]!.indexOf(near)).toBeLessThan(followed[0]!.indexOf(far));
+      expect(followed[0]!.indexOf(near)).toBe(Math.min(...eye.distance));
+    });
+
+    it('is an island and not a corridor: most tiles lie in a 2x2 block of land, and the keeper has land beside it in its row and its column', () => {
+      const board = new Board(level);
+      const inBlock = new Set<number>();
+      for (let y = 0; y < level.h - 1; y++) {
+        for (let x = 0; x < level.w - 1; x++) {
+          const block = [y * level.w + x, y * level.w + x + 1, (y + 1) * level.w + x, (y + 1) * level.w + x + 1];
+          if (block.every((cell) => board.land[cell] === 1)) for (const cell of block) inBlock.add(cell);
+        }
+      }
+      expect(inBlock.size * 2).toBeGreaterThan(tiles(level));
+      const [north, east, south, west] = [0, 1, 2, 3].map((dir) => board.neighbours[level.start * 4 + dir]!);
+      expect(Math.max(east!, west!)).toBeGreaterThanOrEqual(0);
+      expect(Math.max(north!, south!)).toBeGreaterThanOrEqual(0);
+    });
+  });
+
+  it('the measurements see what was wrong with the board that board 2 replaces', () => {
+    const old = unpackLevel({ id: 'ftue-2', w: 4, h: 4, rows: ['....', 'K~~.', 'o..o', '....'], sol: 'NEEESSSWNWSWN', seed: 9, grade: [0, 12, 176, 200, 5, 0, 9] });
+    const walks = walksOf(old);
+    expect([walks.solutions, walks.ends]).toEqual([5, 28]);
+    expect(walks.randomSuccess).toBe(0.3125);
+    expect(walks.finishableFirstSteps).toEqual(walks.firstSteps);
+    // The one line of the eye: down onto the lantern, across to the other. Nothing finishes it.
+    expect(eyeLines(old).lines).toEqual([[4, 8, 9, 10, 11]]);
+    expect(walks.canBeFinished([4, 8, 9, 10, 11])).toBe(false);
+    expect(walks.canBeFinished([4, 8])).toBe(true);
+    expect(walks.canBeFinished([4, 8, 9])).toBe(false);
+  });
+
+  it('board 1 and board 3 by the same measurements: one cannot be lost, the other keeps its tempting dead end', () => {
+    const first = walksOf(pack[0]!);
+    expect([first.solutions, first.ends, first.randomSuccess]).toEqual([8, 8, 1]);
+    expect(first.finishableFirstSteps).toEqual(first.firstSteps);
+
+    const third = walksOf(pack[2]!);
+    expect([third.solutions, third.ends]).toEqual([2, 88]);
+    expect(third.finishableFirstSteps).toHaveLength(1);
+    expect(third.firstSteps).toHaveLength(2);
+    expect(third.randomSuccess).toBeLessThan(0.05);
+    // Every line of the eye on board 3 runs into the dead end: that is the lesson, and it has Undo and a caption.
+    for (const line of eyeLines(pack[2]!).lines) expect(third.canBeFinished(line), line.join(',')).toBe(false);
   });
 
   it('board 3 has a tempting dead end: a mistake is likely, and the board is still small', () => {
@@ -389,11 +477,11 @@ describe('src/data/first-nights.json', () => {
     expect(TIERS.indexOf(tiers[tiers.length - 1]!)).toBe(0);
   });
 
-  it('only board 1 cannot be lost: the casual walker, run again, loses every other board sometimes, and boards 4 to 20 at least one time in ten', () => {
+  it('only boards 1 and 2 cannot be lost: the casual walker, run again, loses every other board sometimes, and boards 4 to 20 at least one time in ten', () => {
     const wins = pack.map((level) => casualWins(level));
     pack.forEach((level, i) => expect(wins[i], level.id).toBe(level.grade.casualWins));
-    expect(wins[0]).toBe(200);
-    pack.slice(1).forEach((level, i) => expect(wins[i + 1], level.id).toBeLessThan(200));
+    expect(wins.slice(0, 2)).toEqual([200, 200]);
+    pack.slice(2).forEach((level, i) => expect(wins[i + 2], level.id).toBeLessThan(200));
     pack.slice(3).forEach((level, i) => expect(wins[i + 3], level.id).toBeLessThanOrEqual(MAX_CASUAL_WINS));
     // The three breathers (boards 10, 15 and 20) are a rest, not a corridor: won six to nine times in ten.
     for (const board of [10, 15, 20]) {
