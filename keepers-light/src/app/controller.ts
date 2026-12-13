@@ -105,6 +105,8 @@ const DEBUG_REFRESH_MS = 1_000;
 /** A Night Watch board that takes longer than this to arrive gets a quiet caption. */
 const WATCH_WAIT_CAPTION_MS = 150;
 const FTUE_BOARDS = 3;
+/** Until this many dailies are lit, a hard daily says before its first move that it is one. */
+const NEWCOMER_DAILIES = 3;
 const ERROR_MESSAGE_MAX = 120;
 /** A page stuck in an error loop must not flood the event log. */
 const MAX_ERRORS_PER_SESSION = 20;
@@ -461,8 +463,20 @@ export function createApp(deps: AppDeps): App {
       control('hint', CONTROLS.hint),
       ...(slot.mode === 'watch' ? [control('skip_watch', CONTROLS.skip, 'quiet')] : []),
     ];
-    const caption = slot.caption ?? (stuck ? { text: CAPTIONS.stuck, tone: 'notice' as const } : NO_CAPTION);
+    const caption = slot.caption ?? (stuck ? { text: CAPTIONS.stuck, tone: 'notice' as const } : openingCaption(slot, atKeeper));
     return { ...base, caption, controls };
+  }
+
+  /**
+   * The puzzle is the same for everyone, so a player who arrives at a weekend meets the hardest
+   * islands of the week straight after the first night. They are told so, once the board is in
+   * front of them and before they draw: honest, and a reminder that help costs nothing.
+   */
+  function openingCaption(slot: Slot, atKeeper: boolean): Caption {
+    if (slot.mode !== 'daily' || !atKeeper) return NO_CAPTION;
+    const tier = slot.run.level.grade.tier;
+    if (tier !== 'hard' && tier !== 'expert') return NO_CAPTION;
+    return Object.keys(save.daily.results).length < NEWCOMER_DAILIES ? { text: CAPTIONS.hardNight, tone: 'calm' } : NO_CAPTION;
   }
 
   // --- Toasts ----------------------------------------------------------------------------------------

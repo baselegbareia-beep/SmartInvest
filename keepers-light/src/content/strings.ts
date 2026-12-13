@@ -106,6 +106,8 @@ export const CAPTIONS = {
     must === null ? 'A bridge is crossed straight on, end to end.' : `A bridge is crossed straight on. From here the line goes ${WAYS[must]}.`,
   bridgeSide: 'A bridge can only be stepped onto from one of its ends.',
   fog: 'Fog. Light the lantern beside it first.',
+  /** Under a hard daily before its first move, while the player is still new to the game. */
+  hardNight: "This is one of the week's harder islands. Undo and hints are always free.",
   hintForward: 'Follow the glow.',
   hintStepBack: 'This line cannot be finished from here. Step back to the marked tile.',
   loadingWatch: 'Charting the next island.',

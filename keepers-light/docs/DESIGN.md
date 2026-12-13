@@ -65,7 +65,11 @@ dozen tiles later. It is feedback after the move, never advice before it.
 | runtime generator | Night Watch from its 18th board on (after the 17 pack boards), and friend challenges | Generated in a Web Worker one board ahead, so the next board is always instant; on the main thread where workers are refused. |
 
 **Calendar.** Night `n` = whole UTC days since `GAME.launchEpochUtcMs` + 1. The launch day is a
-Monday. Difficulty by UTC weekday: Monday easiest, Sunday hardest.
+Monday. Difficulty by UTC weekday: Monday easiest, Sunday hardest. A player who arrives at a
+weekend therefore meets the hardest islands straight after the first night; the puzzle stays the
+same for everyone, so until three dailies are lit a `hard` or `expert` night says so under the
+board before the first move ("This is one of the week's harder islands. Undo and hints are
+always free.").
 
 **Mechanics over time (decided here).** The daily puzzle is identical for everyone, so mechanics
 arrive by calendar: nights 1-7 base rules, mirrors from night 8, fog from night 15, bridges from

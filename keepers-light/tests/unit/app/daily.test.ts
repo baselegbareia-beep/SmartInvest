@@ -4,7 +4,8 @@ import { PAGES } from '../../../src/content/journal';
 import { CAPTIONS, DAILY_DONE, TOASTS, TONIGHT as TONIGHT_TEXT } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
 import { nightStartMs } from '../../../src/meta/calendar';
-import { createWorld, mirrorFogBoard, POND_STUCK, TONIGHT, veteran, type World } from './helpers';
+import type { Level } from '../../../src/core/types';
+import { createWorld, mirrorFogBoard, pondBoard, POND_STUCK, TONIGHT, veteran, type World } from './helpers';
 
 /** A lit daily for `night`, as recordDaily would have stored it. */
 function litNight(save: SaveData, night: number): void {
@@ -51,6 +52,23 @@ describe("tonight's puzzle", () => {
     ]);
     expect(world.view.board).toMatchObject({ entrance: 'first', review: false, ghost: null, rare: null });
     expect(world.analytics.names()).toEqual(['load_time', 'session_start']);
+  });
+
+  it('tells a newcomer that a hard night is hard, before the first move only, and not a regular', () => {
+    const hard = (world: { levels: { dailies: Record<number, Level> } }): void => {
+      const board = pondBoard(`daily-${TONIGHT}`);
+      world.levels.dailies[TONIGHT] = { ...board, grade: { ...board.grade, tier: 'hard' } };
+    };
+    const newcomer = start(veteran, { prepare: hard });
+    expect(newcomer.state().play.caption).toEqual({ text: CAPTIONS.hardNight, tone: 'calm' });
+    newcomer.view.play([0]);
+    expect(newcomer.state().play.caption).toEqual({ text: '', tone: 'calm' });
+
+    const settled = start(regular(3), { prepare: hard });
+    expect(settled.state().play.caption).toEqual({ text: '', tone: 'calm' });
+
+    const easyNight = start();
+    expect(easyNight.state().play.caption).toEqual({ text: '', tone: 'calm' });
   });
 
   it('counts as the line grows, saves it, and a reload brings it back', () => {
