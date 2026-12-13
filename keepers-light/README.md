@@ -95,6 +95,16 @@ gets the control. Switch one on through the remote config file:
 A player's variant is a stable hash of a random local id and the experiment key, kept in the
 save; every event carries the variants, and `experiment_exposure` fires once per session.
 
+The remote file tunes within bounds and can never cross a player-first rule: a value outside its
+bounds is dropped, not clamped (the list is in `docs/DESIGN.md`, section 8). It applies from the
+player's next session, never in the middle of one.
+
+**Difficulty.** The daily puzzle cannot be tuned remotely, by design: it is stored and identical
+for everyone. `watch.curve` (`saw` or `linear`) is the one remote difficulty setting of this
+build. Box sizes, the wanted difficulty of each step and the length of a Night Watch lap are
+constants in `src/core/recipes.ts`: changing them changes generated boards, so it needs a release
+and the procedure in `CLAUDE.md` ("Changing the generator").
+
 ## Where things are
 
 ```
@@ -122,8 +132,10 @@ tests/unit    vitest          tests/e2e   Playwright
   the last, and leaves nothing to license. `src/services/sfx.ts` is the only file to change if
   samples are wanted later (log each file in `LICENSES.md`).
 - **Nothing is sold.** The plan defers monetisation until the retention gates are met.
-- **One chapter is written** (a prologue and 28 pages). After night 28 the puzzles go on and the
-  journal says that the next chapter is not written yet.
+- **One chapter is written** (a prologue and 28 pages). After the 28th lit daily the puzzles, the
+  stars and the streak go on, every house is lit and the journal says that the next chapter is
+  not written yet. A player who starts in launch week gets there four weeks after launch, so
+  chapter two has a date (launch checklist, item 9).
 - **No server**: no accounts, no cloud save, no global leaderboard. Sharing is a text and a link.
 
 ## Launch checklist
@@ -132,7 +144,8 @@ tests/unit    vitest          tests/e2e   Playwright
    `npm run gen:dailies`: after the epoch has moved, `--check` and `--extend` refuse the file until
    that run has rewritten its header).
 2. Create the analytics projects, put the keys in the host's build variables, and check that the
-   27 planned events arrive (the debug panel shows what is sent).
+   events arrive (the plan's 27 and four more, all declared in `src/contracts/events.ts`; the
+   debug panel shows what is sent). In the PostHog project switch on "Discard client IP data".
 3. Host the remote config JSON (any static host) and set `VITE_REMOTE_CONFIG_URL`.
 4. `npm run typecheck && npm test && npm run test:e2e && npm run build && npm run size`.
 5. Try the build on a cheap Android phone and an iPhone: first board in under three seconds,
@@ -143,3 +156,6 @@ tests/unit    vitest          tests/e2e   Playwright
 7. itch.io: upload the zipped `dist-artifact/` as an HTML5 game, portrait, 390 x 844 or "mobile friendly".
 8. Decision gates from the plan (organic players): continue if D1 >= 28% and D7 >= 7%; change
    direction if D1 < 15% after two rounds of improvement.
+9. Before the end of the fourth week after launch: chapter two (28 pages and their longer texts in
+   `src/content/journal.ts`, and what a lit daily lights once every house is lit). Until then a
+   lit daily after the 28th gives stars and the streak only.
