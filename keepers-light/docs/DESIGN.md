@@ -143,7 +143,11 @@ A way on stays on the board for 4 s or until the next step. A step-back mark (th
 to go back to, the dimmed tail, the framed tiles to take from there) has no clock: it stays until
 the head is back on the marked tile, or the line grows, or the board is restarted or replaced. An
 Undo that stops short of the marked tile leaves the mark in place with a shorter tail
-(`src/game/board/hintLife.ts`); the caption that goes with the mark lives exactly as long.
+(`src/game/board/hintLife.ts`); the caption that goes with the mark lives exactly as long. A
+return to the board's tab is not a replacement: while the run is still being played and the line
+is still past the marked tile, the app hands the mark back with the board (`BoardOptions.hint`),
+the board draws it again from the line as it is now (a tail an Undo had shortened comes back
+short), and its caption stays; nothing is counted or said again. A way on never comes back.
 
 **Night Watch curve.** `saw`: laps of five boards: three easy, one hard, then a breather. The
 three easy boards all want `easy`: the first is the lightest (the smallest island of the three,
@@ -520,7 +524,12 @@ syntax error: the browser is older than the bundle), or the browser knows no mod
 needs a newer browser than this one. Your progress is not affected." The note covers the page
 and goes by itself as soon as the game has drawn into `#app`; the note about a missing style
 sheet stays. A refused outside script, an error in code that is not a file of the game, or a file
-blocked after the game has started, shows nothing. The inline script is written in old JavaScript
+blocked after the game has started, shows nothing. A file of the game is a file from the page's own
+directory other than the page itself: code without a file of its own (an inline script, `eval`, a
+timer given a string, as a browser extension or the page's host adds), which browsers report with
+no address or with the page's, is never the game's. A `DOMException` named `SyntaxError` (a
+selector the browser refused) is never the too-old case: from a file of the game it is
+`BOOT.failed`. The inline script is written in old JavaScript
 on purpose: it has to run where the game cannot. If `boot()` in `src/main.ts` throws after the game
 has drawn into `#app`, the game's own note takes the place of the page's, with its words (the
 too-old sentence stays the too-old sentence, otherwise `BOOT.failed`) and the same style text; the
