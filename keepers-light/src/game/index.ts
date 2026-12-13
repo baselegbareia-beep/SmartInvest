@@ -71,6 +71,9 @@ export const createGameView: CreateGameView = (parent, deps) => {
     parent,
     backgroundColor: cssColor(PALETTE.sea),
     banner: false,
+    // The engine would call window.focus() at boot: a framed page may not take focus before the
+    // player has touched it, and the browser logs the refusal as an error. A tap focuses the frame anyway.
+    autoFocus: false,
     disableContextMenu: true,
     audio: { noAudio: true },
     input: { keyboard: false, gamepad: false },
