@@ -16,6 +16,7 @@
     "test:e2e": "playwright test",
     "gen:dailies": "tsx scripts/gen-dailies.ts",
     "gen:pack": "tsx scripts/gen-pack.ts",
+    "gen:licences": "node scripts/gen-licences.mjs",
     "size": "node scripts/check-size.mjs"
   },
   "dependencies": {

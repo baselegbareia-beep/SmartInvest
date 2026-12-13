@@ -1,7 +1,7 @@
 /**
  * The few numbers behind the board's feedback that are worth getting exactly right, kept apart
- * from Phaser so they can be unit-tested: how many particles a win may throw, and when the sounds
- * of a fast swipe are played.
+ * from Phaser so they can be unit-tested: how many particles a win may throw, when the sounds of a
+ * fast swipe are played, and the shape of the win's warm wash.
  */
 
 /** Most particles alive on the board at once, the win's bursts included. */
@@ -37,4 +37,42 @@ export function cueTime(now: number, batch: number, lastAt: number | null): numb
   const wanted = now + Math.max(0, batch) * STAGGER_MS;
   const afterLast = lastAt === null ? wanted : Math.max(wanted, lastAt + STAGGER_MS);
   return Math.min(now + STAGGER_MAX_MS, afterLast);
+}
+
+/** The win's warm wash takes this long on one tile, and reaches each ring of tiles this much later than the one before. */
+export const WASH_MS = 460;
+export const WASH_RING_MS = 70;
+/** At its brightest a tile is this much warmer than it ends up, and never warmer than the cap. */
+const WASH_FLASH = 0.34;
+const WASH_CAP = 0.72;
+/** A tile swells to this many times its size as the wash passes. */
+const WASH_SWELL = 1.06;
+
+/** The part of a tween's config that shapes the wash on one tile. */
+export interface WashTween {
+  alpha: [number, number, number];
+  scale: [number, number, number];
+  interpolation: 'linear';
+  duration: number;
+  ease: 'Sine.easeOut';
+}
+
+/**
+ * The wash on one tile: its warmth goes from `from` up to a flash and settles at `target` while the
+ * tile swells a little and comes back. One rise and one fall: a single soft swell, quick up (a
+ * third of the time, with this ease) and slow down.
+ *
+ * The values are lists, and Phaser walks a list only when the config names an `interpolation`.
+ * Without one it tweens from the first value straight to the last, and the flash and the swell
+ * are never seen.
+ */
+export function washTween(from: number, target: number): WashTween {
+  const peak = Math.max(from, target, Math.min(WASH_CAP, target + WASH_FLASH));
+  return {
+    alpha: [from, peak, target],
+    scale: [1, WASH_SWELL, 1],
+    interpolation: 'linear',
+    duration: WASH_MS,
+    ease: 'Sine.easeOut',
+  };
 }

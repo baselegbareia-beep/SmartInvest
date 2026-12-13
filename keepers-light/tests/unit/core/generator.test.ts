@@ -3,7 +3,7 @@ import type { Mechanic } from '../../../src/config/game';
 import type { WatchKey } from '../../../src/contracts/levels';
 import { packLevel } from '../../../src/core/codec';
 import { gradeLevel, PLAYOUTS, tierOf, TIERS } from '../../../src/core/difficulty';
-import { generateCandidate, generateLevel, mechanicMatters, withoutMechanic } from '../../../src/core/generator';
+import { generateCandidate, generateLevel, generateLevelSteps, mechanicMatters, withoutMechanic } from '../../../src/core/generator';
 import { dailyRecipe, dailySeed, landTarget, MAX_CASUAL_WINS, mechanicsFromMask, watchRecipe, watchSeed, type Recipe } from '../../../src/core/recipes';
 import { axisOf, isSolution, mechanicsOf, mirrorFor } from '../../../src/core/rules';
 import { solve } from '../../../src/core/solver';
@@ -302,12 +302,15 @@ const PINNED_DAILIES: Record<number, number> = {
 };
 
 const PINNED_WATCH: [WatchKey, number][] = [
-  [{ seedBase: 1, index: 17, mechanics: [], curve: 'saw' }, 161784152],
-  [{ seedBase: 0xcafef00d, index: 41, mechanics: ['mirror', 'bridge'], curve: 'saw' }, 233875088],
-  [{ seedBase: 0xcafef00d, index: 45, mechanics: ['mirror', 'fog', 'bridge'], curve: 'saw' }, 64011813],
+  [{ seedBase: 1, index: 17, mechanics: [], curve: 'saw' }, 2436430728],
+  [{ seedBase: 0xcafef00d, index: 19, mechanics: ['mirror', 'fog', 'bridge'], curve: 'saw' }, 634437924],
+  [{ seedBase: 20261207, index: 20, mechanics: [], curve: 'saw' }, 930518239],
+  [{ seedBase: 20261207, index: 35, mechanics: ['fog'], curve: 'saw' }, 1263623499],
+  [{ seedBase: 0xcafef00d, index: 41, mechanics: ['mirror', 'bridge'], curve: 'saw' }, 451338402],
+  [{ seedBase: 0xcafef00d, index: 45, mechanics: ['mirror', 'fog', 'bridge'], curve: 'saw' }, 1021582426],
   [{ seedBase: 20261207, index: 30, mechanics: ['fog'], curve: 'linear' }, 3652392645],
   [{ seedBase: 0xffffffff, index: 1000, mechanics: ['mirror', 'fog', 'bridge'], curve: 'linear' }, 2023046933],
-  [{ seedBase: 7, index: 123456, mechanics: ['bridge'], curve: 'saw' }, 3798346399],
+  [{ seedBase: 7, index: 123456, mechanics: ['bridge'], curve: 'saw' }, 2102812687],
 ];
 
 describe('when a recipe cannot be met', () => {
@@ -371,25 +374,31 @@ interface Judged {
   idle: number;
 }
 
-/** Every attempt of a recipe that yields a board, judged from the public pieces alone, in attempt order. */
+/** One attempt of a recipe, judged from the public pieces alone; null when the attempt yields no board. */
+function judgedAttempt(recipe: Recipe, seed: number, attempt: number, id: string): Judged | null {
+  const level = generateCandidate(recipe, seed, attempt, id);
+  if (!level) return null;
+  const tier = TIERS.indexOf(level.grade.tier);
+  const miss = Math.min(...recipe.tiers.map((want) => Math.abs(TIERS.indexOf(want) - tier)));
+  const idle = mechanicsOf(level).filter((mechanic) => !mechanicMatters(level, mechanic)).length;
+  const exact =
+    level.lanterns.length === recipe.lanterns && level.mirrors.length === recipe.mirrors && level.bridges.length === recipe.bridges && level.fog.length === recipe.fog;
+  return {
+    level,
+    broken: recipe.strict && (!exact || idle > 0) ? 1 : 0,
+    corridor: recipe.maxWins !== undefined && level.grade.casualWins > recipe.maxWins ? 1 : 0,
+    miss,
+    rank: miss === 0 ? recipe.tiers.indexOf(level.grade.tier) : recipe.tiers.length,
+    idle,
+  };
+}
+
+/** Every attempt of a recipe that yields a board, in attempt order. */
 function judgedAttempts(recipe: Recipe, seed: number, id: string): Judged[] {
   const judged: Judged[] = [];
   for (let attempt = 0; attempt < recipe.attempts; attempt++) {
-    const level = generateCandidate(recipe, seed, attempt, id);
-    if (!level) continue;
-    const tier = TIERS.indexOf(level.grade.tier);
-    const miss = Math.min(...recipe.tiers.map((want) => Math.abs(TIERS.indexOf(want) - tier)));
-    const idle = mechanicsOf(level).filter((mechanic) => !mechanicMatters(level, mechanic)).length;
-    const exact =
-      level.lanterns.length === recipe.lanterns && level.mirrors.length === recipe.mirrors && level.bridges.length === recipe.bridges && level.fog.length === recipe.fog;
-    judged.push({
-      level,
-      broken: recipe.strict && (!exact || idle > 0) ? 1 : 0,
-      corridor: recipe.maxWins !== undefined && level.grade.casualWins > recipe.maxWins ? 1 : 0,
-      miss,
-      rank: miss === 0 ? recipe.tiers.indexOf(level.grade.tier) : recipe.tiers.length,
-      idle,
-    });
+    const next = judgedAttempt(recipe, seed, attempt, id);
+    if (next) judged.push(next);
   }
   return judged;
 }
@@ -404,6 +413,102 @@ function bestOf(judged: readonly Judged[]): Judged {
     return at >= 0 && a[at]! < b[at]! ? next : best;
   });
 }
+
+/**
+ * generateLevel written again from its documentation and the public pieces alone: every attempt is
+ * graded in full (generateCandidate runs all 200 playouts and counts the solutions), the best is
+ * kept in the documented order, and it is returned once its tier is allowed.
+ */
+function aimedByTheBook(recipe: Recipe, seed: number, id: string): Level | null {
+  const perTier = recipe.tierPatience ?? 2;
+  const key = (j: Judged): number[] => [j.broken, j.corridor, j.miss, j.rank, j.idle];
+  let best: Judged | null = null;
+  for (let attempt = 0; attempt < recipe.attempts; attempt++) {
+    const next = judgedAttempt(recipe, seed, attempt, id);
+    if (next !== null && (best === null || bestOf([best, next]) === next)) best = next;
+    if (best !== null && key(best).slice(0, 3).every((value) => value === 0)) {
+      const allowed = 1 + Math.floor((attempt + 1) / perTier);
+      if (best.rank < allowed && (best.idle === 0 || attempt + 1 >= Math.ceil(recipe.attempts / 2))) return best.level;
+    }
+  }
+  return best === null ? null : best.level;
+}
+
+describe('holding a tier out (Recipe.tierPatience) and the walker cut short', () => {
+  /** An open 5x5 island, base rules: about one attempt in seven is hard, most are medium. */
+  const quick: Recipe = { w: 5, h: 5, coverage: 86, lanterns: 4, mirrors: 0, bridges: 0, fog: 0, tiers: ['hard', 'medium'], attempts: 48, maxWins: MAX_CASUAL_WINS };
+  const held: Recipe = { ...quick, tierPatience: quick.attempts };
+  const SEEDS = Array.from({ length: 60 }, (_, i) => 500 + i);
+
+  it('without it the second tier is taken after two attempts, so a peak is medium more often than hard', () => {
+    const tiers = SEEDS.map((seed) => generateLevel(quick, seed, 'quick').grade.tier);
+    expect(tiers.every((tier) => tier === 'hard' || tier === 'medium')).toBe(true);
+    expect(tiers.filter((tier) => tier === 'hard').length).toBeLessThan(SEEDS.length / 2);
+  });
+
+  it('with it set to the attempts, the first tier is what comes back whenever any attempt gives it', () => {
+    let hard = 0;
+    let wentPastAMedium = 0;
+    for (const seed of SEEDS) {
+      // The attempts up to and including the first hard board; all of them when there is none.
+      const judged: Judged[] = [];
+      let firstHard: Judged | null = null;
+      for (let attempt = 0; attempt < held.attempts && firstHard === null; attempt++) {
+        const next = judgedAttempt(held, seed, attempt, 'held');
+        if (next === null) continue;
+        judged.push(next);
+        if (next.miss === 0 && next.rank === 0) firstHard = next;
+      }
+      const level = generateLevel(held, seed, 'held');
+      if (firstHard) {
+        expect(level, `seed ${seed}`).toEqual(firstHard.level);
+        hard++;
+        if (judged.some((j) => j.rank === 1)) wentPastAMedium++;
+      } else {
+        expect(level, `seed ${seed}`).toEqual(bestOf(judged).level);
+        expect(level.grade.tier, `seed ${seed}`).toBe('medium');
+      }
+    }
+    expect(hard).toBeGreaterThanOrEqual(SEEDS.length - 1);
+    expect(wentPastAMedium).toBeGreaterThan(SEEDS.length / 3);
+  });
+
+  it('when the attempts run out before the first tier turns up, the second is kept, never a tier nobody asked for', () => {
+    // Four attempts are rarely enough for a hard board here.
+    const short: Recipe = { ...held, attempts: 4, tierPatience: 4 };
+    let medium = 0;
+    for (const seed of SEEDS) {
+      const judged = judgedAttempts(short, seed, 'short');
+      const level = generateLevel(short, seed, 'short');
+      expect(level, `seed ${seed}`).toEqual((judged.find((j) => j.miss === 0 && j.rank === 0) ?? bestOf(judged)).level);
+      if (judged.some((j) => j.miss === 0)) expect(['hard', 'medium'], `seed ${seed}`).toContain(level.grade.tier);
+      if (level.grade.tier === 'medium') medium++;
+    }
+    expect(medium).toBeGreaterThan(SEEDS.length / 4);
+  });
+
+  it('cutting the walker short saves about a third of the pieces where most attempts are thrown away', () => {
+    let pieces = 0;
+    for (const seed of SEEDS) {
+      const steps = generateLevelSteps(held, seed, 'held');
+      do pieces++;
+      while (!steps.next().done);
+    }
+    // Measured: 8,770 pieces for these sixty boards; 13,249 when every attempt runs all 200 playouts.
+    expect(pieces).toBeLessThan(10_000);
+  });
+
+  it('cutting the walker short changes no board: every kind of recipe gives what grading every attempt in full gives', () => {
+    const cases: [string, Recipe, number][] = [];
+    for (const night of [1, 4, 7, 8, 15, 22, 33, 34, 35, 61, 97, 412]) cases.push([`daily-${night}`, dailyRecipe(night), dailySeed(night)]);
+    for (let i = 0; i < 40; i++) {
+      const key: WatchKey = { seedBase: 0xa11ce000 + i * 7919, index: 17 + ((i * 7) % 50), mechanics: mechanicsFromMask(i % 8), curve: i % 4 === 3 ? 'linear' : 'saw' };
+      cases.push([`watch-${i}`, watchRecipe(key), watchSeed(key)]);
+    }
+    for (const seed of SEEDS.slice(0, 12)) cases.push([`held-${seed}`, held, seed]);
+    for (const [label, recipe, seed] of cases) expect(generateLevel(recipe, seed, label), label).toEqual(aimedByTheBook(recipe, seed, label));
+  });
+});
 
 describe('the cap on the walker (Recipe.maxWins)', () => {
   /**

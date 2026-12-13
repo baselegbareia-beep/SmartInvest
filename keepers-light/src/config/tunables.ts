@@ -46,9 +46,9 @@ export interface Tunables {
     repairMaxMissedNights: number;
   };
   wellbeing: {
-    /** One gentle note after this many minutes of continuous play. 0 = off. */
+    /** One gentle note after this many minutes of continuous play. 0 = off (a build-time choice only; the remote file cannot go below 10). */
     breakReminderMinutes: number;
-    /** Days between one-question wellbeing surveys. 0 = off. */
+    /** Days between one-question wellbeing surveys. 0 = off (a build-time choice only; the remote file cannot go below 28). */
     surveyIntervalDays: number;
     /** No survey before this many daily puzzles have been solved. */
     surveyMinDailies: number;

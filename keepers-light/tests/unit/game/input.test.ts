@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Dir } from '../../../src/core/types';
 import { packFrames } from '../../../src/game/board/atlas';
-import { keyDir } from '../../../src/game/board/input';
+import type { BoardInputTarget, KeyOrigin } from '../../../src/game/board/input';
+import { attachBoardInput, keepsItsKeys, keyDir } from '../../../src/game/board/input';
 import { mix, rgba } from '../../../src/game/shared/color';
 
 describe('keyDir', () => {
@@ -22,6 +24,136 @@ describe('keyDir', () => {
     for (const key of ['z', 'Z', 'r', 'h', 'Backspace', 'Enter', ' ', 'Tab', 'Escape', 'arrowup', 'W ', 'constructor', 'toString']) {
       expect(keyDir(key)).toBeNull();
     }
+  });
+});
+
+/** A stand-in for a DOM element: as much of one as the board reads. */
+function element(tagName: string, attributes: Record<string, string> = {}, parentElement: KeyOrigin | null = null, isContentEditable = false): KeyOrigin {
+  return { tagName, isContentEditable, parentElement, getAttribute: (name) => attributes[name] ?? null };
+}
+
+describe('keepsItsKeys: who the arrow keys belong to', () => {
+  it('gives the board the keys of every kind of button (board-1)', () => {
+    const controls = element('DIV', { role: 'group' }, element('BODY'));
+    expect(keepsItsKeys(element('BUTTON', { type: 'button', 'data-control': 'undo' }, controls))).toBe(false);
+    expect(keepsItsKeys(element('BUTTON', { 'data-tab': 'watch', 'aria-current': 'page' }, element('NAV')))).toBe(false);
+    expect(keepsItsKeys(element('BUTTON', { role: 'switch', 'aria-checked': 'true' }))).toBe(false);
+    expect(keepsItsKeys(element('BUTTON', { 'aria-pressed': 'false' }))).toBe(false);
+    // The icon inside a button is what a click lands on.
+    expect(keepsItsKeys(element('svg', {}, element('SPAN', {}, element('BUTTON'))))).toBe(false);
+  });
+
+  it('gives the board the keys of plain page furniture', () => {
+    expect(keepsItsKeys(element('BODY'))).toBe(false);
+    expect(keepsItsKeys(element('DIV', { id: 'stage', role: 'application', tabindex: '0' }))).toBe(false);
+    expect(keepsItsKeys(element('A', { href: '#watch-ABC' }))).toBe(false);
+    expect(keepsItsKeys(element('SUMMARY', {}, element('DETAILS')))).toBe(false);
+  });
+
+  it('leaves the keys to fields that type or step with them', () => {
+    expect(keepsItsKeys(element('INPUT', { type: 'time' }))).toBe(true);
+    expect(keepsItsKeys(element('INPUT', { type: 'text' }))).toBe(true);
+    expect(keepsItsKeys(element('TEXTAREA', { readonly: '' }))).toBe(true);
+    expect(keepsItsKeys(element('SELECT'))).toBe(true);
+    expect(keepsItsKeys(element('input'))).toBe(true);
+    expect(keepsItsKeys(element('DIV', {}, null, true))).toBe(true);
+  });
+
+  it('leaves the keys to widgets that move with arrow keys, found from the item that has focus', () => {
+    expect(keepsItsKeys(element('DIV', { role: 'slider' }))).toBe(true);
+    expect(keepsItsKeys(element('BUTTON', { role: 'radio' }, element('DIV', { role: 'radiogroup' })))).toBe(true);
+    expect(keepsItsKeys(element('BUTTON', { role: 'tab' }, element('DIV', { role: 'TabList' })))).toBe(true);
+    expect(keepsItsKeys(element('LI', { role: 'option' }, element('UL', { role: 'listbox' })))).toBe(true);
+  });
+
+  it('copes with a key press that was aimed at nothing it can read', () => {
+    expect(keepsItsKeys(null)).toBe(false);
+    expect(keepsItsKeys(undefined)).toBe(false);
+    expect(keepsItsKeys({})).toBe(false);
+  });
+});
+
+describe('attachBoardInput: key presses', () => {
+  type Listener = (event: unknown) => void;
+
+  /** Attaches the board's input to a stand-in window and canvas; `press` sends a keydown the way the browser would. */
+  function attach() {
+    const listeners = new Map<string, Listener>();
+    vi.stubGlobal('window', {
+      addEventListener: (name: string, listener: Listener) => listeners.set(name, listener),
+      removeEventListener: (name: string) => listeners.delete(name),
+    });
+    const keys: { dir: Dir; repeat: boolean }[] = [];
+    let taking = true;
+    const board: BoardInputTarget = {
+      pointerDown: () => undefined,
+      pointerMove: () => undefined,
+      pointerUp: () => undefined,
+      pointerCancel: () => undefined,
+      canvasMoved: () => undefined,
+      key: (dir, repeat) => {
+        keys.push({ dir, repeat });
+        return taking;
+      },
+    };
+    const canvas = { addEventListener: () => undefined, removeEventListener: () => undefined };
+    const detach = attachBoardInput(canvas as unknown as HTMLCanvasElement, board);
+    const press = (key: string, target: unknown, more: Record<string, unknown> = {}): boolean => {
+      let prevented = false;
+      const event = { key, target, repeat: false, defaultPrevented: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault: () => (prevented = true), ...more };
+      listeners.get('keydown')?.(event);
+      return prevented;
+    };
+    return { keys, press, detach, listening: () => listeners.has('keydown'), refuse: () => (taking = false) };
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('steers the line while a button has focus, and keeps the page from scrolling (board-1)', () => {
+    const { keys, press } = attach();
+    const undo = element('BUTTON', { 'data-control': 'undo' }, element('DIV', { role: 'group' }));
+    expect(press('ArrowLeft', undo)).toBe(true);
+    expect(press('s', undo)).toBe(true);
+    expect(press('ArrowUp', element('BUTTON', { 'data-tab': 'watch' }), { repeat: true })).toBe(true);
+    expect(keys).toEqual([
+      { dir: 3, repeat: false },
+      { dir: 2, repeat: false },
+      { dir: 0, repeat: true },
+    ]);
+  });
+
+  it('does not take a key from a text or time field', () => {
+    const { keys, press } = attach();
+    expect(press('ArrowLeft', element('INPUT', { type: 'time' }))).toBe(false);
+    expect(press('a', element('TEXTAREA'))).toBe(false);
+    expect(press('ArrowDown', element('SELECT'))).toBe(false);
+    expect(keys).toEqual([]);
+  });
+
+  it('leaves alone keys with a modifier, keys already handled and keys that are not directions', () => {
+    const { keys, press } = attach();
+    const body = element('BODY');
+    expect(press('ArrowLeft', body, { ctrlKey: true })).toBe(false);
+    expect(press('d', body, { metaKey: true })).toBe(false);
+    expect(press('ArrowLeft', body, { altKey: true })).toBe(false);
+    expect(press('ArrowLeft', body, { defaultPrevented: true })).toBe(false);
+    expect(press('z', body)).toBe(false);
+    expect(press('Enter', element('BUTTON'))).toBe(false);
+    expect(keys).toEqual([]);
+  });
+
+  it('prevents the default only when the board used the key', () => {
+    const { keys, press, refuse } = attach();
+    refuse();
+    expect(press('ArrowDown', element('BODY'))).toBe(false);
+    expect(keys).toHaveLength(1);
+  });
+
+  it('stops listening when it is detached', () => {
+    const { detach, listening } = attach();
+    expect(listening()).toBe(true);
+    detach();
+    expect(listening()).toBe(false);
   });
 });
 

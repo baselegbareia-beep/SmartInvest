@@ -23,6 +23,7 @@ npm run gen:dailies    # make every stored night again (before launch only; see 
 npm run gen:dailies -- --extend   # append nights; published nights stay byte for byte
 npm run gen:dailies -- --check    # verify src/data/dailies.json without writing
 npm run gen:pack -- --check   # re-verify the 20 hand-checked boards
+npm run gen:licences   # rewrite public/licenses.txt after a dependency changes (-- --check verifies it)
 npm run size           # bundle size budget
 ```
 

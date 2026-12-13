@@ -432,6 +432,31 @@ export function rarePainter(look: PaintLook, color: number): Painter {
 }
 
 /**
+ * The mark of an unlit lantern that stands under fog: the hollow diamond of the island picture
+ * (the star, for a rare lantern) once more, for a sprite that lies ABOVE the veil and the mist. A
+ * dark rim sets it off from the pale fog around it, as a mirror's rim does, and its outline is the
+ * bright fog white: on a clear tile the dimmer outline has dark slate behind it, here it has mist.
+ */
+export function fogLanternPainter(look: PaintLook, rare: number | null): Painter {
+  return (ctx, w, h) => {
+    const { m, palette } = look;
+    const t = m.tile;
+    const shape = (): void => (rare === null ? diamond(ctx, w / 2, h / 2, t * 0.25) : star(ctx, w / 2, h / 2, t * 0.34, t * 0.13));
+    ctx.lineJoin = 'round';
+    shape();
+    ctx.strokeStyle = rgba(inkFor(look), 0.8);
+    ctx.lineWidth = m.stroke + 2 * Math.max(1.5, m.dpr * 1.5);
+    ctx.stroke();
+    ctx.fillStyle = rgba(palette.slateDeep);
+    ctx.fill();
+    shape();
+    ctx.strokeStyle = rgba(rare === null ? palette.fog : rare);
+    ctx.lineWidth = m.stroke;
+    ctx.stroke();
+  };
+}
+
+/**
  * A '/' mirror: a thick bar from the south-west corner to the north-east corner, with a thin
  * highlight along its upper edge. The scene flips the sprite for a '\' mirror.
  */

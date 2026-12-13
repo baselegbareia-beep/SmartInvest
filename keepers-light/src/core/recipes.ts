@@ -277,7 +277,8 @@ interface CoverageBand {
  * go wrong, and a larger box needs a more broken island for that: measured over 300 attempts per
  * point, the share of attempts in the wanted range (60 to 180 wins of 200) falls below one in
  * seven above 80% in a 5x5 box, above 74% in 5x6 and above 70% in 6x6, with or without mechanics.
- * Every band ends at or under those marks, so forty attempts all but always hold an easy board.
+ * Every band ends at or under those marks. The 4x5 box only ever holds a breather, with one
+ * mechanic at most, and stays easy up to 88%.
  */
 const EASY_ISLANDS: readonly CoverageBand[] = [
   { base: 76, spread: 13, step: 0 },
@@ -287,11 +288,12 @@ const EASY_ISLANDS: readonly CoverageBand[] = [
 ];
 
 /**
- * The coverage base of the peak, per box of WATCH_BOXES (the 4x5 box never holds a peak) and per
- * number of mechanics on the board; nine points of spread on top. Mechanics make an open island
- * harder for the walker much faster than they make a broken one harder, so a board with more of
- * them takes a little less land, or most attempts would be `expert`. No band reaches the full box:
- * a peak always has a coast to read.
+ * The coverage base of the peak, per box of WATCH_BOXES and per number of mechanics on the board
+ * (none, one, two); PEAK_SPREAD points of spread on top. Mechanics make an open island harder for
+ * the walker much faster than they make a broken one harder, so in the larger boxes a board with
+ * more of them takes a little less land, or most attempts would be `expert`. No band reaches the
+ * full box: a peak always has a coast to read. (No lap has its peak in the 4x5 box; its row is
+ * there so that the table can be read by box like the others.)
  */
 const PEAK_ISLANDS: readonly (readonly [number, number, number])[] = [
   [82, 84, 82],

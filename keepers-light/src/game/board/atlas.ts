@@ -11,6 +11,7 @@ import {
   coreColor,
   cutOffPainter,
   discPainter,
+  fogLanternPainter,
   fogPainter,
   ghostPainter,
   glintPainter,
@@ -61,6 +62,8 @@ export const FRAME = {
   cutOff: 'cutOff',
   fog: 'fog',
   puff: 'puff',
+  /** An unlit lantern that stands under fog: its mark again, shown above the mist. */
+  fogLantern: 'fogLantern',
   spark: 'spark',
   ghost: 'ghost',
   trail: 'trail',
@@ -69,6 +72,7 @@ export const FRAME = {
   /** Only when the board carries a rare lantern. */
   rare: 'rare',
   glint: 'glint',
+  fogRare: 'fogRare',
 } as const;
 
 /** Radius of a lantern's ripple as it is painted, in tiles. */
@@ -134,6 +138,7 @@ function plan(spec: AtlasSpec): FramePlan[] {
     { name: FRAME.cutOff, w: t, h: t, paint: cutOffPainter(look) },
     { name: FRAME.fog, w: t, h: t, paint: fogPainter(look) },
     { name: FRAME.puff, w: PUFF_PX, h: PUFF_PX, paint: puffPainter(palette.fog, spec.highContrast ? 0.3 : 0.55) },
+    { name: FRAME.fogLantern, w: t, h: t, paint: fogLanternPainter(look, null) },
     { name: FRAME.spark, w: even(Math.max(8, t * 0.2)), h: even(Math.max(8, t * 0.2)), paint: sparkPainter(spec.glass) },
     { name: FRAME.ghost, w: even(t * 0.66 + 6), h: even(t * 0.66 + 6), paint: ghostPainter(look) },
     { name: FRAME.trail, w: 32, h: 32, paint: puffPainter(palette.fog, 0.9) },
@@ -151,6 +156,7 @@ function plan(spec: AtlasSpec): FramePlan[] {
     frames.push(
       { name: FRAME.rare, w: t, h: t, paint: rarePainter(look, spec.rare) },
       { name: FRAME.glint, w: even(Math.max(10, t * 0.26)), h: even(Math.max(10, t * 0.26)), paint: glintPainter(spec.rare) },
+      { name: FRAME.fogRare, w: t, h: t, paint: fogLanternPainter(look, spec.rare) },
     );
   }
   return frames;

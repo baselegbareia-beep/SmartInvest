@@ -57,14 +57,15 @@ Copy `.env.example` to `.env.local`. No key is ever committed.
 
 | Variable | Effect |
 |---|---|
-| `VITE_PUBLIC_URL` | the public address used in share links and the reminder calendar entry |
-| `VITE_POSTHOG_KEY`, `VITE_POSTHOG_HOST` | send anonymous play statistics to PostHog (loaded only when set) |
-| `VITE_GA_GAME_KEY`, `VITE_GA_SECRET_KEY` | send them to GameAnalytics (loaded only when both are set) |
+| `VITE_PUBLIC_URL` | the public address used in share links and the reminder calendar entry. Web: defaults to the address the game is served from. CrazyGames: used only when the portal gives no invite link; without it shared text carries no link |
+| `VITE_POSTHOG_KEY`, `VITE_POSTHOG_HOST` | send anonymous play statistics to PostHog (loaded only when set). Events carry only the game's own fields; switch on "Discard client IP data" in the PostHog project, since each request still arrives from the player's address and names the site's origin |
+| `VITE_GA_GAME_KEY`, `VITE_GA_SECRET_KEY` | send them to GameAnalytics (loaded only when both are set). Event fields arrive as custom fields; a missing numeric field means zero. Its SDK adds browser and system version, platform, device names and connection type, and the privacy text in More says so in such a build |
 | `VITE_REMOTE_CONFIG_URL` | a static JSON file of tunable overrides and experiment switches; applies from the next session |
 
 Without keys the game sends nothing anywhere. With keys it sends the events declared in
 `src/contracts/events.ts` and nothing that identifies a person; the player can switch statistics
-off in More, and the browser's Global Privacy Control signal switches them off too.
+off in More, and a browser that sends the Global Privacy Control or Do Not Track signal never
+loads the statistics code at all.
 
 ## The daily puzzle and the calendar
 

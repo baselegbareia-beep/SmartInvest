@@ -105,6 +105,7 @@ export interface SaveData {
   settings: Settings;
 
   reminders: {
+    /** When the offer was on screen (or declined). Not null means the offer is never shown again. */
     promptedAt: number | null;
     decision: 'accepted' | 'declined' | null;
     lastNotifiedNight: number | null;
@@ -119,7 +120,7 @@ export interface SaveData {
     hints: number;
     /** UTC day numbers (ms / 86400000) on which anything was played; capped to the last 400. */
     daysPlayed: number[];
-    /** Play time per UTC day number, for "today" in the stats screen; capped to the last 14. */
+    /** Play time per UTC day number, for "Play time tonight" in the stats screen; capped to the last 14. */
     playMsByDay: Record<string, number>;
   };
 

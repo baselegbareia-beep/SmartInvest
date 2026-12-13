@@ -198,11 +198,8 @@ function button(label: string, pressed: boolean | null, onClick: () => void): HT
   const element = document.createElement('button');
   element.textContent = label;
   if (pressed !== null) element.setAttribute('aria-pressed', String(pressed));
-  element.addEventListener('click', () => {
-    onClick();
-    // Arrow keys belong to the board again as soon as a button has been used.
-    element.blur();
-  });
+  // The button keeps the focus after a click, as the game's own buttons do: the arrow keys must steer the line all the same.
+  element.addEventListener('click', onClick);
   return element;
 }
 

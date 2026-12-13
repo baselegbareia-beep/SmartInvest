@@ -38,10 +38,57 @@ export function keyDir(key: string): Dir | null {
   return KEY_DIRS.get(key.length === 1 ? key.toLowerCase() : key) ?? null;
 }
 
-/** True when a key press belongs to a control that types or acts on keys itself. */
-function fromControl(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  return target.closest('input, textarea, select, button, [contenteditable=""], [contenteditable="true"]') !== null;
+/** What the board reads of the element a key press was aimed at. Every DOM element has these. */
+export interface KeyOrigin {
+  readonly tagName: string;
+  readonly isContentEditable?: boolean;
+  getAttribute(name: string): string | null;
+  readonly parentElement: KeyOrigin | null;
+}
+
+/** Elements that take arrow keys or letters for themselves: text, time and range fields, lists. */
+const KEY_TAGS: ReadonlySet<string> = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+
+/**
+ * ARIA widgets whose keyboard pattern moves something with the arrow keys. The ones that hold
+ * items (a radio group, a tab list, a menu) are named by their container, which is found from the
+ * focused item by walking up.
+ */
+const ARROW_ROLES: ReadonlySet<string> = new Set([
+  'textbox',
+  'searchbox',
+  'combobox',
+  'listbox',
+  'slider',
+  'spinbutton',
+  'scrollbar',
+  'radiogroup',
+  'tablist',
+  'menu',
+  'menubar',
+  'tree',
+  'grid',
+  'treegrid',
+]);
+
+function isKeyOrigin(target: unknown): target is KeyOrigin {
+  return typeof target === 'object' && target !== null && typeof (target as KeyOrigin).tagName === 'string' && typeof (target as KeyOrigin).getAttribute === 'function';
+}
+
+/**
+ * True when a key press was aimed at something that uses arrow keys or letters itself, so the
+ * board must leave it alone. A button is not such a thing (it answers Enter and Space only), nor
+ * is a switch or a link: after a click on Undo or Tab + Enter on a tab the focus stays on that
+ * button, and the arrows must still steer the line.
+ */
+export function keepsItsKeys(target: unknown): boolean {
+  if (!isKeyOrigin(target)) return false;
+  if (target.isContentEditable === true || KEY_TAGS.has(target.tagName.toUpperCase())) return true;
+  for (let element: KeyOrigin | null = target; element !== null; element = element.parentElement) {
+    const role = element.getAttribute('role');
+    if (role !== null && ARROW_ROLES.has(role.trim().toLowerCase())) return true;
+  }
+  return false;
 }
 
 /** Starts listening. Returns a function that removes every listener again. */
@@ -107,7 +154,7 @@ export function attachBoardInput(canvas: HTMLCanvasElement, target: BoardInputTa
   };
 
   const onKey = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || fromControl(event.target)) return;
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || keepsItsKeys(event.target)) return;
     const dir = keyDir(event.key);
     if (dir !== null && target.key(dir, event.repeat)) event.preventDefault();
   };

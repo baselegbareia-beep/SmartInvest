@@ -234,29 +234,84 @@ Every event carries `app_version`, `platform` and the player's variants as conte
 or throws, fall back to memory and say so in More ("Progress lasts for this visit only").
 The save is validated on load (wrong types fall back to defaults field by field), migrated by
 version, written at most every 250 ms and flushed when the page hides.
+A storage that can be read but not written seeds the memory store from the keys in `GAME.storage`
+and `<save>.future`, so the visit continues from the real progress; More still says progress lasts
+for this visit only, and nothing on disk is touched.
+
+*Two copies on one device.* Two copies of the game can be open at once (two tabs, or a tab and the
+installed app). Each holds the whole save in memory and writes it whole, so before every write the
+save store reads storage again: a save there that this copy neither read nor wrote means another
+copy has saved since, and this copy is **stale**. A stale copy never writes again, so it cannot
+undo a night lit elsewhere; play in it continues in memory only. The app is told once
+(`SaveStore.onStale`) and asks again whenever the page comes to the front or the browser reports
+that storage changed (`SaveStore.isStale`). A stale copy that comes to the front reloads at once,
+so the player sees the game as the other copy left it. A copy that becomes stale while it is on
+screen (two windows side by side) does not reload by itself, since two visible copies would reload
+each other for ever: it shows a toast that stays, "This game was continued in another tab. Reload
+to carry on from there.", with **Reload**. Storage that was cleared, a write the browser refused
+and the in-memory fallback are not staleness.
+
+*Erase progress* (in More) starts the game over: a new anonymous player id, first night, daily
+puzzles, streak, journal, discoveries, Night Watch run, lamp glass, statistics and wellbeing
+answers. It keeps what the player told the game about themselves: every setting (sound, ambience,
+haptics, contrast, text size, reduced motion, anonymous statistics, the reminder switch and time),
+the record that the reminder was offered and how it was answered, the time of the last wellbeing
+question, and where the first visit came from. It is the player's explicit wish, so it is written
+even from a stale copy, which is then no longer stale. The local event log is emptied
+(`Analytics.forget`) and the page reloads, so that every later event belongs to the new player.
 
 **Analytics.** A facade with sinks. `local`: ring buffer of the last 200 events (for the debug
 panel and tests), always on. `console`: in development. `posthog` and `gameanalytics`: only when
-their keys are set at build time (`VITE_POSTHOG_KEY`, `VITE_GA_GAME_KEY` + `VITE_GA_SECRET_KEY`),
-loaded with a dynamic import so they cost nothing otherwise, configured for the minimum (no
-autocapture, no session recording, no cookies), and switched off by the player's "anonymous
-statistics" setting or the browser's Global Privacy Control signal.
+their keys are set at build time (`VITE_POSTHOG_KEY`, `VITE_GA_GAME_KEY` + `VITE_GA_SECRET_KEY`)
+and the browser sends neither Global Privacy Control nor Do Not Track; loaded with a dynamic
+import so they cost nothing otherwise, configured for the minimum (no autocapture, no session
+recording, no cookies). `remoteSinks()` names them for the whole visit whatever the switch says,
+and the privacy text in More is written from it, never from what happens to be switched on.
+PostHog events leave one at a time with the game's own properties plus `token`, `distinct_id`,
+`$lib`, `$lib_version`, `$process_person_profile: false` and `$geoip_disable: true`, and nothing
+else (an allow-list: no page address, referrer, user agent, screen, language or time zone).
+GameAnalytics events carry the event's fields as custom fields (a zero or empty field is left out,
+true and false go as text; at most 50 fields, names up to 64 letters, digits or underscores, text
+up to 256); its SDK adds what it always adds (browser and system version, platform, device and
+manufacturer names, connection type), and the privacy text says so in a build that has it.
+The player's "anonymous statistics" switch stops sending at once, including events waiting for
+another try. `forget()` empties the local log and its stored copy.
 
 **Remote config and experiments.** Effective tunables = defaults, then the cached remote file,
 then the player's experiment variants. The remote file (`VITE_REMOTE_CONFIG_URL`, a static JSON)
 is fetched in the background and applies from the NEXT session, so nothing changes under a player
-mid-play. Unknown paths and wrong types in it are ignored. Variant = weighted bucket of a hash of
-`playerId + experiment key`, sticky in the save. Disabled experiments give the control and log
-nothing.
+mid-play. Unknown paths, wrong types and values outside the bounds below are dropped, never
+clamped; the same check applies to experiment arms. `fetchesFile` says whether this build has a
+settings address (the privacy text mentions the fetch when it has). Variant = weighted bucket of a
+hash of `playerId + experiment key`, sticky in the save. Disabled experiments give the control and
+log nothing.
+
+The remote file tunes; it cannot cross a player-first rule. Bounds: `ftue.enabled` true/false;
+`ftue.idleHintMs` 0 to 20000; `juice` full/minimal; `watch.curve` saw/linear; `watch.access`
+always/afterDaily; `watch.rareLanternChance` 0.05 to 1; `watch.rareLanternMinSolved` 0 to 30;
+`daily.reward` journal/lantern; `share.wording` a/b; `streak.mode` freeze/none;
+`streak.maxFreezes` 1 to 10; `streak.freezeEveryNights` 1 to 30; `streak.repairMaxMissedNights`
+1 to 365; `wellbeing.breakReminderMinutes` 10 to 240; `wellbeing.surveyIntervalDays` 28 to 35;
+`wellbeing.surveyMinDailies` 1 to 30; `reminders.minDailiesBeforePrompt` 3 to 365; `hint.steps`
+1 to 20.
 
 **Platform.** Chosen at build time by `VITE_PLATFORM`: `web` (PWA: install prompt, update toast,
 service worker), `crazygames` (SDK loading/gameplay/happytime hooks, portal mute, portal invite
 link; no service worker), `artifact` (a sandboxed preview: no service worker, no notifications, no
 downloads). Every SDK call is feature-detected and wrapped; a missing or changed SDK never breaks
 the game.
+The CrazyGames SDK tag is `async`: the first board never waits for the portal's script. `init()`
+waits at most 4 s for the script and 4 s for the SDK's own start; an SDK that arrives later is
+still attached and told the current state. What the portal hands over late (an invite code, the
+source of the visit) is read by the app again once `init()` has resolved.
+If one of the game's own scripts or style sheets cannot be loaded, an inline script in
+`index.html` shows the `BOOT.failed` sentence; a refused outside script, or a file blocked after
+the game has started, shows nothing.
 
-**Reminders.** Off by default. Offered only after `reminders.minDailiesBeforePrompt` (3) daily
-puzzles, on a sheet that explains the value before any browser permission dialog. One a day at
+**Reminders.** Off by default. Offered once, after `reminders.minDailiesBeforePrompt` (3) daily
+puzzles, on a sheet that explains the value before any browser permission dialog. Once that sheet
+has been on screen it never returns, whatever the answer (accepted, "Not now", or closed without a
+choice) and however long ago; a player who changes their mind finds reminders in More. One a day at
 most, at the time the player picks, worded neutrally ("Tonight's puzzle is ready."), never after
 tonight's puzzle is lit, and switchable off in Settings. A website cannot schedule an exact
 notification without a server, so the service states honestly what it can do: `best_effort` where
@@ -265,10 +320,27 @@ browser wakes the service worker around that time, late or sometimes not at all)
 elsewhere (a daily calendar entry file the player adds themselves), `none` where neither works
 (the feature is hidden). A native wrapper later provides `exact`. `notif_open` fires when the game
 is opened from a reminder.
+Where the capability is `calendar`, accepting saves a daily entry into the player's own calendar
+and the game switches nothing on: `settings.reminders.enabled` is not changed, only the decision
+and the chosen time are kept. The entry repeats whether or not tonight's puzzle is lit and is
+removed in the calendar app, not in More; the offer and More say so and do not promise "never
+after you have lit it" or a switch. The entry links to the public address with
+`?source=notification`.
 
 **Sharing.** Daily result: night number, one lantern emoji per lantern on the board, stars, tries,
 link. No spoilers. `navigator.share` where available, else the clipboard, else a sheet with the
 text to copy by hand.
+Every link the game hands out says where it came from: `?source=share_daily`, `share_watch` (the
+board's code follows in the fragment, `#watch-<code>`), `share_reply`, `share_game`, and
+`?source=notification` on the reminder's link. On arrival `LaunchParams.source` is the first of
+`?source=`, `?utm_source=`, `?ref=` that is a safe token (lower-cased; letters, digits, `_`, `-`;
+at most 24 characters); without one: `share_watch` for a link with a watch code, `installed`,
+`crazygames`, else `direct`. Nothing else of the address is recorded. The first visit's source is
+kept in the save (`firstSource`) and goes out with every `session_start` as `first_source`, so a
+player can be counted by where they first came from; once read, the source is removed from the
+address, so a reload is not counted as another visit from a reminder or a campaign.
+On CrazyGames the link is the portal's invite link with `source` and `watch` as invite parameters,
+or the public address when the portal gives none; never the frame's own address.
 
 ## 9. Presentation
 

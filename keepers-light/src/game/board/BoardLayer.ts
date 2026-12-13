@@ -7,7 +7,7 @@ import { paletteFor } from '../palette';
 import type { AtlasCache } from './atlas';
 import { FRAME, PUFF_PX, RIPPLE_RADIUS, STRIP_LENGTH } from './atlas';
 import { edgeBands, fadeSpan } from './edge';
-import { MAX_PARTICLES, burstShare } from './juice';
+import { MAX_PARTICLES, WASH_RING_MS, burstShare, washTween } from './juice';
 import type { BoardLayout, Metrics } from './layout';
 import { metricsFor } from './layout';
 import type { PaintLook } from './paint';
@@ -61,7 +61,7 @@ const LIGHTS_PER_ROW = 8;
 const LIGHT_GAP = 2;
 /** A cut-off tile keeps this share of its own colour; the rest is the shoal under it. */
 const STRANDED_FACE = 0.58;
-/** A mirror on a cut-off tile dims with it, less, so that it stays plain to read. */
+/** A mirror on a cut-off tile dims with it, less, so that it stays plain to read. So does the mark of a lantern under fog. */
 const STRANDED_MIRROR = 0.7;
 
 /** The size of the stage (the canvas) in device pixels. */
@@ -98,6 +98,8 @@ interface Strand {
   mark: Image;
   mirror: Image | null;
   fog: Container | null;
+  /** The mark of a lantern under this tile's fog. It lies in a box at the tile's centre. */
+  fogMark: Image | null;
   /** Centre of the tile, where everything rests. */
   x: number;
   /** The shiver clock when the tile was cut off, and how long after that its shivers begin. */
@@ -172,6 +174,12 @@ export class BoardLayer {
   private readonly ripples: Image[] = [];
   private readonly mirrors = new Map<number, Image>();
   private readonly fog = new Map<number, Container>();
+  /**
+   * Per fogged tile that carries a lantern: the unlit lantern's mark once more, above the fog. The
+   * one in the island picture lies under the veil and the mist and is faint there. The box shows
+   * and fades with the tile's fog; the mark inside it moves and dims with a cut-off tile.
+   */
+  private readonly fogMarks = new Map<number, { box: Container; mark: Image }>();
   private readonly head: Image;
   private readonly chevron: Image;
   private readonly backRing: Image;
@@ -341,15 +349,25 @@ export class BoardLayer {
     }
     this.sprite(this.root, FRAME.keeper).setPosition(this.cx(board.start), this.cy(board.start)).setVisible(true);
     for (let i = 0; i < 2; i++) this.ripples.push(this.sprite(this.root, FRAME.ripple));
-    board.level.lanterns.forEach((cell) => {
-      this.lit.push(this.sprite(this.root, this.isRare(cell) ? FRAME.rare : FRAME.lantern).setPosition(this.cx(cell), this.cy(cell)));
+    const underFog = (cell: number): boolean => board.land[cell] === 1 && board.fog[cell] === 1;
+    const litSprite = (cell: number): Image => this.sprite(this.root, this.isRare(cell) ? FRAME.rare : FRAME.lantern).setPosition(this.cx(cell), this.cy(cell));
+    board.level.lanterns.forEach((cell, li) => {
+      if (!underFog(cell)) this.lit[li] = litSprite(cell);
     });
 
     // 8. Fog: a veil with the fog sign, and two blobs of mist that drift.
     for (const cell of board.level.fog) {
-      if (!board.land[cell] || this.fog.has(cell)) continue;
+      if (!underFog(cell) || this.fog.has(cell)) continue;
       this.fog.set(cell, this.buildFog(cell));
     }
+    // A lantern under fog is marked above all of the fog, unlit and lit: mist drifts over its tile from the tiles around it too.
+    board.level.lanterns.forEach((cell, li) => {
+      if (!underFog(cell)) return;
+      const box = new Phaser.GameObjects.Container(scene, this.cx(cell), this.cy(cell));
+      this.root.add(box);
+      this.fogMarks.set(cell, { box, mark: this.sprite(box, this.isRare(cell) ? FRAME.fogRare : FRAME.fogLantern).setVisible(true) });
+      this.lit[li] = litSprite(cell);
+    });
 
     // 9. The head of the line and the chevron that shows a forced way out.
     this.head = this.sprite(this.root, FRAME.head).setVisible(true);
@@ -424,7 +442,11 @@ export class BoardLayer {
         this.breathe(li);
       }
     });
-    for (const [cell, group] of this.fog) group.setVisible(this.lightNow[cell] === 0);
+    for (const [cell, group] of this.fog) {
+      const up = this.lightNow[cell] === 0;
+      group.setVisible(up);
+      this.fogMarks.get(cell)?.box.setVisible(up && !line.isLit(cell));
+    }
     this.drawGlow();
     this.placeHead();
     this.refreshChevron();
@@ -517,9 +539,10 @@ export class BoardLayer {
       // Point at the tile that said no; fog on it stirs.
       this.flash.setPosition(this.cx(toCell), this.cy(toCell)).setVisible(true).setAlpha(1);
       this.slot('flash', { targets: this.flash, alpha: 0, duration: 420, ease: 'Sine.easeIn', onComplete: () => this.flash.setVisible(false) });
+      // Only fog that is up stirs: this tween takes the place of the one that brings fog back or lifts it.
       const mist = this.fog.get(toCell);
-      if (mist && mist.visible && !this.look.reduceMotion) {
-        this.slot(`fog${toCell}`, { targets: mist, scale: { from: 1.1, to: 1 }, duration: 300, ease: 'Sine.easeOut' });
+      if (mist && this.lightNow[toCell] === 0 && !this.look.reduceMotion) {
+        this.slot(`fog${toCell}`, { targets: mist, alpha: 1, scale: { from: 1.1, to: 1 }, duration: 300, ease: 'Sine.easeOut' });
       }
     }
   }
@@ -641,14 +664,7 @@ export class BoardLayer {
       const cell = this.cells[i];
       const ring = Math.round(Math.hypot(board.x(cell) - board.x(last), board.y(cell) - board.y(last)));
       const warm = this.warm[i].setPosition(this.cx(cell), this.cy(cell)).setVisible(true);
-      this.slot(`warm${i}`, {
-        targets: warm,
-        alpha: [warm.alpha, Math.min(0.72, target + 0.34), target],
-        scale: [1, 1.06, 1],
-        duration: 460,
-        delay: ring * 70,
-        ease: 'Sine.easeOut',
-      });
+      this.slot(`warm${i}`, { targets: warm, delay: ring * WASH_RING_MS, ...washTween(warm.alpha, target) });
     }
     this.restHead(true, 260);
   }
@@ -946,6 +962,12 @@ export class BoardLayer {
     const lit = this.lit[lantern].setVisible(true);
     const glow = this.glow[lantern].setVisible(true);
     const size = this.glowSize();
+    // Fog that covered this lantern may still be lifting: its unlit mark goes at once, the lit one is above it.
+    const fogMark = this.fogMarks.get(cell);
+    if (fogMark) {
+      this.drop(`fogMark${cell}`);
+      fogMark.box.setVisible(false);
+    }
     if (animate && !this.look.reduceMotion) {
       // The lantern pops alight and its glow spreads out over the tiles around it.
       lit.setAlpha(1).setScale(0.35);
@@ -1057,20 +1079,29 @@ export class BoardLayer {
     });
   }
 
-  /** Fog rolls back over a tile (`up`) or dissolves from it. */
+  /** Fog rolls back over a tile (`up`) or dissolves from it. The mark of an unlit lantern under it comes and goes with it. */
   private moveFog(cell: number, up: boolean, animate: boolean): void {
     const group = this.fog.get(cell);
     if (!group) return;
     const key = `fog${cell}`;
+    const markKey = `fogMark${cell}`;
+    const box = this.fogMarks.get(cell)?.box ?? null;
+    const lanternLit = this.litNow[this.run.board.lanternIndex[cell]] === 1;
     if (!animate) {
       this.drop(key);
+      this.drop(markKey);
       group.setVisible(up).setAlpha(1).setScale(1);
+      box?.setVisible(up && !lanternLit).setAlpha(1);
       return;
     }
     const still = this.look.reduceMotion;
     if (up) {
       group.setVisible(true).setScale(still ? 1 : 1.14);
       this.slot(key, { targets: group, alpha: 1, scale: 1, duration: 340, ease: 'Sine.easeOut' });
+      if (box && !lanternLit) {
+        box.setVisible(true);
+        this.slot(markKey, { targets: box, alpha: 1, duration: 340, ease: 'Sine.easeOut' });
+      }
     } else {
       this.slot(key, {
         targets: group,
@@ -1080,6 +1111,8 @@ export class BoardLayer {
         ease: 'Sine.easeOut',
         onComplete: () => group.setVisible(false),
       });
+      // The mark fades without swelling: the lantern in the island picture, which it stands over, comes clear under it.
+      if (box) this.slot(markKey, { targets: box, alpha: 0, duration: 400, ease: 'Sine.easeOut', onComplete: () => box.setVisible(false) });
     }
   }
 
@@ -1099,6 +1132,7 @@ export class BoardLayer {
     strand.dimmed = !gradual;
     strand.mirror = this.mirrors.get(cell) ?? null;
     strand.fog = this.fog.get(cell) ?? null;
+    strand.fogMark = this.fogMarks.get(cell)?.mark ?? null;
     strand.bed.setPosition(x, y).setVisible(true);
     strand.face.setFrame(this.tileFrame(cell)).setPosition(x, y).setVisible(true);
     strand.mark.setPosition(x, y).setVisible(this.outlined);
@@ -1116,6 +1150,7 @@ export class BoardLayer {
       mark: this.sprite(this.strandMarks, FRAME.cutOff),
       mirror: null,
       fog: null,
+      fogMark: null,
       x: 0,
       born: 0,
       delay: 0,
@@ -1143,7 +1178,9 @@ export class BoardLayer {
   private dimStrand(strand: Strand, amount: number): void {
     strand.bed.setAlpha(amount);
     strand.mark.setAlpha(amount);
-    strand.mirror?.setAlpha(1 - (1 - STRANDED_MIRROR) * amount);
+    const mark = 1 - (1 - STRANDED_MIRROR) * amount;
+    strand.mirror?.setAlpha(mark);
+    strand.fogMark?.setAlpha(mark);
   }
 
   /** Puts everything on the tile `x` pixels from the left of the board. */
@@ -1152,6 +1189,8 @@ export class BoardLayer {
     strand.mark.x = x;
     if (strand.mirror) strand.mirror.x = x;
     if (strand.fog) strand.fog.x = x;
+    // The mark's box stays at the tile's centre (it is the fog's to show and fade), so the mark moves inside it.
+    if (strand.fogMark) strand.fogMark.x = x - strand.x;
   }
 
   /** The tile is no longer cut off: it is itself again at once, and its sprites wait for the next one. */
@@ -1165,6 +1204,7 @@ export class BoardLayer {
     strand.mark.setVisible(false);
     strand.mirror = null;
     strand.fog = null;
+    strand.fogMark = null;
     this.spareStrands.push(strand);
   }
 
