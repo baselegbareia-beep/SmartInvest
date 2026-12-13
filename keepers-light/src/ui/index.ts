@@ -34,7 +34,7 @@ const STAGE_LABELS = {
 
 /** A tap that was already on its way when a sheet slid in must not dismiss it. */
 const SCRIM_GUARD_MS = 300;
-/** A double tap on "Erase progress" must not land on "Erase everything?". */
+/** A double tap on "Erase progress" must not land on the "Erase" that takes its place. */
 const ERASE_GUARD_MS = 400;
 /** How long a closed sheet stays drawn while it fades (matches the CSS). */
 const SHEET_LEAVE_MS = 180;
