@@ -9,13 +9,6 @@ const script = /<script>([\s\S]*?)<\/script>/.exec(page)?.[1] ?? '';
 /** The script only a browser without modules runs. */
 const fallback = /<script nomodule>([\s\S]*?)<\/script>/.exec(page)?.[1] ?? '';
 
-/**
- * The sentence for a browser that is too old for the game (review finding quality-3). It is
- * written in index.html, which cannot import it. src/content/strings.ts is to declare the same
- * words as BOOT.tooOld; from the day it does, the check below holds the two equal.
- */
-const TOO_OLD = "Keeper's Light needs a newer browser than this one. Your progress is not affected.";
-
 /** A sentence as the script holds it: `var NAME = "...";`. */
 function sentence(name: string): string | undefined {
   const literal = new RegExp(`var ${name} = ("(?:[^"\\\\]|\\\\.)*");`).exec(script)?.[1];
@@ -26,8 +19,8 @@ function sentence(name: string): string | undefined {
  * index.html carries a few lines of plain script that say "could not start" when the game cannot:
  * a file of its own that cannot be loaded, a script that cannot be read or that stops while it is
  * starting, a browser without modules. It cannot import the sentences, so this test keeps its
- * copies equal to the ones in src/content/strings.ts (BOOT; src/main.ts shows BOOT.failed for
- * failures after loading).
+ * copies equal to the ones in src/content/strings.ts (BOOT.failed and BOOT.tooOld; src/main.ts
+ * shows BOOT.failed for failures after loading).
  */
 describe('the page the game is served in', () => {
   it('says the same sentence as the game when the game cannot start', () => {
@@ -37,13 +30,11 @@ describe('the page the game is served in', () => {
 
   it('has a sentence of its own for a browser that is too old, which does not send the player reloading', () => {
     const text = sentence('TOO_OLD');
-    expect(text).toBe(TOO_OLD);
+    expect(text).toBe(BOOT.tooOld);
     expect(text).not.toBe(BOOT.failed);
     expect(text).toMatch(/needs a newer browser/);
     expect(text).toMatch(/progress is not affected/);
     expect(text).not.toMatch(/reload|refresh|again|!/i);
-    const declared: Record<string, string> = BOOT;
-    if ('tooOld' in declared) expect(declared.tooOld).toBe(TOO_OLD);
   });
 
   it('uses the same element as the game, so the two never show at once', () => {
@@ -438,7 +429,7 @@ describe('the note the page shows when a script of the game cannot be read or st
 
     const notes = served.notes();
     expect(notes).toHaveLength(1);
-    expect(notes[0]?.textContent).toBe(TOO_OLD);
+    expect(notes[0]?.textContent).toBe(BOOT.tooOld);
     expect(notes[0]?.tagName).toBe('P');
     expect(notes[0]?.getAttribute('role')).toBe('alert');
     expect(notes[0]?.style.cssText).toContain('position:fixed');
@@ -448,7 +439,7 @@ describe('the note the page shows when a script of the game cannot be read or st
     for (const message of ["SyntaxError: Unexpected token '?'", "Uncaught SyntaxError: Unexpected token '.'", 'SyntaxError: expected expression, got \'.\'']) {
       const served = servedPage();
       served.stop(`${HOME}assets/phaser-BD9WVfHR.js`, message);
-      expect(served.notes()[0]?.textContent, message).toBe(TOO_OLD);
+      expect(served.notes()[0]?.textContent, message).toBe(BOOT.tooOld);
     }
   });
 
@@ -552,7 +543,7 @@ describe('the note the page shows when a script of the game cannot be read or st
     twice.fail(ownScript());
     expect(twice.notes()).toHaveLength(1);
     // The first sentence stays: the later ones are consequences.
-    expect(twice.notes()[0]?.textContent).toBe(TOO_OLD);
+    expect(twice.notes()[0]?.textContent).toBe(BOOT.tooOld);
   });
 
   it('leaves the sentence the game itself has put up alone', () => {
@@ -572,7 +563,7 @@ describe('the note the page shows when a script of the game cannot be read or st
     expect(served.notes()).toEqual([]);
     served.finishParsing();
     expect(served.notes()).toHaveLength(1);
-    expect(served.notes()[0]?.textContent).toBe(TOO_OLD);
+    expect(served.notes()[0]?.textContent).toBe(BOOT.tooOld);
   });
 });
 
@@ -605,11 +596,11 @@ describe('the note the page shows when an import of the game fails (quality-3)',
     // Chromium gives no address at all for this one.
     const chromium = servedPage();
     chromium.reject(thrown('SyntaxError', 'Invalid left-hand side in assignment'));
-    expect(chromium.notes()[0]?.textContent).toBe(TOO_OLD);
+    expect(chromium.notes()[0]?.textContent).toBe(BOOT.tooOld);
 
     const firefox = servedPage();
     firefox.reject({ name: 'SyntaxError', message: "expected expression, got '.'", stack: '', fileName: `${HOME}assets/index-B1x2y3z4.js` });
-    expect(firefox.notes()[0]?.textContent).toBe(TOO_OLD);
+    expect(firefox.notes()[0]?.textContent).toBe(BOOT.tooOld);
   });
 
   it('takes the browser at its word when it names no address but speaks of a module', () => {
@@ -725,7 +716,7 @@ describe('the note goes by itself when the game starts after all (quality-3)', (
     const old = servedPage({ observer: false });
     old.stop(`${HOME}assets/index.js`, "SyntaxError: Unexpected token '?'");
     expect(old.notes()).toHaveLength(1);
-    expect(old.notes()[0]?.textContent).toBe(TOO_OLD);
+    expect(old.notes()[0]?.textContent).toBe(BOOT.tooOld);
     expect(old.watchers).toEqual([]);
   });
 
@@ -744,7 +735,7 @@ describe('a browser that knows no modules (quality-3)', () => {
     const served = servedPage();
     served.runFallback();
     expect(served.notes()).toHaveLength(1);
-    expect(served.notes()[0]?.textContent).toBe(TOO_OLD);
+    expect(served.notes()[0]?.textContent).toBe(BOOT.tooOld);
   });
 
   it('says it once, and not over a game that has drawn', () => {

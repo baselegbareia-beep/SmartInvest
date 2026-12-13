@@ -80,8 +80,11 @@ export const STREAK_CHIP = {
   ended: (best: number): string => `No streak just now. Tonight's puzzle starts a new one. Best: ${nights(best)}.`,
   resting: (previous: number, best: number): string =>
     `Your streak of ${nights(previous)} is resting. Light one Night Watch island to carry it on. Best: ${nights(best)}.`,
+  /** Says what a freeze is for, in the one place the player can ask about the streak. */
   live: (current: number, ready: number, best: number): string =>
-    `${capital(nights(current))} in a row. ${ready === 0 ? 'No streak freeze ready' : `${capital(freezes(ready))} ready`}. Best: ${nights(best)}.`,
+    `${capital(nights(current))} in a row. ${
+      ready === 0 ? 'No streak freeze ready just now.' : `${capital(freezes(ready))} ready: a missed night will not break it.`
+    } Best: ${nights(best)}.`,
 };
 
 // --- The play screen --------------------------------------------------------------------------------
@@ -113,7 +116,9 @@ export const CAPTIONS = {
   bridgeSide: 'A bridge can only be stepped onto from one of its ends.',
   fog: 'Fog. Light the lantern beside it first.',
   /** Under a hard daily before its first move, while the player is still new to the game. */
-  hardNight: "This is one of the week's harder islands. Undo and hints are always free.",
+  hardNight: "This is one of the week's harder islands. Undo and hints never run out.",
+  /** Under the Night Watch island that will mend a resting streak, before its first move. */
+  mendHere: 'Light this island and your streak carries on.',
   /** Under a lesson island before its first move. `what` stands inside the sentence: 'mirrors'. */
   lesson: (what: string): string => `This small island is for trying ${what}. Tonight's puzzle follows.`,
   hintForward: 'Follow the glow.',
@@ -153,6 +158,8 @@ export const TOASTS = {
   challengeUnreadable: 'That challenge link could not be read, so the game opened as usual.',
   challengeWaiting: 'A friend sent you an island. It is waiting in Night Watch.',
   copied: 'Copied. Paste it wherever you like.',
+  /** The next Night Watch island could not be made ready; the button that asked for it asks again. */
+  watchUnprepared: 'The next island could not be prepared. Please try once more.',
   rareGlass: (name: string): string => `A rare lantern. Its glass is yours now: ${name}. You can wear it in More.`,
   streakMended: (streak: number): string => `Your streak is mended: ${nights(streak)}. Tonight's puzzle carries it on.`,
   streakFresh: (best: number): string => `A fresh start. Your best of ${nights(best)} stays on record.`,
@@ -178,7 +185,7 @@ export const TOASTS = {
   staleCopy: 'This game was continued in another tab. Reload to carry on from there.',
   staleAction: 'Reload',
   installed: `Installed. ${GAME.title} is on your home screen.`,
-  erased: 'Progress erased. A new first night begins.',
+  erased: 'Progress erased. The game starts over from here.',
   newerSave: 'This device holds a save from a newer version of the game. It was set aside and a new one started.',
 };
 
@@ -344,10 +351,13 @@ export const MORE = {
   howToPlay: [
     'Drag one unbroken line from the keeper over every tile. Lanterns light as the line passes.',
     'The line moves up, down, left or right. It never crosses itself, and it may end anywhere.',
-    'Undo, restart and hints are always free. Three stars for a clean line, two for at most three steps back, one for a lit island.',
+    'Undo, restart and hints are always free and never run out. Three stars for a clean line: no step back and no hint. Two for at most three steps back and no hint. One for any lit island.',
+    'Miss a night and the streak holds by itself, up to two nights: each one uses a streak freeze. After a longer break, one Night Watch island mends the streak.',
   ],
   keyboard: 'Keyboard: the arrow keys or W, A, S and D draw the line. Z or Backspace steps back, R restarts, H shows a hint.',
   privacyDevice: 'There are no accounts. Your progress stays on this device and is never sent anywhere.',
+  /** In its place inside a portal: the game can speak for itself only, with the portal's code on the page. */
+  privacyDevicePortal: 'The game has no accounts. It keeps your progress in this browser and sends it nowhere itself.',
   /**
    * What every statistics service built into a copy receives: the fields of src/contracts/events.ts
    * and the context the game sets. Followed by one of the two sentences below.
@@ -376,7 +386,7 @@ export const MORE = {
    * the two moments worth celebrating, and the parameters of every invite link it asks for.
    */
   privacyPortal:
-    "You are playing inside a games portal. The portal runs code of its own on this page. The game tells it when the game starts loading and when it has loaded, when an island is being played, and when tonight's island is lit or a rare lantern's glass is won. It asks the portal for the links you can send to a friend and tells it what each is for: the kind of share and, for a challenge, the island. What the portal itself collects is described in its privacy policy.",
+    "You are playing inside a games portal. The portal runs code of its own on this page. The game tells it when the game starts loading and when it has loaded, when an island is being played, and when tonight's island is lit or a rare lantern's glass is won. It asks the portal for the links you can send to a friend and tells it what each is for: the kind of share and, for a challenge, the island. What the portal itself collects or keeps is described in its privacy policy.",
   /** True wherever the file is hosted: the build variable may name any static host. */
   privacySettingsFile: 'The game also fetches a small settings file of its own and sends nothing with it.',
   privacyReminders: 'Reminders are off unless you turn them on.',
@@ -396,8 +406,14 @@ export const MORE = {
 
 // --- When the game cannot start ------------------------------------------------------------------------
 
+/**
+ * The page (index.html) carries its own copies of both sentences, for a failure before any code of
+ * the game runs; tests/unit/services/page.test.ts holds the copies equal to these.
+ */
 export const BOOT = {
   failed: `${GAME.title} could not start in this browser. Reloading the page may help; your progress is not affected.`,
+  /** The browser cannot read the game's code at all, so reloading would not help. */
+  tooOld: `${GAME.title} needs a newer browser than this one. Your progress is not affected.`,
 };
 
 // --- Debug panel (never shown in normal play) ----------------------------------------------------------
