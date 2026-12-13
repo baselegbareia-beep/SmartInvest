@@ -8,6 +8,7 @@ import {
   CHALLENGE,
   CONTROLS,
   DAILY_DONE,
+  HEADER,
   ISLAND,
   JOURNAL,
   MORE,
@@ -76,6 +77,12 @@ export function pageVM(n: number, fresh: boolean, label?: string): PageVM | null
 export function discoveryVM(mechanic: Mechanic): DiscoveryVM {
   const note = DISCOVERIES[mechanic];
   return { id: note.id, title: note.title, text: note.text, rule: note.rule };
+}
+
+/** A lesson island in words: the line under the title, and what the board says before the first move. */
+export function lessonWords(mechanic: Mechanic): { subtitle: string; caption: string } {
+  const note = DISCOVERIES[mechanic];
+  return { subtitle: HEADER.lesson(note.title), caption: CAPTIONS.lesson(note.inSentence) };
 }
 
 export function hudVM(run: LevelRun): HudVM {

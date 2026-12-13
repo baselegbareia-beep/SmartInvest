@@ -64,6 +64,8 @@ export const HEADER = {
   /** A puzzle of an earlier night that is still being finished. */
   lateNight: (night: number, nightsAgo: number): string =>
     nightsAgo === 1 ? `Night ${night} · last night's puzzle` : `Night ${night} · an earlier night's puzzle`,
+  /** The small island that comes before tonight's puzzle for a mechanic the player has not met. `title`: 'Mirrors'. */
+  lesson: (title: string): string => `A small island first · ${title}`,
   watch: (n: number): string => `Night Watch · watch ${n}`,
   watchPlain: 'Night Watch',
   challenge: "A friend's challenge",
@@ -94,6 +96,7 @@ export const CONTROLS = {
   ownWatch: 'On to your own watch',
   challengeFriend: 'Challenge a friend',
   skip: 'Skip',
+  skipLesson: "Skip to tonight's puzzle",
 };
 
 export const CAPTIONS = {
@@ -108,6 +111,8 @@ export const CAPTIONS = {
   fog: 'Fog. Light the lantern beside it first.',
   /** Under a hard daily before its first move, while the player is still new to the game. */
   hardNight: "This is one of the week's harder islands. Undo and hints are always free.",
+  /** Under a lesson island before its first move. `what` stands inside the sentence: 'mirrors'. */
+  lesson: (what: string): string => `This small island is for trying ${what}. Tonight's puzzle follows.`,
   hintForward: 'Follow the glow.',
   hintStepBack: 'This line cannot be finished from here. Step back to the marked tile.',
   loadingWatch: 'Charting the next island.',
@@ -269,6 +274,7 @@ export const SURVEY = {
   unsure: 'Not sure',
   no: 'No',
   skip: 'Skip',
+  skipLesson: "Skip to tonight's puzzle",
 };
 
 export const SHARE_FALLBACK = {

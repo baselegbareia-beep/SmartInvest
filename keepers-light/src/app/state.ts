@@ -26,7 +26,7 @@ export interface StreakChipVM {
 }
 
 export interface HeaderVM {
-  /** Under the title: "Night 6 · Saturday", "First night", "Night Watch · watch 4", "A friend's challenge". */
+  /** Under the title: "Night 6 · Saturday", "First night", "A small island first · Mirrors", "Night Watch · watch 4", "A friend's challenge". */
   subtitle: string;
   /** Null hides the chip (first night, or the no-streak experiment arm). */
   streak: StreakChipVM | null;
@@ -43,7 +43,8 @@ export type ControlId =
   | 'go_tonight'
   | 'next_watch'
   | 'challenge_friend'
-  | 'skip_watch';
+  | 'skip_watch'
+  | 'skip_lesson';
 
 export interface ControlVM {
   id: ControlId;
@@ -64,8 +65,16 @@ export interface HudVM {
 export interface PlayVM {
   /** Null hides the counters (the first two boards show nothing but the board). */
   hud: HudVM | null;
-  /** One calm line under the board. `notice` is a refused-move explanation and is announced to screen readers. */
-  caption: { text: string; tone: 'calm' | 'notice' };
+  /**
+   * One line under the board. `notice` is drawn as an answer to something the player did (a refused
+   * move, a line that is stuck, a hint that points back).
+   * `spoken`: this caption must reach a screen reader (every refusal, a stuck line, the hint's
+   * words); ordinary calm captions are not spoken.
+   * `said`: a serial that rises every time the app gives a caption that is to be spoken, also when
+   * its words are the same as last time, so that the interface can say them again. It never falls
+   * during a page's life and is not saved.
+   */
+  caption: { text: string; tone: 'calm' | 'notice'; spoken: boolean; said: number };
   /** Buttons in the thumb zone, left to right. May be empty. */
   controls: ControlVM[];
   /** When set, the board is replaced by this message (Night Watch locked until tonight's puzzle is lit). */

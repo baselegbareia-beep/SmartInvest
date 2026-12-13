@@ -22,6 +22,7 @@ import { LevelRun } from '../core/run';
 import type { Level } from '../core/types';
 import type { BoardOptions, GameView, GameViewEvents } from '../game/contract';
 import { formatTime, nightAt, nextNightAtMs, parseTime, weekdayName, weekdayOfNight } from '../meta/calendar';
+import { lessonNight, lessonsDue } from '../meta/lessons';
 import type { DailyOutcome } from '../meta/progress';
 import {
   addPlayTime,
@@ -68,6 +69,7 @@ import {
   hudVM,
   islandVM,
   journalVM,
+  lessonWords,
   levelRef,
   lookVM,
   moreVM,
@@ -114,10 +116,18 @@ const MAX_ERRORS_PER_SESSION = 20;
 const RELOAD_GRACE_MS = 2_000;
 
 type Entrance = BoardOptions['entrance'];
-type Caption = PlayVM['caption'];
+/** A caption as the flows set it. Its serial (PlayVM.caption.said) is stamped on when the play screen is composed. */
+type Caption = Omit<PlayVM['caption'], 'said'>;
+/** The play screen before its caption has that serial. */
+type PlayDraft = Omit<PlayVM, 'caption'> & { caption: Caption };
 
-const NO_CAPTION: Caption = { text: '', tone: 'calm' };
-const EMPTY_PLAY: PlayVM = { hud: null, caption: NO_CAPTION, controls: [], locked: null, done: null, result: null };
+/** An ordinary line under the board: shown, not read out. */
+const calm = (text: string): Caption => ({ text, tone: 'calm', spoken: false });
+/** An answer to something the player did (a refused move, a stuck line): read out as well. */
+const notice = (text: string): Caption => ({ text, tone: 'notice', spoken: true });
+
+const NO_CAPTION: Caption = calm('');
+const EMPTY_PLAY: PlayDraft = { hud: null, caption: NO_CAPTION, controls: [], locked: null, done: null, result: null };
 
 /**
  * One board and its run, as a tab holds it.
@@ -136,6 +146,8 @@ interface Slot {
   board: number;
   /** Night Watch and challenges. */
   key: WatchKey | null;
+  /** A lesson: the mechanic this small island is for. */
+  mechanic: Mechanic | null;
   rare: { cell: number; glassId: string } | null;
   ghost: BoardOptions['ghost'];
   review: boolean;
@@ -170,6 +182,8 @@ interface Session {
   abandoned: Set<string>;
   followUpShown: boolean;
   breakNoteShown: boolean;
+  /** "Skip to tonight's puzzle" was chosen: no lesson is offered again in this session. */
+  lessonsSkipped: boolean;
   errors: number;
 }
 
@@ -255,6 +269,12 @@ export function createApp(deps: AppDeps): App {
   let portalMuted = false;
   let ftueFirstMoveSent = false;
   let gameplayOn = false;
+  /**
+   * PlayVM.caption.said: how many captions that are to be spoken have been given since the page
+   * opened. Raised by spoke(); a state that differs in nothing else is still published, so the
+   * interface can say the same words again.
+   */
+  let said = 0;
 
   /** The first screen has been chosen: from here a challenge link that turns up is followed at once. */
   let booted = false;
@@ -306,6 +326,7 @@ export function createApp(deps: AppDeps): App {
       abandoned: new Set(),
       followUpShown: false,
       breakNoteShown: false,
+      lessonsSkipped: false,
       errors: 0,
     };
   }
@@ -322,7 +343,7 @@ export function createApp(deps: AppDeps): App {
   const listeners = new Set<(state: AppState, previous: AppState) => void>();
   let stale = true;
   let header: HeaderVM = { subtitle: '', streak: null };
-  let play: PlayVM = EMPTY_PLAY;
+  let play: PlayVM = composePlay();
   let journal = journalVM(save, tunables, currentNight);
   let island = islandVM(save, tunables, null, false);
   let more = composeMore();
@@ -428,14 +449,20 @@ export function createApp(deps: AppDeps): App {
       if (watchPending === 'challenge') return HEADER.challenge;
       return watchLocked() ? HEADER.watchPlain : HEADER.watch(save.watch.level + 1);
     }
+    if (tonightSlot && tonightSlot.mechanic !== null) return lessonWords(tonightSlot.mechanic).subtitle;
     const night = tonightSlot && tonightSlot.mode === 'daily' ? tonightSlot.night : currentNight;
     return night < currentNight ? HEADER.lateNight(night, currentNight - night) : HEADER.night(night, weekdayName(night));
   }
 
   function composePlay(): PlayVM {
+    const draft = draftPlay();
+    return { ...draft, caption: { ...draft.caption, said } };
+  }
+
+  function draftPlay(): PlayDraft {
     if (playTab === 'watch') {
       if (watchSlot) return slotPlay(watchSlot);
-      if (watchPending) return { ...EMPTY_PLAY, caption: { text: watchSlow ? CAPTIONS.loadingWatch : '', tone: 'calm' } };
+      if (watchPending) return { ...EMPTY_PLAY, caption: calm(watchSlow ? CAPTIONS.loadingWatch : '') };
       if (watchLocked()) {
         return {
           ...EMPTY_PLAY,
@@ -447,7 +474,7 @@ export function createApp(deps: AppDeps): App {
     return tonightSlot ? slotPlay(tonightSlot) : EMPTY_PLAY;
   }
 
-  function slotPlay(slot: Slot): PlayVM {
+  function slotPlay(slot: Slot): PlayDraft {
     const run = slot.run;
     const playing = slot.phase === 'playing';
     const atKeeper = run.line.length <= 1;
@@ -457,11 +484,12 @@ export function createApp(deps: AppDeps): App {
     if (slot.mode === 'ftue') {
       // Boards one and two show nothing but the board. The third brings Undo, and a word when the line is stuck.
       if (slot.board < FTUE_BOARDS || !playing) return EMPTY_PLAY;
-      return { ...EMPTY_PLAY, caption: stuck ? { text: CAPTIONS.stuckFirstNight, tone: 'notice' } : NO_CAPTION, controls: [undo] };
+      return { ...EMPTY_PLAY, caption: stuck ? notice(CAPTIONS.stuckFirstNight) : NO_CAPTION, controls: [undo] };
     }
 
-    const base: PlayVM = { ...EMPTY_PLAY, hud: hudVM(run) };
-    if (slot.phase === 'lit') return base;
+    const base: PlayDraft = { ...EMPTY_PLAY, hud: hudVM(run) };
+    // A lit lesson has no result to show and nothing to offer: the next island follows it at once.
+    if (slot.phase === 'lit' || (slot.mode === 'lesson' && slot.phase === 'done')) return base;
 
     if (slot.phase === 'done') {
       if (slot.mode === 'daily') {
@@ -487,21 +515,33 @@ export function createApp(deps: AppDeps): App {
       control('restart', CONTROLS.restart, 'plain', { disabled: atKeeper }),
       control('hint', CONTROLS.hint),
       ...(slot.mode === 'watch' ? [control('skip_watch', CONTROLS.skip, 'quiet')] : []),
+      ...(slot.mode === 'lesson' ? [control('skip_lesson', CONTROLS.skipLesson, 'quiet')] : []),
     ];
-    const caption = slot.caption ?? (stuck ? { text: CAPTIONS.stuck, tone: 'notice' as const } : openingCaption(slot, atKeeper));
+    const caption = slot.caption ?? (stuck ? notice(CAPTIONS.stuck) : openingCaption(slot, atKeeper));
     return { ...base, caption, controls };
   }
 
   /**
+   * What a board says before the line leaves the keeper.
+   *
+   * A lesson says what it is: a small island for trying the new thing, with tonight's puzzle after it.
+   *
    * The puzzle is the same for everyone, so a player who arrives at a weekend meets the hardest
    * islands of the week straight after the first night. They are told so, once the board is in
    * front of them and before they draw: honest, and a reminder that help costs nothing.
    */
   function openingCaption(slot: Slot, atKeeper: boolean): Caption {
-    if (slot.mode !== 'daily' || !atKeeper) return NO_CAPTION;
+    if (!atKeeper) return NO_CAPTION;
+    if (slot.mechanic !== null) return calm(lessonWords(slot.mechanic).caption);
+    if (slot.mode !== 'daily') return NO_CAPTION;
     const tier = slot.run.level.grade.tier;
     if (tier !== 'hard' && tier !== 'expert') return NO_CAPTION;
-    return Object.keys(save.daily.results).length < NEWCOMER_DAILIES ? { text: CAPTIONS.hardNight, tone: 'calm' } : NO_CAPTION;
+    return Object.keys(save.daily.results).length < NEWCOMER_DAILIES ? calm(CAPTIONS.hardNight) : NO_CAPTION;
+  }
+
+  /** A caption that is to be spoken has just been given: the interface says it, also when the words are the same as last time. */
+  function spoke(): void {
+    said += 1;
   }
 
   // --- Toasts ----------------------------------------------------------------------------------------
@@ -587,6 +627,7 @@ export function createApp(deps: AppDeps): App {
       night: 0,
       board: 0,
       key: null,
+      mechanic: null,
       rare: null,
       ghost: null,
       review: false,
@@ -672,18 +713,26 @@ export function createApp(deps: AppDeps): App {
     });
   }
 
-  function saveLine(slot: Slot): void {
-    if (slot.review || slot.phase !== 'playing' || !slot.run.started || slot.run.complete) return;
-    const snapshot = slot.run.snapshot();
+  /**
+   * Keep the line of a board that is kept between visits: tonight's puzzle and the player's own
+   * watch. A first-night board, a lesson and a friend's island start again after a reload, so
+   * nothing is written for them.
+   */
+  function storeLine(slot: Slot): void {
     if (slot.mode === 'daily') {
       saves.update((s) => {
-        s.daily.progress = snapshot;
+        s.daily.progress = slot.run.snapshot();
       });
     } else if (slot.mode === 'watch') {
       saves.update((s) => {
-        s.watch.progress = snapshot;
+        s.watch.progress = slot.run.snapshot();
       });
     }
+  }
+
+  function saveLine(slot: Slot): void {
+    if (slot.review || slot.phase !== 'playing' || !slot.run.started || slot.run.complete) return;
+    storeLine(slot);
   }
 
   function noteLevelStarted(slot: Slot): void {
@@ -833,6 +882,11 @@ export function createApp(deps: AppDeps): App {
     }
 
     const level = levels.daily(night);
+    const lesson = lessonBefore(level, night);
+    if (lesson !== null) {
+      startLesson(lesson, entrance);
+      return;
+    }
     const lit = dailyResult(save, night) !== null;
     const ownLine = save.daily.lastLine && save.daily.lastLine.night === night ? save.daily.lastLine.path : null;
     const run = lit ? LevelRun.finished(level, ownLine) : new LevelRun(level, snapshot);
@@ -847,6 +901,49 @@ export function createApp(deps: AppDeps): App {
     tonightSlot = slot;
     present(slot, lit || snapshot ? (entrance === 'next' ? 'next' : 'restore') : entrance);
     publish();
+  }
+
+  // --- Lessons: a late joiner meets one mechanic at a time ---------------------------------------------
+
+  /**
+   * The lesson that comes before this daily puzzle, if any: the first mechanic on it that the
+   * player has not met (meta/lessons), and the small island that mechanic first appeared on.
+   * Asked whenever tonight's board is loaded, so a lesson that is lit leads to the next one, or
+   * to the puzzle itself. None once "Skip to tonight's puzzle" was chosen in this session.
+   */
+  function lessonBefore(puzzle: Level, night: number): { mechanic: Mechanic; level: Level } | null {
+    if (session.lessonsSkipped) return null;
+    for (const mechanic of lessonsDue(save, puzzle, night)) {
+      const level = levels.daily(lessonNight(mechanic));
+      // The sheet that makes a mechanic met comes with a board that carries it. A board without it teaches nothing.
+      if (mechanicsOf(level).includes(mechanic)) return { mechanic, level };
+    }
+    return null;
+  }
+
+  /**
+   * A lesson is a board on the Tonight tab like a first-night board: it is followed at once by
+   * the next one. It is not a daily puzzle: nothing of it is kept in the save but the discovery
+   * its sheet records, so it lights no house, opens no page and counts for no streak.
+   */
+  function startLesson(lesson: { mechanic: Mechanic; level: Level }, entrance: Entrance): void {
+    const slot = newSlot('lesson', lesson.level, new LevelRun(lesson.level), `lesson-${lesson.mechanic}`);
+    slot.mechanic = lesson.mechanic;
+    slot.spotlight = undiscovered(save, mechanicsOf(lesson.level));
+    tonightSlot = slot;
+    present(slot, entrance);
+    publish();
+  }
+
+  /** A lesson is lit: it counts as play, like a first-night board, and for nothing else. */
+  function completeLesson(): void {
+    stopGameplay();
+  }
+
+  /** The lesson's celebration is over, or it was skipped: the next lesson, or tonight's puzzle, glides in. */
+  function afterLesson(): void {
+    tonightSlot = null;
+    loadTonight('next');
   }
 
   function completeDaily(slot: Slot): void {
@@ -1231,7 +1328,15 @@ export function createApp(deps: AppDeps): App {
     active();
     const text = refusalCaption(payload.reason, payload.must);
     if (text === null) return;
-    slot.caption = { text, tone: 'notice' };
+    slot.caption = notice(text);
+    spoke();
+    publish();
+  }
+
+  function onStuck(payload: GameViewEvents['stuck']): void {
+    const slot = shownSlot();
+    // The words for a stuck line are spoken where they are shown: not on the first two boards of the first night.
+    if (payload.stuck && slot && slotPlay(slot).caption.spoken) spoke();
     publish();
   }
 
@@ -1248,7 +1353,7 @@ export function createApp(deps: AppDeps): App {
     slot.phase = 'lit';
     slot.caption = null;
     session.levelsCompleted += 1;
-    if (slot.mode === 'ftue') {
+    if (slot.mode === 'ftue' || slot.mode === 'lesson') {
       const run = slot.run;
       track('level_complete', {
         ...ref(slot),
@@ -1259,7 +1364,8 @@ export function createApp(deps: AppDeps): App {
         stars: run.stars(),
         attempts: run.attempts,
       });
-      completeFtue(slot);
+      if (slot.mode === 'ftue') completeFtue(slot);
+      else completeLesson();
     } else if (slot.mode === 'daily') {
       completeDaily(slot);
     } else {
@@ -1287,6 +1393,8 @@ export function createApp(deps: AppDeps): App {
     if (slot.mode === 'ftue') {
       if (slot.board < FTUE_BOARDS) startFtue(slot.board + 1, 'next');
       else openPrologue();
+    } else if (slot.mode === 'lesson') {
+      afterLesson();
     } else if (slot.mode === 'daily') {
       openDailyDone(slot);
     } else if (slot.mode === 'challenge') {
@@ -1360,6 +1468,17 @@ export function createApp(deps: AppDeps): App {
           publish();
         }
         return;
+      case 'skip_lesson':
+        if (slot && slot.mode === 'lesson' && slot.phase === 'playing') {
+          sfx.ui('tap');
+          abandon(slot, 'skipped');
+          stopGameplay();
+          // Every lesson still to come is left as well: the sheets of tonight's puzzle explain what is new on it.
+          session.lessonsSkipped = true;
+          afterLesson();
+          publish();
+        }
+        return;
     }
   }
 
@@ -1371,16 +1490,12 @@ export function createApp(deps: AppDeps): App {
     slot.run.noteHint();
     view?.showHint(hint);
     track('hint_used', { ...ref(slot), progress_pct: progressPct(slot.run), hint_n: slot.run.hints, kind: hint.kind });
-    slot.caption = hint.kind === 'forward' ? { text: CAPTIONS.hintForward, tone: 'calm' } : { text: CAPTIONS.hintStepBack, tone: 'notice' };
-    if (!slot.run.started) {
-      // A hint asked for before the first move is still part of this line's story.
-      saves.update((s) => {
-        if (slot.mode === 'daily') s.daily.progress = slot.run.snapshot();
-        else if (slot.mode === 'watch') s.watch.progress = slot.run.snapshot();
-      });
-    } else {
-      saveLine(slot);
-    }
+    // The hint answers a key or a button, so its words are spoken, also the calm ones that point the way on.
+    slot.caption = hint.kind === 'forward' ? { ...calm(CAPTIONS.hintForward), spoken: true } : notice(CAPTIONS.hintStepBack);
+    spoke();
+    // A hint asked for before the first move is still part of this line's story.
+    if (!slot.run.started) storeLine(slot);
+    else saveLine(slot);
     publish();
   }
 
@@ -1683,7 +1798,9 @@ export function createApp(deps: AppDeps): App {
           loadTonight('next');
         }
       }
-    } else if (!slot && !bare && forwards) {
+    } else if (!bare && forwards) {
+      // No puzzle is on the table, or a lesson is. A lesson belongs to no night: it stays, and the
+      // puzzle that follows it is the one of the night it then is.
       toast(TOASTS.newNight);
     }
 
@@ -2293,7 +2410,7 @@ export function createApp(deps: AppDeps): App {
       gameView.on('step', onStep),
       gameView.on('undo', onLineChanged),
       gameView.on('refused', onRefused),
-      gameView.on('stuck', () => publish()),
+      gameView.on('stuck', onStuck),
       gameView.on('complete', onComplete),
       gameView.on('celebrated', onCelebrated),
       gameView.on('house', (payload) => {

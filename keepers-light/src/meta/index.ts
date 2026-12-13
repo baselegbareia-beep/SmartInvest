@@ -7,3 +7,4 @@ export * from './share';
 export * from './stats';
 export * from './wellbeing';
 export * from './reminderPolicy';
+export * from './lessons';
