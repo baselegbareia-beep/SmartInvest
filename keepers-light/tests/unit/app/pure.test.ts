@@ -196,7 +196,8 @@ describe('the privacy note', () => {
       MORE.privacyNothingForSale,
     ]);
     expect(privacyLines(copy({ fetchesFile: true, remoteSinks: ['posthog'] }))[4]).toBe(MORE.privacySettingsFile);
-    expect(MORE.privacySettingsFile).toBe('The game fetches its settings file from its own address and sends nothing with it.');
+    // The file may live on any static host, so the sentence must not say where it comes from.
+    expect(MORE.privacySettingsFile).toBe('The game also fetches a small settings file of its own and sends nothing with it.');
   });
 
   it('speaks of reminders only where there are some, and of the calendar where that is all there is', () => {

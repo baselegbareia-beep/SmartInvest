@@ -159,8 +159,13 @@ upper-cased.
 
 **Boot.** Create services, load the save, freeze tunables and experiment variants for the session,
 mount the DOM shell, mount the canvas, show the first board. Fire `load_time` when the first board
-is interactive, then `session_start`. Nothing may delay the first board: no awaited network call,
-no sheet before it is visible.
+is interactive, then `session_start` (and `notif_open` when the visit came from a reminder) once
+`platform.init()` has settled as well: in the same task on the web and in the artifact build,
+later on a slow portal, where `load_time`, `ftue_step_1` or a quick `level_start` may come first.
+A page hidden or closed before that sends `session_start` with what is known, then `session_end`:
+never two `session_start`s for one page load, never a `session_end` without one. After
+`session_start` the source parameters are removed from the address. Nothing may delay the first
+board: no awaited network call, no sheet before it is visible.
 
 **First night (the 60-second script).** Three boards from the pack, each loading the instant the
 previous one is lit, with no sheet in between.
@@ -172,11 +177,13 @@ previous one is lit, with no sheet in between.
 | 3 | 4x4 box with a tempting dead end | the Undo button appears; it glows when the line is stuck. | mistakes are free |
 
 Events: `ftue_step_1` board 1 on screen, `ftue_step_2` first move, `ftue_step_3..5` boards 1-3 lit.
-Then the **prologue sheet**: the first journal page ("The last lantern went out at three in the
+Then the **prologue sheet**: the journal's Prologue ("The last lantern went out at three in the
 morning. The keeper did not return...") with **One more night** (start tonight's puzzle, or the
 friend's challenge the game was opened with) and **Continue tomorrow** (close; tonight's board waits
 untouched, no nagging). If `ftue.enabled` is false the boards are skipped and the prologue is
 simply present in the journal.
+The first night is over when this sheet is answered or closed. A page reloaded before that opens
+on the lit third board with the sheet over it, and `ftue_step_5` is not sent again.
 
 **Tonight.** Load night `n` (restoring an unfinished line). For every mechanic on the board the
 player has not met: a **discovery sheet** first (the keeper's note, the rule in one sentence), the
@@ -189,9 +196,10 @@ restarts, H hints (not while a sheet is open).
 
 When the last tile is covered: record the result, update the streak, open the next page, light
 the next house, grant milestone glass, fire `level_complete` and `daily_complete`; after the
-celebration open the **done-for-today sheet** (`done_for_today_shown`): stars, tries, streak, house
-and season bar, the new journal page with "Read more", then **Share**, **One more night (Night
-Watch)** as an offer, and **Done for today**. It closes by saying plainly that this was the whole
+celebration open the **done-for-today sheet** (`done_for_today_shown`): stars, tries, what the
+night earned (new lamp glass, the end of the chapter), streak, house and season bar, the new
+journal page with "Read more", then **Share**, **One more night (Night Watch)** as an offer, and
+**Done for today**. It closes by saying plainly that this was the whole
 of tonight's puzzle and when the next arrives. Reopening the Tonight tab shows the lit board and
 that same note.
 
@@ -200,6 +208,11 @@ the reminder offer (section 8) if eligible, else the monthly wellbeing question 
 
 A night that rolls over while a line is in progress may still be finished and counts for its own
 night; an untouched or finished board is replaced by the new night with a short toast.
+The night is read from the clock at the moment a daily is completed, so a puzzle finished just
+after 00:00 UTC gets the late sheet (**On to tonight**) and no second message. A clock that moves
+back is not a new night: the board of the night it now is comes without a toast, nothing is
+reported as left, the streak is not touched, and a line stored for the later night stays in the
+save until a new line replaces it.
 
 **Night Watch.** Open from day one unless `watch.access` is `afterDaily`, in which case the tab
 explains that it opens after tonight's puzzle and offers the way there. Controls: Undo, Restart,
@@ -208,10 +221,19 @@ Hint, Skip. A lit board shows its stars and one line in place of the caption and
 lantern (chance `watch.rareLanternChance`, never before `rareLanternMinSolved` boards, only while
 rare glass remains) carries one lamp glass; lighting the board keeps it (`cosmetic_unlock`), told by
 a toast. `night_watch_start` fires on entering the mode with its source.
+In the `afterDaily` arm a new night closes the watch again until tonight is lit, also when one of
+its boards is on the table: the board is put away with its line kept in the save and the tab shows
+the locked view. A board whose celebration is running and a friend's island are left alone. A
+streak waiting to be mended keeps the watch open until it is mended or **Start fresh** is chosen.
 
 **Friend challenge.** Opening `#watch-<code>` shows a short intro sheet, then the same board the
 friend played. Finishing it offers **Send your result back**. It does not advance the player's own
 Night Watch. A brand-new player gets the first-night boards first.
+A link followed while the game is open is read at once. On the Night Watch tab, with no sheet open
+and no line in progress, the friend's island is shown straight away; anywhere else it waits in
+Night Watch with a badge and the toast "A friend sent you an island. It is waiting in Night
+Watch." The same link can be followed again later. During the first night it waits for the
+prologue sheet.
 
 **Streak.** Counted in nights with a lit daily. Missing a night spends a freeze automatically
 (`streak_freeze_used`, a calm toast on return). Two freezes at most; one is earned back at every
@@ -231,16 +253,23 @@ session suggests a break. The stats screen shows play time today and in total.
 
 ## 7. Analytics: when each event fires
 
-`level_start`: once per level per session, on the first move of its board. (A board that was only
-shown has not been started: both play tabs always hold a board, so "shown" would count boards the
-player never meant to play.)
+`session_start` carries `source` and `first_source` (section 8, Sharing).
+`level_start`: once per level per session, on the first move of its board, or when the debug panel
+solves it. (A board that was only shown has not been started: both play tabs always hold a board,
+so "shown" would count boards the player never meant to play.)
 `level_complete`: on the last tile. `level_abandon`: a started, unfinished level is skipped, replaced
 by a new night, or left when the session ends (once per level per session). `restart`: Restart
 pressed with a line longer than the keeper. `hint_used`: each hint. `session_end`: page hidden or
 closed; flush sinks. `settings_change`: one per changed setting, including the reminder switch and
-the lamp glass. `error`: `window.onerror` and unhandled rejections, message trimmed to 120
+the lamp glass; a calendar entry switches nothing on and sends none; the statistics switch is
+applied before its own change is reported, so "off" stays on the device and "on" is the first
+thing a sink hears. `journal_page_view` is not sent for a sheet that shows no page (the
+lantern-only arm); discovery notes still report. `error`: `window.onerror` and unhandled rejections, message trimmed to 120
 characters, no stack. `experiment_exposure`: once per session per enabled experiment.
 Every event carries `app_version`, `platform` and the player's variants as context.
+On a portal, `gameplayStart` is called on the first move of any board, first-night boards
+included, and `gameplayStop` when a board is lit, when a sheet opens over a board, when the tab is
+left and when the page is hidden.
 
 ## 8. Services (src/services, src/meta)
 
@@ -262,8 +291,11 @@ that storage changed (`SaveStore.isStale`). A stale copy that comes to the front
 so the player sees the game as the other copy left it. A copy that becomes stale while it is on
 screen (two windows side by side) does not reload by itself, since two visible copies would reload
 each other for ever: it shows a toast that stays, "This game was continued in another tab. Reload
-to carry on from there.", with **Reload**. Storage that was cleared, a write the browser refused
-and the in-memory fallback are not staleness.
+to carry on from there.", with **Reload**. The notice is shown during the first night too, goes
+before an update toast, and comes back when a board is lit on a stale copy (that board is not
+saved, and the notice says so). Where the browser does not reload within two seconds, the copy
+carries on and shows the notice. Storage that was cleared, a write the browser refused and the
+in-memory fallback are not staleness.
 
 *Erase progress* (in More) starts the game over: a new anonymous player id, first night, daily
 puzzles, streak, journal, discoveries, Night Watch run, lamp glass, statistics and wellbeing
@@ -272,7 +304,10 @@ haptics, contrast, text size, reduced motion, anonymous statistics, the reminder
 the record that the reminder was offered and how it was answered, the time of the last wellbeing
 question, and where the first visit came from. It is the player's explicit wish, so it is written
 even from a stale copy, which is then no longer stale. The local event log is emptied
-(`Analytics.forget`) and the page reloads, so that every later event belongs to the new player.
+(`Analytics.forget`) and the page reloads, so that every later event belongs to the new player;
+from the erase until the reload nothing is reported. Where the save is not kept between page loads
+(storage refused) there is no reload, since it would undo the settings: the page goes on as the
+new player.
 
 **Analytics.** A facade with sinks. `local`: ring buffer of the last 200 events (for the debug
 panel and tests), always on. `console`: in development. `posthog` and `gameanalytics`: only when
@@ -290,6 +325,21 @@ up to 256); its SDK adds what it always adds (browser and system version, platfo
 manufacturer names, connection type), and the privacy text says so in a build that has it.
 The player's "anonymous statistics" switch stops sending at once, including events waiting for
 another try. `forget()` empties the local log and its stored copy.
+
+*The privacy text in More* is assembled from what this copy can really do. No remote sink: the
+game sends nothing at all. A remote sink: which islands were started and finished, how long they
+took, taps on the controls and the kind of link that opened the game; with them a random number
+that stands for this copy of the game, the version of the game, how long it took to load, any
+error it ran into, and whether it is installed and can show reminders here. With PostHog alone:
+"No description of your device or browser is added: no model, no system version, no screen size,
+no language." With GameAnalytics: that its service also receives the browser and system version,
+the kind and make of the device and the kind of connection. Always: never a name, a contact or a
+location; one sentence that a request necessarily reaches the service from the player's internet
+address, which the game neither sends nor stores; that the switch is above and that a browser
+sending Global Privacy Control or Do Not Track is treated as having switched it off; "They are
+switched off now, so nothing is sent." when the switch is off; one sentence about the settings
+file when `fetchesFile` is true (it does not say where the file is hosted: that can be any static
+host). Where reminders cannot work, no sentence mentions them.
 
 **Remote config and experiments.** Effective tunables = defaults, then the cached remote file,
 then the player's experiment variants. The remote file (`VITE_REMOTE_CONFIG_URL`, a static JSON)
@@ -362,6 +412,11 @@ or the public address when the portal gives none; never the frame's own address.
 counters, the canvas stage, one caption line, the controls row in the thumb zone, a five-tab bar
 (Tonight, Night Watch, Journal, Island, More). The board sits low in the stage, close to the thumb.
 Single night theme by choice.
+On a wide, short screen (landscape, up to 500 px high and at least 560 px wide) the tab bar is a
+rail on the left, the stage fills the middle at full height, and header, counters, caption and
+controls form a column on the right. On screens up to 600 px high the card of a tapped house is
+docked under the map and never lies over it. Every sheet has a fixed head (title and close mark)
+that its body scrolls under.
 
 **Palette: four colours on a dark sea.** Night sea `#0b1420` (background), slate `#1b2b42`
 (tiles and raised surfaces), fog white `#e1e8ee` (text, outlines, mirrors, mist), lantern light

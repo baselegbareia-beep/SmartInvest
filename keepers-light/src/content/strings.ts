@@ -343,7 +343,8 @@ export const MORE = {
     'You can switch them off above at any time. A browser that sends the Global Privacy Control or Do Not Track signal is treated as having switched them off.',
   privacyOffNow: 'They are switched off now, so nothing is sent.',
   privacyNothingSent: 'This copy of the game sends nothing at all. Whatever the switch above says, every count stays in this browser.',
-  privacySettingsFile: 'The game fetches its settings file from its own address and sends nothing with it.',
+  /** True wherever the file is hosted: the build variable may name any static host. */
+  privacySettingsFile: 'The game also fetches a small settings file of its own and sends nothing with it.',
   privacyReminders: 'Reminders are off unless you turn them on.',
   /** Where a reminder is a calendar entry there is nothing of the game's to turn on or off. */
   privacyCalendar: 'This browser cannot send reminders. A calendar entry you add is kept by your calendar, not by the game.',
