@@ -225,7 +225,8 @@ When the last tile is covered: record the result, update the streak, open the ne
 the next house, grant milestone glass, fire `level_complete` and `daily_complete`; after the
 celebration open the **done-for-today sheet** (`done_for_today_shown`): stars, tries, what the
 night earned (new lamp glass, the end of the chapter), streak, house and season bar, the new
-journal page with "Read more", then **Share**, **One more night (Night Watch)** as an offer, and
+journal page with "Read more", then **Share** (which opens the share sheet of section 8 over this
+sheet and gives it back as it was), **One more night (Night Watch)** as an offer, and
 **Done for today**. It closes by saying plainly that this was the whole
 of tonight's puzzle and when the next arrives. Reopening the Tonight tab shows the lit board and
 that same note.
@@ -246,7 +247,8 @@ save until a new line replaces it.
 **Night Watch.** Open from day one unless `watch.access` is `afterDaily`, in which case the tab
 explains that it opens after tonight's puzzle and offers the way there. Controls: Undo, Restart,
 Hint, Skip. A lit board shows its stars and one line in place of the caption and the controls become
-**Next watch** and **Challenge a friend**; there is no sheet, so the loop stays one tap long. A rare
+**Next watch** and, where the game has a link to hand out, **Challenge a friend**; there is no
+sheet, so the loop stays one tap long. A rare
 lantern (chance `watch.rareLanternChance`, never before `rareLanternMinSolved` boards, only while
 rare glass remains) carries one lamp glass; lighting the board keeps it (`cosmetic_unlock`), told by
 a toast. `night_watch_start` fires on entering the mode with its source.
@@ -255,9 +257,17 @@ its boards is on the table: the board is put away with its line kept in the save
 the locked view. A board whose celebration is running and a friend's island are left alone. A
 streak waiting to be mended keeps the watch open until it is mended or **Start fresh** is chosen.
 
-**Friend challenge.** Opening `#watch-<code>` shows a short intro sheet, then the same board the
-friend played. Finishing it offers **Send your result back**. It does not advance the player's own
-Night Watch. A brand-new player gets the first-night boards first.
+**Friend challenge.** Opening `#watch-<code>` shows a short intro sheet; the link stays in the
+address until that sheet is answered, so a reload shows it again. Accepting it puts the same board
+the friend played on the Night Watch tab and keeps it in the save (`save.watch.challenge`: the
+code and the line so far) until it is lit or left. While it is kept, a reload opens the game on
+Tonight as always and the Night Watch tab holds the friend's island with its line and without the
+intro. Its controls are Undo, Restart, Hint and **Back to your own watch**, which forgets the
+challenge and shows the player's own board with its own line. Lighting it opens a sheet of its own
+(stars, tries) with **Send your result back**, **Done** and **Go on to Night Watch**. A new link
+replaces a kept island only once its own intro is accepted. A kept code that no longer decodes is
+dropped without a word. None of this touches the player's own Night Watch. A brand-new player gets
+the first-night boards first.
 A link followed while the game is open is read at once. On the Night Watch tab, with no sheet open
 and no line in progress, the friend's island is shown straight away; anywhere else it waits in
 Night Watch with a badge and the toast "A friend sent you an island. It is waiting in Night
@@ -287,7 +297,8 @@ session suggests a break. The stats screen shows play time today and in total.
 solves it. (A board that was only shown has not been started: both play tabs always hold a board,
 so "shown" would count boards the player never meant to play.)
 `level_complete`: on the last tile. `level_abandon`: a started, unfinished level is skipped, replaced
-by a new night, or left when the session ends (once per level per session). `restart`: Restart
+by a new night, left by **Back to your own watch** on a friend's island (reason `left`), or left
+when the session ends (once per level per session). `restart`: Restart
 pressed with a line longer than the keeper. `hint_used`: each hint.
 A lesson (section 6) reports as a level of its own: `level_start`, `level_complete`,
 `level_abandon`, `restart` and `hint_used` carry `mode: 'lesson'` and `id: 'lesson-<mechanic>'`
@@ -297,6 +308,10 @@ confirmed. A lesson that was begun is abandoned as `skipped` (**Skip to tonight'
 `session_end`, never `left`: a new night does not replace it. It sends no `daily_complete`, no
 `done_for_today_shown` and no streak event. On a portal a lesson is a board like any other:
 `gameplayStart` on its first move, `gameplayStop` when it is lit, skipped or under a sheet.
+`share_click`: one per action taken on the share sheet (section 8), never for opening it:
+`web_share` when the device's own share took the text, `clipboard` when a copy worked, `manual`
+once when copying was refused and the note appeared. Whichever of these it was, `portal` is
+reported in its place when the link in the text is the portal's own invite link.
 `session_end`: page hidden or
 closed; flush sinks. `settings_change`: one per changed setting, including the reminder switch and
 the lamp glass; a calendar entry switches nothing on and sends none; the statistics switch is
@@ -438,8 +453,17 @@ after you have lit it" or a switch. The entry links to the public address with
 `?source=notification`.
 
 **Sharing.** Daily result: night number, one lantern emoji per lantern on the board, stars, tries,
-link. No spoilers. `navigator.share` where available, else the clipboard, else a sheet with the
-text to copy by hand.
+link. No spoilers.
+Every share (the daily result, **Challenge a friend**, **Send your result back**, **Share the
+game**) first opens one share sheet that shows the text exactly as it will go out. Its main button
+is **Share** where the device has a share of its own (`navigator.share`), with **Copy the text**
+beside it; elsewhere **Copy the text** alone. A share that went through or a copy that worked
+closes the sheet (a copy says "Copied"). A cancelled share leaves the sheet as it is. A share that
+fails for another reason is not offered again in that visit. A refused copy leaves the sheet open
+with one sentence saying the text can be selected and copied by hand. Nothing is offered that
+cannot work: **Challenge a friend** and **Share the game** appear only where the game has a link
+to hand out; the daily result and the reply are always offered and end without a link where there
+is none. The link is asked for when the sheet opens, not once at start.
 Every link the game hands out says where it came from: `?source=share_daily`, `share_watch` (the
 board's code follows in the fragment, `#watch-<code>`), `share_reply`, `share_game`, and
 `?source=notification` on the reminder's link. On arrival `LaunchParams.source` is the first of
@@ -451,6 +475,12 @@ player can be counted by where they first came from; once read, the source is re
 address, so a reload is not counted as another visit from a reminder or a campaign.
 On CrazyGames the link is the portal's invite link with `source` and `watch` as invite parameters,
 or the public address when the portal gives none; never the frame's own address.
+
+**Licence notices.** More, under About, has a disclosure **Open-source licences**, closed by
+default. On first opening the app reads `licenses.txt` beside the game (`BrowserPort.readText`,
+own host only) and shows it as preformatted text in a block that scrolls; one quiet line while it
+loads; where it cannot be read, one sentence says the notices are in the file `licenses.txt`
+beside the game. No link, no new tab.
 
 ## 9. Presentation
 

@@ -13,7 +13,8 @@ nothing for sale. Every picture and sound is made in code.
 - `CLAUDE.md` holds the working rules for anyone (or any assistant) changing the code.
 - `LICENSES.md` lists every third-party package and font and the code by others inside them
   (Matter.js and poly-decomp inside Phaser among them), and states how the art and sound are
-  made; the notices themselves ship with the game as `licenses.txt` (`npm run gen:licences`).
+  made; the notices themselves ship with the game as `licenses.txt` (`npm run gen:licences`) and
+  can be read inside the game: More, About, Open-source licences.
 
 ## Run it
 
@@ -28,7 +29,8 @@ Useful addresses while developing:
   panel: move the clock a day, light the current board, unlock everything, erase the save, and see
   the frame rate, the experiment arms and the last analytics events.
 - `/?e2e=1` exposes `window.__kl` for tests (see DESIGN.md section 10).
-- `/#watch-<code>` opens a friend's Night Watch challenge.
+- `/#watch-<code>` opens a friend's Night Watch challenge; once accepted it stays on the Night
+  Watch tab across reloads until it is lit or left.
 
 ## Check it
 
@@ -48,7 +50,7 @@ board is solvable by an independent solver and that the same seed gives the same
 |---|---|---|
 | `npm run build` | `dist/` | the web: an installable PWA with a service worker, playable offline |
 | `npm run build:crazygames` | `dist-crazygames/` | the CrazyGames portal: SDK script tag, no service worker |
-| `npm run build:artifact` | `dist-artifact/` | sandboxed frames and strict hosts: no service worker, no outside address at all |
+| `npm run build:artifact` | `dist-artifact/` | sandboxed frames and strict hosts: no service worker, no outside address at all; with no public address it offers neither "Challenge a friend" nor "Share the game", and shared results carry no link |
 
 Every path in a build is relative, so a build can be served from any folder. For itch.io, zip the
 contents of `dist-artifact/` (or `dist/`) with `index.html` at the top level.

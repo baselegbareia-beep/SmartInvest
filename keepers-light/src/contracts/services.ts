@@ -47,8 +47,13 @@ export interface Analytics {
   setContext(context: Record<string, string | number | boolean>): void;
   /** A new session began without a page load: the number stamped on every later event. */
   setSession(session: number): void;
-  /** Send anything buffered now. Called when the page is being hidden. */
-  flush(): void;
+  /**
+   * The page is being hidden or closed: store the local event log and let every sink send what it
+   * holds. `{ localLog: false }` leaves the stored log alone: a copy of the game that has become
+   * stale (another copy wrote a newer save, or erased the progress) must not put its own history
+   * back into storage.
+   */
+  flush(options?: { localLog?: boolean }): void;
   /** The most recent events, oldest first. */
   recent(): LoggedEvent[];
   /** Names of the sinks events go to right now, for example ['local', 'console', 'posthog']. */
@@ -60,7 +65,12 @@ export interface Analytics {
    * must be the truth for the whole visit.
    */
   remoteSinks(): string[];
-  /** The player erased their progress: empty the local event log, its stored copy included. */
+  /**
+   * The player erased their progress: empty the local event log, its stored copy included.
+   * Nothing of the erased player may stay on the device under a statistics SDK's own names
+   * either (GameAnalytics keeps `GA::<game key>::...` entries in localStorage): they are gone
+   * before any statistics SDK is started for the next player.
+   */
   forget(): void;
 }
 
