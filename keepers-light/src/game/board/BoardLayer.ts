@@ -4,6 +4,7 @@ import type { Dir, Hint } from '../../core/types';
 import { DIR_DX, DIR_DY } from '../../core/types';
 import type { BoardLook } from '../contract';
 import { paletteFor } from '../palette';
+import { addPaintedCanvas, repainted } from '../shared/texture';
 import type { AtlasCache } from './atlas';
 import { FRAME, PUFF_PX, RIPPLE_RADIUS, STRIP_LENGTH } from './atlas';
 import { edgeBands, fadeSpan } from './edge';

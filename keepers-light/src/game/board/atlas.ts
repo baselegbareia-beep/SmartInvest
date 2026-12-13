@@ -1,6 +1,7 @@
 import type Phaser from 'phaser';
 import { paletteFor } from '../palette';
 import { mix } from '../shared/color';
+import { addPaintedCanvas } from '../shared/texture';
 import type { Metrics } from './layout';
 import { metricsFor } from './layout';
 import type { PaintLook, Painter } from './paint';
