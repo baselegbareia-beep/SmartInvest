@@ -1,4 +1,4 @@
-import type { AppState, ControlVM, DebugVM, DiscoveryVM, GlassVM, PageVM, SeasonVM, Sheet } from '../../app/state';
+import type { AppState, ControlVM, DebugVM, DiscoveryVM, GlassVM, PageVM, PlayVM, SeasonVM, Sheet } from '../../app/state';
 import { GLASSES } from '../../content/cosmetics';
 import { DISCOVERIES } from '../../content/discoveries';
 import { CHAPTER_ONE, journalPage } from '../../content/journal';
@@ -23,7 +23,15 @@ function control(id: ControlVM['id'], label: string, style: ControlVM['style'] =
   return { id, label, style, glow: false, disabled: false, ...extra };
 }
 
-const discovery = (id: keyof typeof DISCOVERIES): DiscoveryVM => ({ ...DISCOVERIES[id] });
+/** A caption as the app gives it: a notice is an answer to the player and is spoken, a calm line is not. */
+function caption(text: string, tone: PlayVM['caption']['tone'] = 'calm'): PlayVM['caption'] {
+  return { text, tone, spoken: tone === 'notice', said: 0 };
+}
+
+function discovery(id: keyof typeof DISCOVERIES): DiscoveryVM {
+  const note = DISCOVERIES[id];
+  return { id: note.id, title: note.title, text: note.text, rule: note.rule };
+}
 
 const OWNED = ['amber', 'seaglass', 'harbour'];
 
@@ -46,7 +54,7 @@ const base: AppState = {
   header: { subtitle: 'Night 6 · Saturday', streak: { nights: 5, cold: false, detail: '5 nights in a row. 2 streak freezes ready. Best: 12 nights.' } },
   play: {
     hud: { lit: 2, lanterns: 5, covered: 11, total: 24 },
-    caption: { text: 'One line, over every tile.', tone: 'calm' },
+    caption: caption('One line, over every tile.'),
     controls: PLAY_CONTROLS,
     locked: null,
     done: null,
@@ -192,15 +200,31 @@ export const FIXTURES: Record<string, () => AppState> = {
     ...base,
     bare: true,
     header: { subtitle: 'First night', streak: null },
-    play: { ...base.play, hud: null, caption: { text: '', tone: 'calm' }, controls: [] },
+    play: { ...base.play, hud: null, caption: caption(''), controls: [] },
   }),
   tonight: () => base,
+  // A lesson island before its first move: the phrase among the one-word controls, and the longest subtitle.
+  lesson: () => ({
+    ...base,
+    header: { ...base.header, subtitle: 'A small island first · Mirrors', streak: { nights: 0, cold: true, detail: 'No streak yet. Light tonight’s puzzle to start one.' } },
+    play: {
+      ...base.play,
+      hud: { lit: 0, lanterns: 3, covered: 1, total: 17 },
+      caption: caption('This small island is for trying mirrors. Tonight’s puzzle follows.'),
+      controls: [
+        control('undo', 'Undo', 'plain', { disabled: true }),
+        control('restart', 'Restart', 'plain', { disabled: true }),
+        control('hint', 'Hint'),
+        control('skip_lesson', 'Skip to tonight’s puzzle', 'quiet'),
+      ],
+    },
+  }),
   stuck: () => ({
     ...base,
     play: {
       ...base.play,
       hud: { lit: 3, lanterns: 5, covered: 17, total: 24 },
-      caption: { text: 'No way on from here. Step back a tile or two.', tone: 'notice' },
+      caption: caption('No way on from here. Step back a tile or two.', 'notice'),
       controls: [control('undo', 'Undo', 'plain', { glow: true }), control('restart', 'Restart'), control('hint', 'Hint')],
     },
   }),
@@ -210,7 +234,7 @@ export const FIXTURES: Record<string, () => AppState> = {
     play: {
       ...base.play,
       hud: { lit: 5, lanterns: 5, covered: 24, total: 24 },
-      caption: { text: '', tone: 'calm' },
+      caption: caption(''),
       controls: [control('share_result', 'Share result', 'plain'), control('go_watch', 'Night Watch', 'quiet')],
       done: { text: 'Tonight’s island is lit. That is all for tonight.', nextAtMs: Date.now() + (5 * 60 + 12) * 60_000 - 20_000 },
     },
@@ -222,7 +246,7 @@ export const FIXTURES: Record<string, () => AppState> = {
     play: {
       ...base.play,
       hud: { lit: 1, lanterns: 4, covered: 6, total: 20 },
-      caption: { text: 'A bridge can only be stepped onto from one of its ends.', tone: 'notice' },
+      caption: caption('A bridge can only be stepped onto from one of its ends.', 'notice'),
       controls: [control('undo', 'Undo'), control('restart', 'Restart'), control('hint', 'Hint'), control('skip_watch', 'Skip', 'quiet')],
     },
   }),
@@ -243,7 +267,7 @@ export const FIXTURES: Record<string, () => AppState> = {
     header: { ...base.header, subtitle: 'Night Watch' },
     play: {
       hud: null,
-      caption: { text: '', tone: 'calm' },
+      caption: caption(''),
       controls: [],
       locked: {
         title: 'Night Watch opens after tonight’s puzzle',

@@ -33,6 +33,11 @@ export function chevronIcon(direction: 'left' | 'right'): TemplateResult {
   return icon(direction === 'left' ? svg`<path d="M14.5 6 8.5 12l6 6"/>` : svg`<path d="M9.5 6l6 6-6 6"/>`);
 }
 
+/** On to what comes next: a chevron up against a bar. */
+export function skipIcon(): TemplateResult {
+  return icon(svg`<path d="M7.5 6.5 13 12l-5.5 5.5M16.5 6.5v11"/>`);
+}
+
 export function checkIcon(): TemplateResult {
   return icon(svg`<path d="M6 12.5 10.5 17 18 8"/>`);
 }

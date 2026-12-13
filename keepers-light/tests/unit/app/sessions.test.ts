@@ -420,7 +420,8 @@ describe('every analytics event has a real call site', () => {
       for (const name of world.analytics.names()) seen.add(name);
     };
 
-    // A new player: first night, tonight's puzzle with a discovery, share, reminder accepted, the island, a setting.
+    // A new player: first night, the small island for mirrors with its discovery, tonight's puzzle, share,
+    // reminder accepted, the island, a setting.
     const first = createWorld({
       variants: { juice: 'minimal' },
       launch: { fromNotification: true, source: 'notification' },
@@ -435,6 +436,7 @@ describe('every analytics event has a real call site', () => {
     first.dispatch({ type: 'page_read', id: 'prologue', readMs: 2000, expanded: false, source: 'reward' });
     first.answer('primary');
     first.answer('primary');
+    first.view.light();
     first.view.step(1);
     first.press('hint');
     first.press('restart');

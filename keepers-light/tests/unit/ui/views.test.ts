@@ -7,7 +7,7 @@ import { islandBelowView } from '../../../src/ui/view/island';
 import { journalView } from '../../../src/ui/view/journal';
 import { ERASE_TEXT, moreView } from '../../../src/ui/view/more';
 import { pageLabelId } from '../../../src/ui/view/parts';
-import { hudLabels, hudView } from '../../../src/ui/view/play';
+import { hudLabels, hudView, playBelowView } from '../../../src/ui/view/play';
 import { sheetView } from '../../../src/ui/view/sheet';
 import { localState, markup, noHandlers } from './flatten';
 
@@ -39,6 +39,38 @@ describe('board counters (ui-5: the counters are spoken)', () => {
 
   it('draws nothing when the board shows no counters', () => {
     expect(markup(hudView(state('first')))).toBe('');
+  });
+});
+
+describe('the row of a lesson island (plan-2: four controls in the thumb zone)', () => {
+  const below = (name: string): string => markup(playBelowView(state(name), localState(), noHandlers));
+
+  it('draws the way on as a phrase with its mark, after the three one-word controls', () => {
+    const html = below('lesson');
+    expect(html).toContain('<div class="controls controls--phrase" role="group" aria-label="Board controls">');
+    expect(html).toContain(
+      'class="btn btn--quiet btn--onward" type="button" data-control=skip_lesson ?disabled=false @click=><span class="btn__phrase">Skip to tonight’s puzzle</span><svg class="icon "',
+    );
+    expect([...html.matchAll(/data-control=(\w+)/g)].map((match) => match[1])).toEqual(['undo', 'restart', 'hint', 'skip_lesson']);
+    // The mark is decoration: the button is named by its words.
+    expect(html).toMatch(/btn__phrase">[^<]+<\/span><svg[^>]*aria-hidden="true"/);
+  });
+
+  it('follows the app: a control that is switched off is, and the caption is the lesson\'s', () => {
+    const lesson = state('lesson');
+    const off: AppState = { ...lesson, play: { ...lesson.play, controls: lesson.play.controls.map((control) => ({ ...control, disabled: true })) } };
+    const html = markup(playBelowView(off, localState(), noHandlers));
+    expect(html).toContain('data-control=skip_lesson ?disabled=true');
+    expect(below('lesson')).toContain('<p class="caption__text">This small island is for trying mirrors. Tonight’s puzzle follows.</p>');
+  });
+
+  it('leaves every other row as it was: no phrase class, no mark', () => {
+    for (const name of ['tonight', 'watch', 'first']) {
+      const html = below(name);
+      expect(html, name).not.toContain('controls--phrase');
+      expect(html, name).not.toContain('btn--onward');
+      expect(html, name).not.toContain('<svg');
+    }
   });
 });
 

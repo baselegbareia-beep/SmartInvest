@@ -2,7 +2,18 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { withoutChallenge, withoutLaunchSource } from '../../../src/app/browserPort';
 import { dailyNightOf, toastDurationMs } from '../../../src/app/controller';
-import { levelRef, mechanicsLabel, privacyLines, progressPct, refusalCaption, seconds, streakChipVM, type PrivacyInput } from '../../../src/app/viewModels';
+import {
+  lessonWords,
+  levelRef,
+  mechanicsLabel,
+  privacyLines,
+  progressPct,
+  refusalCaption,
+  seconds,
+  streakChipVM,
+  type PrivacyInput,
+} from '../../../src/app/viewModels';
+import { GAME } from '../../../src/config/game';
 import { count, MORE, ordinal, resultSummary } from '../../../src/content/strings';
 import { LevelRun } from '../../../src/core/run';
 import { bridgeBoard, createWorld, mirrorBoard, mirrorFogBoard, playFirstNight, pondBoard, rowBoard, TONIGHT } from './helpers';
@@ -94,6 +105,21 @@ describe('view models', () => {
     });
     expect(mechanicsLabel(mirrorFogBoard('m'))).toBe('fog+mirror');
     expect(mechanicsLabel(bridgeBoard('b'))).toBe('bridge');
+  });
+
+  it('words a lesson island: its line in the header and its caption, the mechanic named as it stands in a sentence', () => {
+    expect(lessonWords('mirror')).toEqual({
+      subtitle: 'A small island first · Mirrors',
+      caption: "This small island is for trying mirrors. Tonight's puzzle follows.",
+    });
+    expect(lessonWords('fog')).toEqual({
+      subtitle: 'A small island first · Fog',
+      caption: "This small island is for trying fog. Tonight's puzzle follows.",
+    });
+    expect(lessonWords('bridge')).toEqual({
+      subtitle: 'A small island first · Bridges',
+      caption: "This small island is for trying bridges. Tonight's puzzle follows.",
+    });
   });
 
   it('rounds time to a tenth of a second and progress to a whole per cent', () => {
@@ -233,9 +259,15 @@ describe('wording', () => {
     playFirstNight(world);
     world.answer('primary');
     world.answer('primary');
-    world.view.step(2);
+    // The small island for mirrors comes first, then tonight's puzzle.
+    world.view.step(1);
     world.press('hint');
     world.view.light();
+    expect(world.view.loaded().slice(-2)).toEqual([`daily-${GAME.mechanicDebutNight.mirror}`, `daily-${TONIGHT}`]);
+    world.view.step(1);
+    world.press('hint');
+    world.view.light();
+    expect(world.sheet('daily_done').title.length).toBeGreaterThan(0);
     world.answer('secondary');
     await world.settle();
     world.answer('primary');

@@ -1,7 +1,7 @@
 import { countSession, createApp } from '../../../src/app/controller';
 import type { App, BrowserPort, Timers } from '../../../src/app/ports';
 import type { AppState, Intent, Sheet, SheetAction } from '../../../src/app/state';
-import { MS_PER_DAY, type Mechanic } from '../../../src/config/game';
+import { GAME, MS_PER_DAY, type Mechanic } from '../../../src/config/game';
 import { DEFAULT_TUNABLES, type Tunables } from '../../../src/config/tunables';
 import type { EventName, EventProps, ShareType } from '../../../src/contracts/events';
 import type { LevelSource, WatchKey } from '../../../src/contracts/levels';
@@ -105,11 +105,45 @@ export function mirrorFogBoard(id: string): Level {
   });
 }
 
+/**
+ * All three on one board, the keeper top left:
+ *   K B 2 M
+ *   4 F L 7
+ * Over the bridge (1), on to the mirror (3) that turns the line down, back along the lower row:
+ * the lantern (6) lifts the fog on 5.
+ */
+export function threeBoard(id: string): Level {
+  return board(id, 4, 2, {
+    start: 0,
+    lanterns: [6],
+    bridges: [{ cell: 1, axis: 'h' }],
+    mirrors: [{ cell: 3, kind: '\\' }],
+    fog: [5],
+    solution: [0, 1, 2, 3, 7, 6, 5, 4],
+  });
+}
+
+/**
+ * The daily board of a night nobody set: the night a mechanic first appeared carries that mechanic
+ * on a small board, as the stored nights do (pinned in tests/unit/core/data.test.ts); every other
+ * night is a pond board.
+ */
+const DEBUT_BOARDS: [Mechanic, (id: string) => Level][] = [
+  ['mirror', mirrorBoard],
+  ['fog', fogBoard],
+  ['bridge', bridgeBoard],
+];
+
+function plainDaily(night: number): Level {
+  const debut = DEBUT_BOARDS.find(([mechanic]) => GAME.mechanicDebutNight[mechanic] === night);
+  return debut ? debut[1](`daily-${night}`) : pondBoard(`daily-${night}`);
+}
+
 const CURVES = { s: 'saw', l: 'linear' } as const;
 const MECHANIC_LETTERS: Record<string, Mechanic> = { m: 'mirror', f: 'fog', b: 'bridge' };
 
 export interface FakeLevels extends LevelSource {
-  /** Daily boards by night; any other night is a pond board. */
+  /** Daily boards by night; any other night is a pond board, or the small board of the mechanic that first appeared then. */
   dailies: Record<number, Level>;
   /** The Night Watch board of a key; default a pond board. */
   watchBoard: (key: WatchKey, id: string) => Level;
@@ -136,7 +170,7 @@ export function fakeLevels(): FakeLevels {
       for (const resolve of waiting.splice(0)) resolve();
     },
     ftue: (n) => (n === 3 ? pondBoard('ftue-3') : rowBoard(`ftue-${n}`)),
-    daily: (night) => levels.dailies[night] ?? pondBoard(`daily-${night}`),
+    daily: (night) => levels.dailies[night] ?? plainDaily(night),
     watch(key) {
       levels.requested.push(key);
       const made = levels.watchBoard(key, `watch-${code(key)}`);

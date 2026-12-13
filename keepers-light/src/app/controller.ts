@@ -270,9 +270,10 @@ export function createApp(deps: AppDeps): App {
   let ftueFirstMoveSent = false;
   let gameplayOn = false;
   /**
-   * PlayVM.caption.said: how many captions that are to be spoken have been given since the page
-   * opened. Raised by spoke(); a state that differs in nothing else is still published, so the
-   * interface can say the same words again.
+   * PlayVM.caption.said: how many times since the page opened the app has answered the player
+   * with a caption that is to be spoken (a refused move, a hint). Raised by spoke(); a state that
+   * differs in nothing else is still published, so the interface can say the same words again.
+   * The words for a stuck line need no count: they are new words whenever they appear.
    */
   let said = 0;
 
@@ -935,14 +936,11 @@ export function createApp(deps: AppDeps): App {
     publish();
   }
 
-  /** A lesson is lit: it counts as play, like a first-night board, and for nothing else. */
-  function completeLesson(): void {
-    stopGameplay();
-  }
-
   /** The lesson's celebration is over, or it was skipped: the next lesson, or tonight's puzzle, glides in. */
   function afterLesson(): void {
     tonightSlot = null;
+    // Midnight passed while the island was being lit: what follows is the puzzle of the night it now is.
+    if (nightCheckDue) checkNight();
     loadTonight('next');
   }
 
@@ -1333,13 +1331,6 @@ export function createApp(deps: AppDeps): App {
     publish();
   }
 
-  function onStuck(payload: GameViewEvents['stuck']): void {
-    const slot = shownSlot();
-    // The words for a stuck line are spoken where they are shown: not on the first two boards of the first night.
-    if (payload.stuck && slot && slotPlay(slot).caption.spoken) spoke();
-    publish();
-  }
-
   function complete(slot: Slot): void {
     if (slot.mode === 'daily') {
       // The night by the clock at this very moment, not as of the last minute's check: a puzzle
@@ -1365,7 +1356,8 @@ export function createApp(deps: AppDeps): App {
         attempts: run.attempts,
       });
       if (slot.mode === 'ftue') completeFtue(slot);
-      else completeLesson();
+      // A lit lesson counts as play, like a first-night board, and for nothing else: no result is kept.
+      else stopGameplay();
     } else if (slot.mode === 'daily') {
       completeDaily(slot);
     } else {
@@ -2410,7 +2402,7 @@ export function createApp(deps: AppDeps): App {
       gameView.on('step', onStep),
       gameView.on('undo', onLineChanged),
       gameView.on('refused', onRefused),
-      gameView.on('stuck', onStuck),
+      gameView.on('stuck', () => publish()),
       gameView.on('complete', onComplete),
       gameView.on('celebrated', onCelebrated),
       gameView.on('house', (payload) => {

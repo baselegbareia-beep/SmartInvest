@@ -274,7 +274,6 @@ export const SURVEY = {
   unsure: 'Not sure',
   no: 'No',
   skip: 'Skip',
-  skipLesson: "Skip to tonight's puzzle",
 };
 
 export const SHARE_FALLBACK = {

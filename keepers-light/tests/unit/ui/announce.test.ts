@@ -2,120 +2,114 @@ import { describe, expect, it } from 'vitest';
 import type { AppState, PlayVM } from '../../../src/app/state';
 import { CAPTIONS } from '../../../src/content/strings';
 import { FIXTURES } from '../../../src/ui/dev/fixtures';
-import { answeredTheSame, announcement, askOf, liveStep } from '../../../src/ui/lib/announce';
+import { announcement, liveStep, spokenIn } from '../../../src/ui/lib/announce';
 
 const base = FIXTURES['tonight']!();
+
+type Caption = PlayVM['caption'];
+
+/** A caption the app marks as spoken (a refusal, a stuck line, a hint), given for the `said`-th time. */
+function spoken(text: string, said: number, tone: Caption['tone'] = 'notice'): Caption {
+  return { text, tone, spoken: true, said };
+}
+
+/** An ordinary caption: shown, never spoken. The serial is whatever it was when the state was made. */
+function shown(text: string, said = 0): Caption {
+  return { text, tone: 'calm', spoken: false, said };
+}
 
 function play(extra: Partial<PlayVM>): PlayVM {
   return { ...base.play, ...extra };
 }
 
-function withCaption(text: string, tone: 'calm' | 'notice', extra: Partial<AppState> = {}): AppState {
-  return { ...base, ...extra, play: play({ caption: { text, tone } }) };
+function state(caption: Caption, extra: Partial<AppState> = {}): AppState {
+  return { ...base, ...extra, play: play({ caption }) };
 }
 
 const MIRROR = CAPTIONS.mirror(3);
+const LIT = { stars: 2 as const, text: 'Lit with 2 steps back. Watch 4 kept.' };
 
 describe('announcement (ui-11: what the board says is heard)', () => {
-  it('speaks a refused move', () => {
-    expect(announcement(play({ caption: { text: MIRROR, tone: 'notice' } }))).toBe(MIRROR);
+  it('speaks a caption the app marks as spoken, whatever its tone', () => {
+    expect(announcement(play({ caption: spoken(MIRROR, 1) }))).toBe(MIRROR);
+    expect(announcement(play({ caption: spoken(CAPTIONS.hintForward, 1, 'calm') }))).toBe('Follow the glow.');
+    expect(announcement(play({ caption: spoken(CAPTIONS.hintStepBack, 1) }))).toBe(CAPTIONS.hintStepBack);
   });
 
-  it('speaks the caption of a hint that points the way on, although its tone is calm', () => {
-    expect(announcement(play({ caption: { text: CAPTIONS.hintForward, tone: 'calm' } }))).toBe('Follow the glow.');
-  });
-
-  it('speaks the caption of a hint that points back', () => {
-    expect(announcement(play({ caption: { text: CAPTIONS.hintStepBack, tone: 'notice' } }))).toBe(CAPTIONS.hintStepBack);
-  });
-
-  it('keeps ordinary calm captions silent', () => {
-    expect(announcement(play({ caption: { text: CAPTIONS.hardNight, tone: 'calm' } }))).toBe('');
-    expect(announcement(play({ caption: { text: CAPTIONS.loadingWatch, tone: 'calm' } }))).toBe('');
-    expect(announcement(play({ caption: { text: '', tone: 'calm' } }))).toBe('');
+  it('keeps every other caption silent, by the mark and not by its words', () => {
+    expect(announcement(play({ caption: shown(CAPTIONS.hardNight) }))).toBe('');
+    expect(announcement(play({ caption: shown(CAPTIONS.lesson('mirrors')) }))).toBe('');
+    expect(announcement(play({ caption: shown('') }))).toBe('');
+    expect(announcement(play({ caption: shown(CAPTIONS.hintForward) }))).toBe('');
+    expect(announcement(play({ caption: { text: MIRROR, tone: 'notice', spoken: false, said: 4 } }))).toBe('');
   });
 
   it('speaks the result of a finished board, stars first', () => {
-    expect(announcement(play({ result: { stars: 2, text: 'Lit with 2 steps back. Watch 4 kept.' } }))).toBe(
-      '2 of 3 stars. Lit with 2 steps back. Watch 4 kept.',
-    );
+    expect(announcement(play({ result: LIT }))).toBe('2 of 3 stars. Lit with 2 steps back. Watch 4 kept.');
   });
 });
 
-describe('askOf (ui-11: the keys whose answer is spoken)', () => {
-  it('knows the keys that ask for a step, in either case', () => {
-    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd', 'W', 'D']) expect(askOf(key)).toBe('move');
+describe('spokenIn (ui-11: the live region belongs to the board)', () => {
+  it('holds the words of the board on its two tabs', () => {
+    expect(spokenIn(state(spoken(MIRROR, 1)))).toBe(MIRROR);
+    expect(spokenIn(state(spoken(MIRROR, 1), { tab: 'watch' }))).toBe(MIRROR);
   });
 
-  it('knows the key that asks for a hint', () => {
-    expect(askOf('h')).toBe('hint');
-    expect(askOf('H')).toBe('hint');
-  });
-
-  it('asks nothing with the keys that take the line back, or with any other key', () => {
-    for (const key of ['z', 'Backspace', 'r', 'Enter', ' ', 'Tab', 'Escape', 'x', 'arrowup']) expect(askOf(key)).toBeNull();
+  it('holds nothing on the other tabs, where the board is not on screen', () => {
+    expect(spokenIn(state(spoken(MIRROR, 1), { tab: 'journal' }))).toBe('');
+    expect(spokenIn(state(spoken(MIRROR, 1), { tab: 'island' }))).toBe('');
+    expect(spokenIn(state(spoken(MIRROR, 1), { tab: 'more' }))).toBe('');
   });
 });
 
-describe('answeredTheSame (ui-11: a refusal repeated for the same reason)', () => {
-  it('is true when the refusal that was spoken is still the answer', () => {
-    expect(answeredTheSame(withCaption(MIRROR, 'notice'), MIRROR)).toBe(true);
+describe('liveStep (ui-11: the same words are said again when the app gives them again)', () => {
+  it('says the first words of a page', () => {
+    expect(liveStep(null, state(spoken(MIRROR, 1)))).toBe('say');
   });
 
-  it('is true for a hint asked for twice, on either play tab', () => {
-    expect(answeredTheSame(withCaption(CAPTIONS.hintForward, 'calm'), CAPTIONS.hintForward)).toBe(true);
-    expect(answeredTheSame(withCaption(CAPTIONS.hintStepBack, 'notice', { tab: 'watch' }), CAPTIONS.hintStepBack)).toBe(true);
+  it('has nothing to do on a first draw without words', () => {
+    expect(liveStep(null, state(shown(CAPTIONS.hardNight)))).toBe('keep');
   });
 
-  it('is false for the first answer: nothing had been spoken yet', () => {
-    expect(answeredTheSame(withCaption(MIRROR, 'notice'), '')).toBe(false);
-  });
-
-  it('is false when the answer is new words: the redraw speaks those by itself', () => {
-    expect(answeredTheSame(withCaption(CAPTIONS.fog, 'notice'), MIRROR)).toBe(false);
-  });
-
-  it('is false when the step was taken and the caption went away', () => {
-    expect(answeredTheSame(withCaption('', 'calm'), MIRROR)).toBe(false);
-  });
-
-  it('is false for a calm caption that is never spoken', () => {
-    expect(answeredTheSame(withCaption(CAPTIONS.hardNight, 'calm'), CAPTIONS.hardNight)).toBe(false);
-  });
-
-  it('is false under a sheet and away from the board', () => {
-    expect(answeredTheSame(withCaption(MIRROR, 'notice', { sheet: FIXTURES['sheet-streak']!().sheet }), MIRROR)).toBe(false);
-    expect(answeredTheSame(withCaption(MIRROR, 'notice', { tab: 'journal' }), MIRROR)).toBe(false);
-    expect(answeredTheSame(withCaption(MIRROR, 'notice', { tab: 'island' }), MIRROR)).toBe(false);
-  });
-
-  it('is false on a finished board: a key there does not bring the result up again', () => {
-    const lit: AppState = { ...base, play: play({ caption: { text: '', tone: 'calm' }, result: { stars: 3, text: 'Clean line. Watch 4 kept.' } }) };
-    expect(answeredTheSame(lit, announcement(lit.play))).toBe(false);
-  });
-});
-
-describe('liveStep (ui-11: the live region speaks the same words twice)', () => {
   it('says new words', () => {
-    expect(liveStep('', MIRROR, false)).toBe('say');
-    expect(liveStep(MIRROR, CAPTIONS.fog, false)).toBe('say');
+    expect(liveStep(state(shown('')), state(spoken(MIRROR, 1)))).toBe('say');
+    expect(liveStep(state(spoken(MIRROR, 1)), state(spoken(CAPTIONS.fog, 2)))).toBe('say');
   });
 
-  it('keeps quiet while nothing changes', () => {
-    expect(liveStep(MIRROR, MIRROR, false)).toBe('keep');
-    expect(liveStep('', '', false)).toBe('keep');
+  it('repeats the same words when the app gave them again: the serial has risen', () => {
+    expect(liveStep(state(spoken(MIRROR, 1)), state(spoken(MIRROR, 2)))).toBe('repeat');
+    expect(liveStep(state(spoken(CAPTIONS.hintForward, 4, 'calm')), state(spoken(CAPTIONS.hintForward, 5, 'calm')))).toBe('repeat');
+    expect(liveStep(state(spoken(MIRROR, 7), { tab: 'watch' }), state(spoken(MIRROR, 9), { tab: 'watch' }))).toBe('repeat');
   });
 
-  it('repeats the same words when they were given again', () => {
-    expect(liveStep(MIRROR, MIRROR, true)).toBe('repeat');
+  it('keeps quiet on a redraw for any other reason: the serial has not moved', () => {
+    const before = state(spoken(MIRROR, 3));
+    expect(liveStep(before, state(spoken(MIRROR, 3)))).toBe('keep');
+    expect(liveStep(before, { ...before, badges: ['journal'] })).toBe('keep');
+    expect(liveStep(before, { ...before, toast: { id: 1, text: 'A new night has begun.', action: null, durationMs: 4000 } })).toBe('keep');
   });
 
-  it('falls silent when there is nothing left to say, and never repeats silence', () => {
-    expect(liveStep(MIRROR, '', false)).toBe('say');
-    expect(liveStep('', '', true)).toBe('keep');
+  it('falls silent when the caption goes away, and never repeats silence', () => {
+    expect(liveStep(state(spoken(MIRROR, 1)), state(shown('', 1)))).toBe('say');
+    expect(liveStep(state(shown('', 1)), state(shown('', 2)))).toBe('keep');
   });
 
-  it('says different words at once even when a repeat was asked for', () => {
-    expect(liveStep(MIRROR, CAPTIONS.fog, true)).toBe('say');
+  it('does not speak an ordinary caption, although the serial has risen since the last draw', () => {
+    expect(liveStep(state(shown(CAPTIONS.hardNight, 1)), state(shown(CAPTIONS.hardNight, 2)))).toBe('keep');
+  });
+
+  it('does not say the result of a finished board again', () => {
+    const lit: AppState = { ...base, play: play({ caption: spoken(MIRROR, 2), result: LIT }) };
+    const again: AppState = { ...base, play: play({ caption: spoken(MIRROR, 3), result: LIT }) };
+    expect(liveStep(state(spoken(MIRROR, 2)), lit)).toBe('say');
+    expect(liveStep(lit, again)).toBe('keep');
+  });
+
+  it('says nothing away from the board, and speaks the caption that is there on the way back', () => {
+    const board = state(spoken(MIRROR, 2));
+    const journal = state(spoken(MIRROR, 2), { tab: 'journal' });
+    expect(liveStep(board, journal)).toBe('say');
+    expect(liveStep(journal, { ...journal, play: play({ caption: spoken(MIRROR, 3) }) })).toBe('keep');
+    expect(liveStep(journal, board)).toBe('say');
   });
 });

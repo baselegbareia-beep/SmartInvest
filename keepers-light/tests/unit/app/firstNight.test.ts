@@ -184,7 +184,7 @@ describe('the first night', () => {
     expect(state.bare).toBe(true);
     expect(state.tab).toBe('tonight');
     expect(state.header).toEqual({ subtitle: HEADER.firstNight, streak: null });
-    expect(state.play).toEqual({ hud: null, caption: { text: '', tone: 'calm' }, controls: [], locked: null, done: null, result: null });
+    expect(state.play).toEqual({ hud: null, caption: { text: '', tone: 'calm', spoken: false, said: 0 }, controls: [], locked: null, done: null, result: null });
     expect(world.view.board).toMatchObject({ ghost: { afterIdleMs: 0 }, entrance: 'first', review: false, rare: null, spotlight: [] });
     expect(world.view.inputEnabled).toBe(true);
   });
@@ -282,7 +282,7 @@ describe('the first night', () => {
     world.view.play(POND_STUCK);
     play = world.state().play;
     expect(play.controls).toEqual([{ id: 'undo', label: 'Undo', style: 'plain', glow: true, disabled: false }]);
-    expect(play.caption).toEqual({ text: CAPTIONS.stuckFirstNight, tone: 'notice' });
+    expect(play.caption).toMatchObject({ text: CAPTIONS.stuckFirstNight, tone: 'notice', spoken: true });
 
     world.press('undo');
     expect(world.view.calls).toContain('undo:button');

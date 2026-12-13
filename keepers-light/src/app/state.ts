@@ -70,9 +70,9 @@ export interface PlayVM {
    * move, a line that is stuck, a hint that points back).
    * `spoken`: this caption must reach a screen reader (every refusal, a stuck line, the hint's
    * words); ordinary calm captions are not spoken.
-   * `said`: a serial that rises every time the app gives a caption that is to be spoken, also when
-   * its words are the same as last time, so that the interface can say them again. It never falls
-   * during a page's life and is not saved.
+   * `said`: a serial that rises every time the app answers the player with a spoken caption (a
+   * refused move, a hint), also when its words are the same as last time, so that the interface
+   * can say them again. It never falls during a page's life and is not saved.
    */
   caption: { text: string; tone: 'calm' | 'notice'; spoken: boolean; said: number };
   /** Buttons in the thumb zone, left to right. May be empty. */

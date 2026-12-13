@@ -3,7 +3,7 @@ import type { TemplateResult } from 'lit-html';
 import type { AppState, ControlVM, HudVM, PlayVM } from '../../app/state';
 import { nextPuzzleText } from '../lib/time';
 import type { Handlers, LocalState } from './context';
-import { lanternMark, tileMark } from './icons';
+import { lanternMark, skipIcon, tileMark } from './icons';
 import { stars } from './parts';
 
 /** The two counters in words: what a screen reader is given in place of the marks and figures. */
@@ -29,7 +29,18 @@ export function hudView(state: AppState): TemplateResult | typeof nothing {
     </div>`;
 }
 
+/**
+ * The way past a lesson island. Its label is a whole phrase where the other controls are one
+ * word, so it is set smaller and folds, with a mark that points onward where there is room for
+ * one (layout.css, the row of a lesson island).
+ */
+function skipLessonButton(control: ControlVM, on: Handlers): TemplateResult {
+  return html`<button class="btn btn--${control.style} btn--onward" type="button"
+    data-control=${control.id} ?disabled=${control.disabled} @click=${on.control}><span class="btn__phrase">${control.label}</span>${skipIcon()}</button>`;
+}
+
 export function controlButton(control: ControlVM, on: Handlers, extraClass = ''): TemplateResult {
+  if (control.id === 'skip_lesson') return skipLessonButton(control, on);
   return html`<button class="btn btn--${control.style} ${control.glow ? 'btn--glow' : ''} ${extraClass}" type="button"
     data-control=${control.id} ?disabled=${control.disabled} @click=${on.control}>${control.label}</button>`;
 }
@@ -63,6 +74,7 @@ function captionView(play: PlayVM, local: LocalState): TemplateResult {
 /** The caption line and the row of controls under the board. */
 export function playBelowView(state: AppState, local: LocalState, on: Handlers): TemplateResult {
   const play = state.play;
+  const phrase = play.controls.some((control) => control.id === 'skip_lesson');
   return html`${captionView(play, local)}
-    <div class="controls" role="group" aria-label="Board controls">${play.controls.map((control) => controlButton(control, on))}</div>`;
+    <div class="controls ${phrase ? 'controls--phrase' : ''}" role="group" aria-label="Board controls">${play.controls.map((control) => controlButton(control, on))}</div>`;
 }

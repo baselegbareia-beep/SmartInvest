@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MS_PER_DAY } from '../../../src/config/game';
+import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { PAGES } from '../../../src/content/journal';
 import { CAPTIONS, DAILY_DONE, TOASTS, TONIGHT as TONIGHT_TEXT } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
 import { nightStartMs } from '../../../src/meta/calendar';
 import type { Level } from '../../../src/core/types';
-import { createWorld, mirrorFogBoard, pondBoard, POND_STUCK, TONIGHT, veteran, type World } from './helpers';
+import { createWorld, mirrorFogBoard, noonOf, pondBoard, POND_STUCK, TONIGHT, veteran, type World } from './helpers';
 
 /** A lit daily for `night`, as recordDaily would have stored it. */
 function litNight(save: SaveData, night: number): void {
@@ -44,7 +44,7 @@ describe("tonight's puzzle", () => {
     expect(state.bare).toBe(false);
     expect(state.header.subtitle).toBe(`Night ${TONIGHT} · Friday`);
     expect(state.play.hud).toEqual({ lit: 0, lanterns: 2, covered: 1, total: 6 });
-    expect(state.play.caption).toEqual({ text: '', tone: 'calm' });
+    expect(state.play.caption).toEqual({ text: '', tone: 'calm', spoken: false, said: 0 });
     expect(state.play.controls).toEqual([
       { id: 'undo', label: 'Undo', style: 'plain', glow: false, disabled: true },
       { id: 'restart', label: 'Restart', style: 'plain', glow: false, disabled: true },
@@ -60,15 +60,15 @@ describe("tonight's puzzle", () => {
       world.levels.dailies[TONIGHT] = { ...board, grade: { ...board.grade, tier: 'hard' } };
     };
     const newcomer = start(veteran, { prepare: hard });
-    expect(newcomer.state().play.caption).toEqual({ text: CAPTIONS.hardNight, tone: 'calm' });
+    expect(newcomer.state().play.caption).toEqual({ text: CAPTIONS.hardNight, tone: 'calm', spoken: false, said: 0 });
     newcomer.view.play([0]);
-    expect(newcomer.state().play.caption).toEqual({ text: '', tone: 'calm' });
+    expect(newcomer.state().play.caption).toMatchObject({ text: '', tone: 'calm' });
 
     const settled = start(regular(3), { prepare: hard });
-    expect(settled.state().play.caption).toEqual({ text: '', tone: 'calm' });
+    expect(settled.state().play.caption).toMatchObject({ text: '', tone: 'calm' });
 
     const easyNight = start();
-    expect(easyNight.state().play.caption).toEqual({ text: '', tone: 'calm' });
+    expect(easyNight.state().play.caption).toMatchObject({ text: '', tone: 'calm' });
   });
 
   it('counts as the line grows, saves it, and a reload brings it back', () => {
@@ -120,7 +120,7 @@ describe("tonight's puzzle", () => {
     const world = start();
     world.view.play(POND_STUCK);
     expect(world.state().play.controls[0]).toMatchObject({ id: 'undo', glow: true, disabled: false });
-    expect(world.state().play.caption).toEqual({ text: CAPTIONS.stuck, tone: 'notice' });
+    expect(world.state().play.caption).toMatchObject({ text: CAPTIONS.stuck, tone: 'notice', spoken: true });
     world.press('undo');
     expect(world.state().play.controls[0]).toMatchObject({ glow: false });
     expect(world.state().play.caption.text).toBe('');
@@ -133,7 +133,7 @@ describe("tonight's puzzle", () => {
     expect(world.view.hints).toEqual([{ kind: 'forward', cells: [0, 3, 4] }]);
     expect(world.view.run.hints).toBe(1);
     expect(world.analytics.last('hint_used')).toMatchObject({ mode: 'daily', id: `daily-${TONIGHT}`, progress_pct: 0, hint_n: 1, kind: 'forward' });
-    expect(world.state().play.caption).toEqual({ text: 'Follow the glow.', tone: 'calm' });
+    expect(world.state().play.caption).toMatchObject({ text: 'Follow the glow.', tone: 'calm', spoken: true });
     // Asked for before the first move, it still belongs to this line after a reload.
     expect(world.save.daily.progress).toMatchObject({ hints: 1, path: [1] });
 
@@ -141,7 +141,7 @@ describe("tonight's puzzle", () => {
     world.press('hint');
     expect(world.view.hints[1]).toMatchObject({ kind: 'step_back', keepLength: 1 });
     expect(world.analytics.last('hint_used')).toMatchObject({ progress_pct: 60, hint_n: 2, kind: 'step_back' });
-    expect(world.state().play.caption).toEqual({ text: CAPTIONS.hintStepBack, tone: 'notice' });
+    expect(world.state().play.caption).toMatchObject({ text: CAPTIONS.hintStepBack, tone: 'notice', spoken: true });
   });
 
   it('Restart sends the line back and is reported only when there was a line', () => {
@@ -709,8 +709,18 @@ describe('a line left over from an earlier night', () => {
 });
 
 describe('discoveries', () => {
+  // The night mirrors first appear: the daily puzzle is itself where a mechanic is met, so its
+  // notes come straight before it. (On a later night a player who has not met a mechanic is given
+  // a small island first: lessons.test.ts.)
+  const DEBUT = GAME.mechanicDebutNight.mirror;
+  const onDebut: Parameters<typeof createWorld>[0] = {
+    nowMs: noonOf(DEBUT),
+    prepare: (fakes) => (fakes.levels.dailies[DEBUT] = mirrorFogBoard(`daily-${DEBUT}`)),
+  };
+
   it('each new mechanic gets one note before the board takes input, in order, once', () => {
-    const first = start(veteran, { prepare: (fakes) => (fakes.levels.dailies[TONIGHT] = mirrorFogBoard(`daily-${TONIGHT}`)) });
+    const first = start(veteran, onDebut);
+    expect(first.view.loaded()).toEqual([`daily-${DEBUT}`]);
     expect(first.view.board.spotlight).toEqual(['mirror', 'fog']);
     expect(first.view.inputEnabled).toBe(false);
     const mirror = first.sheet('discovery');
@@ -735,16 +745,17 @@ describe('discoveries', () => {
     first.view.step(1);
     expect(first.analytics.last('level_start')).toMatchObject({ mechanics: 'fog+mirror' });
 
-    const second = first.reload({ prepare: (fakes) => (fakes.levels.dailies[TONIGHT] = mirrorFogBoard(`daily-${TONIGHT}`)) });
+    const second = first.reload(onDebut);
     expect(second.state().sheet).toBeNull();
     expect(second.view.board.spotlight).toEqual([]);
     expect(second.state().more.howToPlay.length).toBe(first.state().more.howToPlay.length);
   });
 
   it('a note that was not answered comes back with the board', () => {
-    const first = start(veteran, { prepare: (fakes) => (fakes.levels.dailies[TONIGHT] = mirrorFogBoard(`daily-${TONIGHT}`)) });
+    const first = start(veteran, onDebut);
     first.answer('primary');
-    const second = first.reload({ prepare: (fakes) => (fakes.levels.dailies[TONIGHT] = mirrorFogBoard(`daily-${TONIGHT}`)) });
+    const second = first.reload(onDebut);
+    expect(second.view.loaded()).toEqual([`daily-${DEBUT}`]);
     expect(second.sheet('discovery').discovery.id).toBe('fog');
     expect(second.view.board.spotlight).toEqual(['fog']);
   });

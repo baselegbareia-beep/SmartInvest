@@ -79,17 +79,25 @@ function reduce(state: AppState, intent: Intent): AppState {
 const MIRROR_REFUSAL = 'A mirror turns the line. From here it goes to the left.';
 
 /**
- * The board's answers that the interface has to speak. Like the app, the stand-in keeps the very
- * same state when the answer is the words already on show, so nothing is published then.
+ * An answer of the board that the interface has to speak. Like the app, the stand-in raises the
+ * caption's serial every time it gives one, so the same words given twice are two states.
  */
-function withCaption(state: AppState, text: string, tone: 'calm' | 'notice'): AppState {
+function spoken(state: AppState, text: string, tone: 'calm' | 'notice'): AppState {
+  return { ...state, play: { ...state.play, caption: { text, tone, spoken: true, said: state.play.caption.said + 1 } } };
+}
+
+/** An ordinary line under the board. Like the app, the stand-in keeps the very same state when nothing changes. */
+function unspoken(state: AppState, text: string): AppState {
   const now = state.play.caption;
-  return now.text === text && now.tone === tone ? state : { ...state, play: { ...state.play, caption: { text, tone } } };
+  if (now.text === text && !now.spoken) return state;
+  return { ...state, play: { ...state.play, caption: { text, tone: 'calm', spoken: false, said: now.said } } };
 }
 
 function reduceControl(state: AppState, id: ControlId): AppState {
-  if (id === 'hint') return withCaption(state, 'Follow the glow.', 'calm');
-  if (id === 'restart') return withCaption(state, 'One line, over every tile.', 'calm');
+  if (id === 'hint') return spoken(state, 'Follow the glow.', 'calm');
+  if (id === 'restart') return unspoken(state, 'One line, over every tile.');
+  // As the app does: the lesson gives way to tonight's puzzle.
+  if (id === 'skip_lesson') return { ...state, header: FIXTURES['tonight']!().header, play: FIXTURES['tonight']!().play };
   return state;
 }
 
@@ -133,15 +141,14 @@ const ui = createUi(document.getElementById('app')!, store, (intent) => {
 });
 window.__stage = ui.stage;
 
-// Harness only: the board's keys. An arrow key is always refused by a mirror, and the key is
-// marked as handled the way the board marks the keys it takes; H asks for a hint.
+// Harness only: the board's keys. An arrow key is always refused by a mirror; H asks for a hint.
 window.addEventListener('keydown', (event) => {
   const now = store.getState();
   if (params.has('still') || now.sheet !== null || (now.tab !== 'tonight' && now.tab !== 'watch')) return;
   let next = now;
   if (event.key.startsWith('Arrow')) {
     event.preventDefault();
-    next = withCaption(now, MIRROR_REFUSAL, 'notice');
+    next = spoken(now, MIRROR_REFUSAL, 'notice');
   } else if (event.key.toLowerCase() === 'h') {
     next = reduceControl(now, 'hint');
   }
