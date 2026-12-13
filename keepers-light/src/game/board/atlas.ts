@@ -37,6 +37,10 @@ import {
  * An atlas is painted for one tile size and one look, at exactly the size it is shown, so nothing
  * is resampled and edges stay crisp on any screen. It is rebuilt only when the tile size, the
  * device pixel ratio or the look changes, and shared by every board that needs the same one.
+ *
+ * The three shapes in the colour of a rare lantern are a small texture of their own. A board with
+ * a rare lantern and the board after it therefore share the big sheet, as any two boards of one
+ * size do; painting a sheet is a good part of the time a new board takes to appear.
  */
 
 export const FRAME = {
@@ -92,8 +96,20 @@ export interface AtlasSpec {
   rare: number | null;
 }
 
-export function atlasKey(spec: AtlasSpec): string {
-  return `board:atlas:${spec.tile}:${spec.dpr}:${spec.glass.toString(16)}:${spec.highContrast ? 'hc' : 'n'}:${spec.rare === null ? '-' : spec.rare.toString(16)}`;
+/** The textures one board takes its sprites from. Frames are named by FRAME in both. */
+export interface BoardAtlas {
+  /** Everything that looks the same on every board of one tile size and look. */
+  sheet: string;
+  /** FRAME.rare, FRAME.glint and FRAME.fogRare in the colour of this board's rare lantern; null when it has none. */
+  rare: string | null;
+}
+
+export function sheetKey(spec: AtlasSpec): string {
+  return `board:atlas:${spec.tile}:${spec.dpr}:${spec.glass.toString(16)}:${spec.highContrast ? 'hc' : 'n'}`;
+}
+
+export function rareKey(spec: AtlasSpec, rare: number): string {
+  return `${sheetKey(spec)}:rare:${rare.toString(16)}`;
 }
 
 /** Width of the dark rim drawn around the line in high contrast. */
@@ -112,10 +128,13 @@ function even(value: number): number {
   return 2 * Math.ceil(value / 2);
 }
 
-function plan(spec: AtlasSpec): FramePlan[] {
-  const m = metricsFor(spec.tile, spec.dpr, spec.highContrast);
-  const palette = paletteFor(spec.highContrast);
-  const look: PaintLook = { palette, glass: spec.glass, highContrast: spec.highContrast, m };
+function lookOf(spec: AtlasSpec): PaintLook {
+  return { palette: paletteFor(spec.highContrast), glass: spec.glass, highContrast: spec.highContrast, m: metricsFor(spec.tile, spec.dpr, spec.highContrast) };
+}
+
+function sheetFrames(spec: AtlasSpec): FramePlan[] {
+  const look = lookOf(spec);
+  const { m, palette } = look;
   const t = spec.tile;
   const core = spec.highContrast ? 0xffffff : coreColor(spec.glass);
   const dim = mix(spec.glass, palette.slate, 0.62);
@@ -153,14 +172,17 @@ function plan(spec: AtlasSpec): FramePlan[] {
       { name: FRAME.jointEdge, w: rim, h: rim, paint: discPainter(0x000000) },
     );
   }
-  if (spec.rare !== null) {
-    frames.push(
-      { name: FRAME.rare, w: t, h: t, paint: rarePainter(look, spec.rare) },
-      { name: FRAME.glint, w: even(Math.max(10, t * 0.26)), h: even(Math.max(10, t * 0.26)), paint: glintPainter(spec.rare) },
-      { name: FRAME.fogRare, w: t, h: t, paint: fogLanternPainter(look, spec.rare) },
-    );
-  }
   return frames;
+}
+
+function rareFrames(spec: AtlasSpec, rare: number): FramePlan[] {
+  const look = lookOf(spec);
+  const t = spec.tile;
+  return [
+    { name: FRAME.rare, w: t, h: t, paint: rarePainter(look, rare) },
+    { name: FRAME.glint, w: even(Math.max(10, t * 0.26)), h: even(Math.max(10, t * 0.26)), paint: glintPainter(rare) },
+    { name: FRAME.fogRare, w: t, h: t, paint: fogLanternPainter(look, rare) },
+  ];
 }
 
 /** Clear pixels kept around every frame, so that a stretched or turned sprite never picks up its neighbour. */
@@ -193,8 +215,8 @@ export function packFrames<T extends { w: number; h: number }>(frames: T[], shee
   return { placed, width, height: y + shelf + pad };
 }
 
-function buildAtlas(textures: Phaser.Textures.TextureManager, key: string, spec: AtlasSpec): void {
-  const { placed, width, height } = packFrames(plan(spec), SHEET_WIDTH, PAD);
+function buildAtlas(textures: Phaser.Textures.TextureManager, key: string, frames: FramePlan[], sheetWidth: number): void {
+  const { placed, width, height } = packFrames(frames, sheetWidth, PAD);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -211,29 +233,42 @@ function buildAtlas(textures: Phaser.Textures.TextureManager, key: string, spec:
   for (const frame of placed) texture.add(frame.name, 0, frame.x, frame.y, frame.w, frame.h);
 }
 
-/** Atlases in use, counted, so that two boards of the same size and look share one texture. */
-export class AtlasCache {
-  private readonly textures: Phaser.Textures.TextureManager;
+/**
+ * How many atlases are kept after their last board has gone. Night Watch moves between two or
+ * three board sizes, and each size has its own sheet: kept ones make the way back free. A sheet
+ * is about 1.5 MB of picture at its largest, so this is a few megabytes at most.
+ */
+export const SPARE_ATLASES = 4;
+
+/**
+ * Who uses which atlas, and which unused ones are still kept. Pure bookkeeping: it is told how to
+ * throw a texture away and says when one has to be made.
+ */
+export class AtlasLedger {
   private readonly users = new Map<string, number>();
+  /** Atlases no board uses, the one given back longest ago first. */
+  private spare: string[] = [];
+  private readonly keep: number;
+  private readonly discard: (key: string) => void;
 
-  constructor(textures: Phaser.Textures.TextureManager) {
-    this.textures = textures;
+  constructor(keep: number, discard: (key: string) => void) {
+    this.keep = Math.max(0, Math.floor(keep));
+    this.discard = discard;
   }
 
-  /** The key of an atlas for `spec`, painted now if no board is using one. Pair every call with release(). */
-  acquire(spec: AtlasSpec): string {
-    const key = atlasKey(spec);
+  /** Counts one more user of `key`. True when the atlas has to be made now: nobody uses it and it was not kept. */
+  take(key: string): boolean {
     const users = this.users.get(key) ?? 0;
-    if (users === 0) {
-      if (this.textures.exists(key)) this.textures.remove(key);
-      buildAtlas(this.textures, key, spec);
-    }
     this.users.set(key, users + 1);
-    return key;
+    if (users > 0) return false;
+    const kept = this.spare.indexOf(key);
+    if (kept < 0) return true;
+    this.spare.splice(kept, 1);
+    return false;
   }
 
-  /** Gives an atlas back. Its texture is freed when the last user has gone; destroy the sprites that show it first. */
-  release(key: string): void {
+  /** One user of `key` has gone. The atlas of the last one is kept, and the oldest kept ones are thrown away. */
+  give(key: string): void {
     const users = this.users.get(key);
     if (users === undefined) return;
     if (users > 1) {
@@ -241,13 +276,59 @@ export class AtlasCache {
       return;
     }
     this.users.delete(key);
-    if (this.textures.exists(key)) this.textures.remove(key);
+    this.spare.push(key);
+    while (this.spare.length > this.keep) {
+      const oldest = this.spare.shift();
+      if (oldest !== undefined) this.discard(oldest);
+    }
+  }
+
+  /** Throws every atlas away, used or kept. */
+  clear(): void {
+    for (const key of [...this.users.keys(), ...this.spare]) this.discard(key);
+    this.users.clear();
+    this.spare = [];
+  }
+}
+
+/** Atlases in use, counted, so that two boards of the same size and look share one texture. */
+export class AtlasCache {
+  private readonly textures: Phaser.Textures.TextureManager;
+  private readonly ledger: AtlasLedger;
+
+  constructor(textures: Phaser.Textures.TextureManager) {
+    this.textures = textures;
+    this.ledger = new AtlasLedger(SPARE_ATLASES, (key) => {
+      if (textures.exists(key)) textures.remove(key);
+    });
+  }
+
+  /** The atlas for `spec`, painted now where no board is using it and it was not kept. Pair every call with release(). */
+  acquire(spec: AtlasSpec): BoardAtlas {
+    const sheet = sheetKey(spec);
+    this.make(sheet, () => sheetFrames(spec), false);
+    const rare = spec.rare;
+    if (rare === null) return { sheet, rare: null };
+    const key = rareKey(spec, rare);
+    this.make(key, () => rareFrames(spec, rare), true);
+    return { sheet, rare: key };
+  }
+
+  /** Gives an atlas back; destroy the sprites that show it first. Its textures are freed some boards later (see SPARE_ATLASES). */
+  release(atlas: BoardAtlas): void {
+    this.ledger.give(atlas.sheet);
+    if (atlas.rare !== null) this.ledger.give(atlas.rare);
   }
 
   destroy(): void {
-    for (const key of Array.from(this.users.keys())) {
-      if (this.textures.exists(key)) this.textures.remove(key);
-    }
-    this.users.clear();
+    this.ledger.clear();
+  }
+
+  /** `oneRow`: a sheet of a few frames, exactly as wide as they are side by side. */
+  private make(key: string, frames: () => FramePlan[], oneRow: boolean): void {
+    if (!this.ledger.take(key)) return;
+    if (this.textures.exists(key)) this.textures.remove(key);
+    const plan = frames();
+    buildAtlas(this.textures, key, plan, oneRow ? plan.reduce((sum, frame) => sum + frame.w + PAD, PAD) : SHEET_WIDTH);
   }
 }

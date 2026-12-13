@@ -5,7 +5,7 @@ import { DIR_DX, DIR_DY } from '../../core/types';
 import type { BoardLook } from '../contract';
 import { paletteFor } from '../palette';
 import { addPaintedCanvas, repainted } from '../shared/texture';
-import type { AtlasCache } from './atlas';
+import type { AtlasCache, BoardAtlas } from './atlas';
 import { FRAME, PUFF_PX, RIPPLE_RADIUS, STRIP_LENGTH } from './atlas';
 import { edgeBands, fadeSpan } from './edge';
 import { MAX_PARTICLES, WASH_RING_MS, burstShare, washTween } from './juice';
@@ -130,7 +130,7 @@ export class BoardLayer {
   private layout: BoardLayout;
   private stage: StageArea;
   private readonly m: Metrics;
-  private readonly atlas: string;
+  private readonly atlas: BoardAtlas;
   private readonly baseKey: string;
   private readonly glowKey: string;
   private readonly lightKey: string;
@@ -302,6 +302,8 @@ export class BoardLayer {
     const lightCtx = this.lightCanvas.getContext('2d');
     if (!lightCtx) throw new Error('Canvas 2D is not available: the board cannot be drawn');
     this.lightCtx = lightCtx;
+    // Painted before it becomes a texture, so that it is sent to the renderer once and not twice.
+    this.drawLights();
     const lightTexture = addPaintedCanvas(scene.textures, this.lightKey, this.lightCanvas);
     if (!lightTexture) throw new Error('The lantern glow texture could not be created');
     this.lightTexture = lightTexture;
@@ -311,7 +313,6 @@ export class BoardLayer {
       this.root.add(glow.setVisible(false).setBlendMode(Phaser.BlendModes.ADD));
       this.glow.push(glow);
     });
-    this.paintLights();
     this.glowScale = Math.min(0.5, Math.max(0.1, 7 / m.line));
     this.glowPad = Math.ceil(m.line * (LINE_GLOW_REACH + 0.3));
     this.glowCanvas = document.createElement('canvas');
@@ -351,7 +352,7 @@ export class BoardLayer {
     this.sprite(this.root, FRAME.keeper).setPosition(this.cx(board.start), this.cy(board.start)).setVisible(true);
     for (let i = 0; i < 2; i++) this.ripples.push(this.sprite(this.root, FRAME.ripple));
     const underFog = (cell: number): boolean => board.land[cell] > 0 && board.fog[cell] === 1;
-    const litSprite = (cell: number): Image => this.sprite(this.root, this.isRare(cell) ? FRAME.rare : FRAME.lantern).setPosition(this.cx(cell), this.cy(cell));
+    const litSprite = (cell: number): Image => (this.isRare(cell) ? this.rareSprite(this.root, FRAME.rare) : this.sprite(this.root, FRAME.lantern)).setPosition(this.cx(cell), this.cy(cell));
     board.level.lanterns.forEach((cell, li) => {
       if (!underFog(cell)) this.lit[li] = litSprite(cell);
     });
@@ -366,7 +367,7 @@ export class BoardLayer {
       if (!underFog(cell)) return;
       const box = new Phaser.GameObjects.Container(scene, this.cx(cell), this.cy(cell));
       this.root.add(box);
-      this.fogMarks.set(cell, { box, mark: this.sprite(box, this.isRare(cell) ? FRAME.fogRare : FRAME.fogLantern).setVisible(true) });
+      this.fogMarks.set(cell, { box, mark: (this.isRare(cell) ? this.rareSprite(box, FRAME.fogRare) : this.sprite(box, FRAME.fogLantern)).setVisible(true) });
       this.lit[li] = litSprite(cell);
     });
 
@@ -698,9 +699,21 @@ export class BoardLayer {
   }
 
   private sprite(parent: Container, frame: string): Image {
-    const image = new Phaser.GameObjects.Image(this.scene, 0, 0, this.atlas, frame).setVisible(false);
+    const image = new Phaser.GameObjects.Image(this.scene, 0, 0, this.atlas.sheet, frame).setVisible(false);
     parent.add(image);
     return image;
+  }
+
+  /** A sprite in the colour of the rare lantern. Only a board that has one asks (see isRare). */
+  private rareSprite(parent: Container, frame: string): Image {
+    const image = new Phaser.GameObjects.Image(this.scene, 0, 0, this.rareSheet(), frame).setVisible(false);
+    parent.add(image);
+    return image;
+  }
+
+  private rareSheet(): string {
+    if (this.atlas.rare === null) throw new Error('This board has no rare lantern to draw');
+    return this.atlas.rare;
   }
 
   private buildFog(cell: number): Container {
@@ -736,7 +749,7 @@ export class BoardLayer {
     let emitter = rare ? this.glints : this.sparks;
     if (!emitter) {
       const t = this.m.tile;
-      emitter = new Phaser.GameObjects.Particles.ParticleEmitter(this.scene, 0, 0, this.atlas, {
+      emitter = new Phaser.GameObjects.Particles.ParticleEmitter(this.scene, 0, 0, rare ? this.rareSheet() : this.atlas.sheet, {
         frame: rare ? FRAME.glint : FRAME.spark,
         lifespan: { min: 420, max: 760 },
         speed: { min: t * 1.1, max: t * 3.4 },
@@ -1046,6 +1059,11 @@ export class BoardLayer {
    * for the glow at its largest, so a glow that is still spreading only ends sooner.
    */
   private paintLights(): void {
+    this.drawLights();
+    repainted(this.lightTexture);
+  }
+
+  private drawLights(): void {
     const { board } = this.run;
     const { layout, stage } = this;
     const bands = edgeBands(layout, stage.width, stage.height, board);
@@ -1062,7 +1080,6 @@ export class BoardLayer {
         bottom: fadeSpan(stage.height - y, bands.bottom, largest, GLOW_PX),
       });
     });
-    repainted(this.lightTexture);
   }
 
   /** A lit lantern's glow breathes, very slightly. Not with reduced motion. */
