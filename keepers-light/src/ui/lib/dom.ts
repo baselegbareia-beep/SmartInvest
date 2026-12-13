@@ -42,6 +42,16 @@ export function trapTab(container: HTMLElement, event: KeyboardEvent): boolean {
   return false;
 }
 
+/**
+ * Makes a text field exactly as tall as its text, so that all of it shows and nothing scrolls
+ * inside it. To be called again whenever the text or the field's width may have changed.
+ */
+export function fitToText(field: HTMLTextAreaElement): void {
+  field.style.height = 'auto';
+  // scrollHeight leaves out the border, which the height of a border-box field includes.
+  field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+}
+
 export interface HalfVisibleWatcher {
   /** Watch exactly these elements from now on. */
   sync(elements: Iterable<HTMLElement>): void;

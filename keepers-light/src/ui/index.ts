@@ -1,11 +1,12 @@
 import { render } from 'lit-html';
 import type { AppState, CreateUi, Intent, Sheet, SheetAction, TabId } from '../app/state';
 import { liveStep, spokenIn } from './lib/announce';
-import { focusableIn, trapTab, watchHalfVisible } from './lib/dom';
+import { fitToText, focusableIn, trapTab, watchHalfVisible } from './lib/dom';
 import { stepHouse } from './lib/format';
 import { popoverAfterState, popoverAfterTap } from './lib/popover';
 import { discoveryReadId, pageReadId, Stopwatch, VisitLog } from './lib/reading';
 import type { ReadReport } from './lib/reading';
+import { lostItsFocus, sheetKey, sheetStep } from './lib/sheets';
 import { isClockTime, msUntilNextPuzzleTextChanges } from './lib/time';
 import { buildShell } from './shell';
 import { headerView, tabsView } from './view/chrome';
@@ -39,17 +40,37 @@ const ERASE_GUARD_MS = 400;
 /** How long a closed sheet stays drawn while it fades (matches the CSS). */
 const SHEET_LEAVE_MS = 180;
 
-type SimpleIntent = Extract<Intent['type'], 'reminder_calendar' | 'install' | 'share_game' | 'toast_action' | 'toast_dismiss'>;
-const SIMPLE_INTENTS: ReadonlySet<string> = new Set<SimpleIntent>(['reminder_calendar', 'install', 'share_game', 'toast_action', 'toast_dismiss']);
+type SimpleIntent = Extract<Intent['type'], 'reminder_calendar' | 'install' | 'share_game' | 'licences' | 'toast_action' | 'toast_dismiss'>;
+const SIMPLE_INTENTS: ReadonlySet<string> = new Set<SimpleIntent>([
+  'reminder_calendar',
+  'install',
+  'share_game',
+  'licences',
+  'toast_action',
+  'toast_dismiss',
+]);
 
 const BODY_CLASSES = { highContrast: 'hc', largeText: 'large-text', reduceMotion: 'reduce-motion' } as const;
 
-/** Two sheet objects with the same key are the same sheet, still open. */
-function sheetKey(sheet: Sheet | null): string | null {
-  if (sheet === null) return null;
-  if (sheet.kind === 'daily_done') return `daily_done:${sheet.page?.n ?? 'none'}`;
-  if (sheet.kind === 'discovery') return `discovery:${sheet.discovery.id}`;
-  return sheet.kind;
+/** The reading of the page a sheet shows, timed while the sheet is on top and the page in front. */
+interface SheetRead {
+  id: string;
+  source: 'reward' | 'discovery';
+  watch: Stopwatch;
+  expanded: boolean;
+}
+
+/**
+ * A sheet the share sheet lies over. It is still open: its page is not being read meanwhile (the
+ * stopwatch is stopped, nothing is reported), what was unfolded in it stays unfolded, and when it
+ * is on top again it is as it was left, with the keyboard on the button that opened the share sheet.
+ */
+interface CoveredSheet {
+  key: string;
+  read: SheetRead | null;
+  opener: SheetAction | null;
+  /** How far its body was scrolled, CSS px. */
+  scrollTop: number;
 }
 
 /** The page a sheet shows, if any: what to report as read when the sheet closes. */
@@ -98,9 +119,16 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   let shownSheet: Sheet | null = null;
   let sheetOpenedAt = 0;
   let sheetLeaveTimer = 0;
-  let sheetRead: { id: string; source: 'reward' | 'discovery'; watch: Stopwatch; expanded: boolean } | null = null;
+  let sheetRead: SheetRead | null = null;
+  let beneath: CoveredSheet | null = null;
+  /** The sheet button pressed last: the one that opened the share sheet, when one opens next. */
+  let lastSheetAction: SheetAction | null = null;
   let returnFocus: Element | null = null;
   let focusSheet = false;
+  /** The sheet button that takes the focus next, where that is not the one marked for it. */
+  let sheetFocus: string | null = null;
+  /** Where to scroll the sheet's body once it is drawn again, CSS px. */
+  let sheetScroll: number | null = null;
   let restoreFocus = false;
   /** A selector inside the interface to focus after the next render, when the focused control was replaced. */
   let focusAfterRender: string | null = null;
@@ -190,6 +218,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       if (sheet.kind === 'reminder_prompt' && action === 'primary') {
         value = isClockTime(local.promptTime) ? local.promptTime : sheet.defaultTime;
       }
+      lastSheetAction = action;
       dispatch(value === undefined ? { type: 'sheet', action } : { type: 'sheet', action, value });
     },
     scrim: () => {
@@ -198,7 +227,12 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     promptTime: (event) => {
       local.promptTime = (event.currentTarget as HTMLInputElement).value;
     },
-    selectAll: (event) => (event.currentTarget as HTMLTextAreaElement).select(),
+    selectAll: (event) => {
+      const field = event.currentTarget as HTMLTextAreaElement;
+      field.select();
+      // A phone's Safari selects nothing with select() alone.
+      field.setSelectionRange(0, field.value.length);
+    },
     houseStep: (event) => {
       const delta = dataOf(event, 'step') === '-1' ? -1 : 1;
       const house = stepHouse(state.island.selected?.house ?? null, state.island.season.lit, delta);
@@ -269,32 +303,60 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     }
   };
 
-  const closeSheetReading = (): void => {
-    if (sheetRead === null) return;
-    const read = sheetRead;
-    sheetRead = null;
+  /** A sheet with a page is over and done with: say how long the page was in front of the player. */
+  const reportSheetReading = (read: SheetRead | null): void => {
+    if (read === null) return;
     dispatchSoon({ type: 'page_read', id: read.id, readMs: Math.round(read.watch.elapsed(now())), expanded: read.expanded, source: read.source });
   };
 
   const syncSheet = (next: AppState): void => {
     const key = sheetKey(next.sheet);
+    const before = shownSheet;
     if (next.sheet !== null) shownSheet = next.sheet;
-    if (key === openSheetKey) return;
-    closeSheetReading();
-    for (const item of [...local.expanded]) if (item.startsWith('sheet:')) local.expanded.delete(item);
+    const step = sheetStep(openSheetKey, key, beneath?.key ?? null);
+    if (step === 'stay') {
+      if (lostItsFocus(before, next.sheet)) focusSheet = true;
+      return;
+    }
+    const t = now();
     window.clearTimeout(sheetLeaveTimer);
     sheetLeaveTimer = 0;
     local.sheetLeaving = false;
+    sheetFocus = null;
+    sheetScroll = null;
+
+    if (step === 'cover' && openSheetKey !== null) {
+      sheetRead?.watch.stop(t);
+      beneath = {
+        key: openSheetKey,
+        read: sheetRead,
+        opener: lastSheetAction,
+        scrollTop: shell.layer.querySelector<HTMLElement>('.sheet__body')?.scrollTop ?? 0,
+      };
+      sheetRead = null;
+    } else if (step === 'uncover' && beneath !== null) {
+      sheetRead = beneath.read;
+      if (document.visibilityState !== 'hidden') sheetRead?.watch.start(t);
+      if (beneath.opener !== null) sheetFocus = `[data-action="${beneath.opener}"]`;
+      sheetScroll = beneath.scrollTop;
+      beneath = null;
+    } else {
+      reportSheetReading(sheetRead);
+      reportSheetReading(beneath?.read ?? null);
+      sheetRead = null;
+      beneath = null;
+      for (const item of [...local.expanded]) if (item.startsWith('sheet:')) local.expanded.delete(item);
+      const reading = next.sheet === null ? null : sheetReading(next.sheet);
+      if (reading !== null) {
+        sheetRead = { ...reading, watch: new Stopwatch(), expanded: false };
+        if (document.visibilityState !== 'hidden') sheetRead.watch.start(t);
+      }
+    }
 
     if (next.sheet !== null) {
       // A sheet that follows another at once inherits the place the focus should go back to.
       if (openSheetKey === null && !restoreFocus) returnFocus = document.activeElement;
-      sheetOpenedAt = now();
-      const reading = sheetReading(next.sheet);
-      if (reading !== null) {
-        sheetRead = { ...reading, watch: new Stopwatch(), expanded: false };
-        if (document.visibilityState !== 'hidden') sheetRead.watch.start(sheetOpenedAt);
-      }
+      sheetOpenedAt = t;
       local.promptTime = next.sheet.kind === 'reminder_prompt' ? next.sheet.defaultTime : '';
       focusSheet = true;
       restoreFocus = false;
@@ -418,9 +480,13 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   const moveFocus = (): void => {
     const dialog = shell.layer.querySelector<HTMLElement>('.sheet');
     if (focusSheet && dialog !== null) {
-      (dialog.querySelector<HTMLElement>('[data-autofocus]') ?? dialog).focus({ preventScroll: true });
+      const button = (sheetFocus === null ? null : dialog.querySelector<HTMLElement>(sheetFocus)) ?? dialog.querySelector<HTMLElement>('[data-autofocus]');
+      (button ?? dialog).focus({ preventScroll: true });
       // Focus cannot land while the interface is still hidden (before the first board); try again then.
-      if (dialog.contains(document.activeElement)) focusSheet = false;
+      if (dialog.contains(document.activeElement)) {
+        focusSheet = false;
+        sheetFocus = null;
+      }
     }
     const onPage = state.sheet === null && state.tab === 'journal' && focusJournalPage();
     if (restoreFocus) {
@@ -476,6 +542,13 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     if (s.tab === 'more') render(moreView(s, local, on), shell.more);
     render(tabsView(s, on), shell.tabs);
     render(layerView(s, s.sheet ?? shownSheet, local, on), shell.layer);
+    const shareText = shell.layer.querySelector<HTMLTextAreaElement>('[data-share-text]');
+    if (shareText !== null) fitToText(shareText);
+    if (sheetScroll !== null) {
+      const body = shell.layer.querySelector<HTMLElement>('.sheet__body');
+      if (body !== null) body.scrollTop = sheetScroll;
+      sheetScroll = null;
+    }
 
     const step = liveStep(drawn, s);
     drawn = s;
@@ -542,6 +615,10 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       sheetRead?.watch.stop(t);
     }
   };
+  /** The share sheet's text was fitted to the width it had: a turned phone or a resized window needs it fitted again. */
+  const onResize = (): void => {
+    if (state.sheet?.kind === 'share') schedule();
+  };
   const onVisibility = (): void => setPageVisible(document.visibilityState !== 'hidden');
   const onPageHide = (): void => setPageVisible(false);
   const onPageShow = (): void => setPageVisible(document.visibilityState !== 'hidden');
@@ -551,6 +628,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pagehide', onPageHide);
   window.addEventListener('pageshow', onPageShow);
+  window.addEventListener('resize', onResize);
 
   const unsubscribe = store.subscribe((next, previous) => onState(next, previous));
   if (document.visibilityState === 'hidden') visits.setActive(false, now());
@@ -576,6 +654,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('resize', onResize);
       for (const name of Object.values(BODY_CLASSES)) document.body.classList.remove(name);
       document.body.style.removeProperty('--glass');
       for (const region of [shell.header, shell.hud, shell.cover, shell.below, shell.journal, shell.more, shell.tabs, shell.layer]) render(null, region);
