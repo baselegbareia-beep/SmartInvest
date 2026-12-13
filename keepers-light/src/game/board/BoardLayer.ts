@@ -61,7 +61,7 @@ const LIGHTS_PER_ROW = 8;
 const LIGHT_GAP = 2;
 /** A cut-off tile keeps this share of its own colour; the rest is the shoal under it. */
 const STRANDED_FACE = 0.58;
-/** A mirror on a cut-off tile dims with it, less, so that it stays plain to read. So does the mark of a lantern under fog. */
+/** A mirror on a cut-off tile dims with it, less, so that it stays plain to read. */
 const STRANDED_MIRROR = 0.7;
 
 /** The size of the stage (the canvas) in device pixels. */
@@ -98,7 +98,7 @@ interface Strand {
   mark: Image;
   mirror: Image | null;
   fog: Container | null;
-  /** The mark of a lantern under this tile's fog. It lies in a box at the tile's centre. */
+  /** The mark of a lantern under this tile's fog. It lies in a box at the tile's centre and, like the fog, moves with the tile and does not dim. */
   fogMark: Image | null;
   /** Centre of the tile, where everything rests. */
   x: number;
@@ -177,7 +177,7 @@ export class BoardLayer {
   /**
    * Per fogged tile that carries a lantern: the unlit lantern's mark once more, above the fog. The
    * one in the island picture lies under the veil and the mist and is faint there. The box shows
-   * and fades with the tile's fog; the mark inside it moves and dims with a cut-off tile.
+   * and fades with the tile's fog; the mark inside it moves with a cut-off tile.
    */
   private readonly fogMarks = new Map<number, { box: Container; mark: Image }>();
   private readonly head: Image;
@@ -349,7 +349,7 @@ export class BoardLayer {
     }
     this.sprite(this.root, FRAME.keeper).setPosition(this.cx(board.start), this.cy(board.start)).setVisible(true);
     for (let i = 0; i < 2; i++) this.ripples.push(this.sprite(this.root, FRAME.ripple));
-    const underFog = (cell: number): boolean => board.land[cell] === 1 && board.fog[cell] === 1;
+    const underFog = (cell: number): boolean => board.land[cell] > 0 && board.fog[cell] === 1;
     const litSprite = (cell: number): Image => this.sprite(this.root, this.isRare(cell) ? FRAME.rare : FRAME.lantern).setPosition(this.cx(cell), this.cy(cell));
     board.level.lanterns.forEach((cell, li) => {
       if (!underFog(cell)) this.lit[li] = litSprite(cell);
@@ -1178,9 +1178,7 @@ export class BoardLayer {
   private dimStrand(strand: Strand, amount: number): void {
     strand.bed.setAlpha(amount);
     strand.mark.setAlpha(amount);
-    const mark = 1 - (1 - STRANDED_MIRROR) * amount;
-    strand.mirror?.setAlpha(mark);
-    strand.fogMark?.setAlpha(mark);
+    strand.mirror?.setAlpha(1 - (1 - STRANDED_MIRROR) * amount);
   }
 
   /** Puts everything on the tile `x` pixels from the left of the board. */

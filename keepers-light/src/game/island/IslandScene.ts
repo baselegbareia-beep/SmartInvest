@@ -5,6 +5,7 @@ import { PALETTE, paletteFor } from '../palette';
 import { mix } from './color';
 import { computeIslandLayout, litPathLength, pickHouse, sliceAlong } from './layout';
 import type { HouseSpot, IslandLayout } from './layout';
+import { needsRepaint } from './model';
 import {
   lampPoint,
   litPathReach,
@@ -87,9 +88,10 @@ function clamp01(value: number): number {
 
 /**
  * The island map of Skerry Wick: one house for every daily puzzle lit in this chapter, and the
- * tower. The picture is painted into a texture when the stage size or the model changes; only a
- * few small things move (the swell, a handful of windows, the tower's beam), and none of them
- * with reduced motion.
+ * tower. The picture is painted into a texture when the stage size changes or the model changes
+ * in something that is painted (see model.ts); only a few small things move (the swell, a handful
+ * of windows, the tower's beam), and none of them with reduced motion. Picking a house paints
+ * nothing: the ring is one sprite, painted with the picture and moved to the house.
  *
  * src/game/index.ts relies on:
  *   - static KEY
@@ -121,6 +123,12 @@ export class IslandScene extends Phaser.Scene {
   private towerShown: boolean | null = null;
   /** What the swell texture was last painted for. */
   private swellKey = '';
+  /** How far the swell drifts to either side, in pixels (0: it is still), or null before it has been set going. */
+  private swellDrift: number | null = null;
+  private swellTween: Phaser.Tweens.Tween | null = null;
+  /** What the ring texture was last painted for, and the size of the house it was painted to fit. */
+  private ringKey = '';
+  private ringHouse = 1;
   /** The picked house (it wears the ring), or null. */
   private selected: number | null = null;
   /** The `justLit` whose animation has already started, so that the same model set twice does not replay it. */
@@ -130,7 +138,7 @@ export class IslandScene extends Phaser.Scene {
   private swell: Phaser.GameObjects.Image | null = null;
   private picture: Phaser.GameObjects.Image | null = null;
   private ring: Phaser.GameObjects.Image | null = null;
-  /** The moving decorations (flickering windows, beams) and their tweens, rebuilt with the picture. */
+  /** The moving decorations on the land (flickering windows, beams) and their tweens, rebuilt with the picture. */
   private dressing: Phaser.GameObjects.Image[] = [];
   private beams: Phaser.GameObjects.Image[] = [];
   private dressingTweens: Phaser.Tweens.Tween[] = [];
@@ -140,9 +148,10 @@ export class IslandScene extends Phaser.Scene {
   }
 
   setModel(model: IslandModel): void {
+    // A model that differs only in the picked house (every tap on a house sends one) moves the ring and paints nothing.
+    if (needsRepaint(this.modelGiven ? this.model : null, model)) this.stale = true;
     this.model = { ...model };
     this.modelGiven = true;
-    this.stale = true;
     // The interface owns the selection when it says so: closing a house's details there must
     // take the ring off the map as well.
     if (model.selected !== undefined && model.selected !== this.selected) this.setSelected(model.selected);
@@ -183,6 +192,9 @@ export class IslandScene extends Phaser.Scene {
 
     this.layout = null;
     this.swellKey = '';
+    this.swellDrift = null;
+    this.swellTween = null;
+    this.ringKey = '';
     this.refresh();
   }
 
@@ -259,6 +271,8 @@ export class IslandScene extends Phaser.Scene {
     }
 
     this.paintPicture();
+    this.paintRing();
+    this.driftSwell();
     this.dress();
     if (kindle && !this.lighting) this.kindleTower();
     this.placeRing(false);
@@ -311,7 +325,53 @@ export class IslandScene extends Phaser.Scene {
     return this.model.towerLit && !this.lighting?.kindle;
   }
 
-  /** The few things that move: the swell, some lit windows, the tower's beam. None with reduced motion. */
+  /**
+   * The ring a picked house wears, painted once for the stage and the look, to fit the largest
+   * house; placeRing() scales it to the house it is put on (houses differ in size by a few percent).
+   */
+  private paintRing(): void {
+    const houses = this.layout!.houses;
+    if (houses.length === 0) return;
+    const look = this.look();
+    const size = Math.max(...houses.map((house) => house.size));
+    const line = Math.max(look.px * 1.5, size * 0.09) * (look.highContrast ? 1.4 : 1);
+    const side = Math.ceil(size * 2.5 + line * 2);
+    const key = `${side}:${line}:${look.palette.fog}`;
+    this.ringHouse = size;
+    if (key === this.ringKey) return;
+    this.ringKey = key;
+    const texture = this.textures.get(TEX.ring) as Phaser.Textures.CanvasTexture;
+    texture.setSize(side, side);
+    paintRingSprite(texture.context, side, line, look.palette.fog);
+    texture.refresh();
+    this.ring!.setTexture(TEX.ring);
+  }
+
+  /**
+   * The sea's slow drift from side to side. It depends on the stage only, so it is set going once
+   * and left alone when the picture is painted again: the sea must not jump because a house was lit.
+   */
+  private driftSwell(): void {
+    const drift = this.model.reduceMotion ? 0 : this.layout!.unit * 2.5;
+    if (drift === this.swellDrift) return;
+    this.swellDrift = drift;
+    this.swellTween?.remove();
+    this.swellTween = null;
+    const swell = this.swell!;
+    swell.setPosition(0, 0).setAlpha(1);
+    if (drift === 0) return;
+    this.swellTween = this.tweens.add({
+      targets: swell,
+      x: { from: -drift, to: drift },
+      alpha: { from: 0.65, to: 1 },
+      duration: 5600,
+      ease: 'Sine.easeInOut',
+      yoyo: true,
+      repeat: -1,
+    });
+  }
+
+  /** The few things on the land that move: some lit windows, the tower's beam. None with reduced motion. */
   private dress(): void {
     for (const tween of this.dressingTweens) tween.remove();
     for (const object of this.dressing) object.destroy();
@@ -319,22 +379,7 @@ export class IslandScene extends Phaser.Scene {
     this.dressing = [];
     this.beams = [];
     const layout = this.layout!;
-    const swell = this.swell!;
-    swell.setPosition(0, 0).setAlpha(1);
     if (this.model.reduceMotion) return;
-
-    const drift = layout.unit * 2.5;
-    this.dressingTweens.push(
-      this.tweens.add({
-        targets: swell,
-        x: { from: -drift, to: drift },
-        alpha: { from: 0.65, to: 1 },
-        duration: 5600,
-        ease: 'Sine.easeInOut',
-        yoyo: true,
-        repeat: -1,
-      }),
-    );
 
     this.flickerHouses().forEach((house, i) => {
       const at = windowPoint(house);
@@ -589,21 +634,15 @@ export class IslandScene extends Phaser.Scene {
       return;
     }
     const look = this.look();
-    const line = Math.max(look.px * 1.5, house.size * 0.09) * (look.highContrast ? 1.4 : 1);
-    const side = Math.ceil(house.size * 2.5 + line * 2);
-    const texture = this.textures.get(TEX.ring) as Phaser.Textures.CanvasTexture;
-    texture.setSize(side, side);
-    paintRingSprite(texture.context, side, line, look.palette.fog);
-    texture.refresh();
+    const scale = house.size / this.ringHouse;
     ring
-      .setTexture(TEX.ring)
       .setPosition(house.x, house.y - house.size * 0.03)
-      .setScale(1)
+      .setScale(scale)
       .setAlpha(look.highContrast ? 1 : 0.9)
       .setVisible(true);
     if (arrive && !this.model.reduceMotion) {
-      ring.setScale(1.3).setAlpha(0);
-      this.tweens.add({ targets: ring, scale: 1, alpha: look.highContrast ? 1 : 0.9, duration: 180, ease: 'Quad.easeOut' });
+      ring.setScale(scale * 1.3).setAlpha(0);
+      this.tweens.add({ targets: ring, scale, alpha: look.highContrast ? 1 : 0.9, duration: 180, ease: 'Quad.easeOut' });
     }
   }
 
@@ -616,8 +655,11 @@ export class IslandScene extends Phaser.Scene {
     this.dressingTweens = [];
     this.beams = [];
     this.swell = null;
+    this.swellTween = null;
+    this.swellDrift = null;
     this.picture = null;
     this.ring = null;
+    this.ringKey = '';
     this.layout = null;
     this.stale = true;
     for (const key of Object.values(TEX)) {

@@ -20,7 +20,7 @@ import type { BoardLook, BoardOptions, GameView, GameViewEvents } from '../contr
 import { createGameView } from '../index';
 import { PALETTE } from '../palette';
 import type { SampleName } from './samples';
-import { RARE_CELL, SAMPLES, checkSamples } from './samples';
+import { FOGGED_RARE_CELL, RARE_CELL, SAMPLES, checkSamples } from './samples';
 
 checkSamples();
 
@@ -140,6 +140,7 @@ function optionsFor(name: BoardName, entrance: BoardOptions['entrance']): BoardO
   const options: BoardOptions = { ...base, run: new LevelRun(sample) };
   if (name === 'first' && ghostMs === null) options.ghost = { afterIdleMs: 0 };
   if (name === 'rare') options.rare = { cell: RARE_CELL, color: GLASS.seaglass };
+  if (name === 'fogged') options.rare = { cell: FOGGED_RARE_CELL, color: GLASS.seaglass };
   if (spotlightOn) {
     if (name === 'mirrors') options.spotlight = ['mirror'];
     if (name === 'bridges') options.spotlight = ['bridge'];

@@ -147,12 +147,34 @@ export const SAMPLES = {
       1, 2, 3, 4, 5,
     ],
   }),
+
+  /**
+   * Every kind of tile, clear and under fog, on one board: a lantern (21), a mirror (19) and a
+   * bridge (22) in the clear; a lantern (16), the rare lantern (12), a mirror (10), a bridge (7) and
+   * two plain tiles (15, 11) under fog. The first step east lights the lantern on 21 and lifts the
+   * fog from 15 and 16; the lantern on 16 lifts it from 10, 11 and 12, the one on 12 from 7.
+   */
+  fogged: level('sample-fogged', ['#####', '#####', '#####', '#####', 'K####'], {
+    lanterns: [21, 16, 12, 3],
+    mirrors: [
+      { cell: 19, kind: '\\' },
+      { cell: 10, kind: '/' },
+    ],
+    bridges: [
+      { cell: 22, axis: 'h' },
+      { cell: 7, axis: 'h' },
+    ],
+    fog: [16, 12, 10, 7, 15, 11],
+    solution: [20, 21, 22, 23, 24, 19, 18, 17, 16, 15, 10, 11, 12, 13, 14, 9, 8, 7, 6, 5, 0, 1, 2, 3, 4],
+  }),
 } satisfies Record<string, Level>;
 
 export type SampleName = keyof typeof SAMPLES;
 
 /** The cell of the rare lantern on the 'rare' sample. */
 export const RARE_CELL = 16;
+/** The cell of the rare lantern on the 'fogged' sample: it stands under fog. */
+export const FOGGED_RARE_CELL = 12;
 
 /** Throws if a sample's reference line is not a legal, complete line for its own board. */
 export function checkSamples(): void {

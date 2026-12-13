@@ -242,13 +242,22 @@ function paintBridge(ctx: CanvasRenderingContext2D, x: number, y: number, look: 
   ctx.restore();
 }
 
+/** How much of the tile under an unlit lantern its dark inside hides. */
+const DARK_LANTERN_FILL = 0.55;
+
+/** The colour of an unlit lantern's outline: dim fog white, or the rare glass for the rare lantern's star. */
+function darkLanternLine(look: PaintLook, rare: number | null): number {
+  if (rare !== null) return rare;
+  return look.highContrast ? look.palette.fog : look.palette.fogDim;
+}
+
 function paintDarkLantern(ctx: CanvasRenderingContext2D, cx: number, cy: number, look: PaintLook): void {
   const { m, palette } = look;
   const t = m.tile;
   diamond(ctx, cx, cy, t * 0.25);
-  ctx.fillStyle = rgba(palette.slateDeep, 0.55);
+  ctx.fillStyle = rgba(palette.slateDeep, DARK_LANTERN_FILL);
   ctx.fill();
-  ctx.strokeStyle = rgba(look.highContrast ? palette.fog : palette.fogDim);
+  ctx.strokeStyle = rgba(darkLanternLine(look, null));
   ctx.lineWidth = m.stroke;
   ctx.lineJoin = 'round';
   ctx.stroke();
@@ -258,9 +267,9 @@ function paintDarkStar(ctx: CanvasRenderingContext2D, cx: number, cy: number, lo
   const { m, palette } = look;
   const t = m.tile;
   star(ctx, cx, cy, t * 0.34, t * 0.13);
-  ctx.fillStyle = rgba(palette.slateDeep, 0.55);
+  ctx.fillStyle = rgba(palette.slateDeep, DARK_LANTERN_FILL);
   ctx.fill();
-  ctx.strokeStyle = rgba(color);
+  ctx.strokeStyle = rgba(darkLanternLine(look, color));
   ctx.lineWidth = m.stroke;
   ctx.lineJoin = 'round';
   ctx.stroke();
@@ -433,9 +442,10 @@ export function rarePainter(look: PaintLook, color: number): Painter {
 
 /**
  * The mark of an unlit lantern that stands under fog: the hollow diamond of the island picture
- * (the star, for a rare lantern) once more, for a sprite that lies ABOVE the veil and the mist. A
- * dark rim sets it off from the pale fog around it, as a mirror's rim does, and its outline is the
- * bright fog white: on a clear tile the dimmer outline has dark slate behind it, here it has mist.
+ * (the star, for a rare lantern) once more, for a sprite that lies ABOVE the veil and the mist.
+ * It is painted to look as it does on a clear tile, slate showing through it and all, so the
+ * lantern is the same sign with or without fog; a dark rim sets it off from the pale mist around
+ * it, as a mirror's rim does.
  */
 export function fogLanternPainter(look: PaintLook, rare: number | null): Painter {
   return (ctx, w, h) => {
@@ -447,10 +457,11 @@ export function fogLanternPainter(look: PaintLook, rare: number | null): Painter
     ctx.strokeStyle = rgba(inkFor(look), 0.8);
     ctx.lineWidth = m.stroke + 2 * Math.max(1.5, m.dpr * 1.5);
     ctx.stroke();
-    ctx.fillStyle = rgba(palette.slateDeep);
+    // What the inside of the mark looks like in the island picture: its fill over a tile's face.
+    ctx.fillStyle = rgba(mix(palette.slate, palette.slateDeep, DARK_LANTERN_FILL));
     ctx.fill();
     shape();
-    ctx.strokeStyle = rgba(rare === null ? palette.fog : rare);
+    ctx.strokeStyle = rgba(darkLanternLine(look, rare));
     ctx.lineWidth = m.stroke;
     ctx.stroke();
   };
