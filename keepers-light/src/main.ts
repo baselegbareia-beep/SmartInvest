@@ -88,6 +88,10 @@ function boot(): void {
   window.addEventListener('pageshow', (event) => {
     if (event.persisted && document.visibilityState === 'visible') app.pageVisible();
   });
+  // Another copy of the game on this device (a second tab, the installed app) wrote to storage.
+  window.addEventListener('storage', (event) => app.storageChanged(event.key));
+  // A challenge link followed while the game is open changes only the fragment: no page load.
+  window.addEventListener('hashchange', () => app.linkChanged());
 
   // Browsers keep audio suspended until the player has done something, and they differ on what
   // counts: a mouse button going down does, a touch only when the finger lifts. They may also take

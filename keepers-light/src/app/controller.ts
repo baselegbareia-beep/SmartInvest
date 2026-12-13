@@ -110,6 +110,8 @@ const NEWCOMER_DAILIES = 3;
 const ERROR_MESSAGE_MAX = 120;
 /** A page stuck in an error loop must not flood the event log. */
 const MAX_ERRORS_PER_SESSION = 20;
+/** A page that was asked to reload and is still here after this long was refused: it carries on. */
+const RELOAD_GRACE_MS = 2_000;
 
 type Entrance = BoardOptions['entrance'];
 type Caption = PlayVM['caption'];
@@ -179,6 +181,8 @@ interface OpenSheet {
 interface QueuedToast {
   vm: ToastVM;
   run: (() => void) | null;
+  /** Shown before every other toast, and during the first-night boards too. */
+  urgent: boolean;
 }
 
 /** Count this visit as a session. Call once, before the services are created (they need the number). */
@@ -252,9 +256,26 @@ export function createApp(deps: AppDeps): App {
   let ftueFirstMoveSent = false;
   let gameplayOn = false;
 
-  /** As the game was opened: the address changes once a challenge link has been read. */
-  const launch = platform.launchParams();
-  const debugMode = launch.debug;
+  /** The first screen has been chosen: from here a challenge link that turns up is followed at once. */
+  let booted = false;
+  /**
+   * platform.init() has settled. Only then are the launch parameters final: a portal hands its
+   * invite link's code and source over with its SDK, which may arrive after the first board.
+   */
+  let initSettled = false;
+  /** This page load's session_start has been sent. */
+  let sessionAnnounced = false;
+  /** Cancels the wait after a reload was asked for, while one is running. */
+  let cancelReloadWait: (() => void) | null = null;
+  /**
+   * True from "Erase progress" until the page has reloaded. What this page still does in that
+   * moment (the reset first night, its own closing) belongs to neither the erased player nor the
+   * new one, so none of it is reported.
+   */
+  let leaving = false;
+
+  /** Read once at creation: debug mode cannot change while the page is open. */
+  const debugMode = platform.launchParams().debug;
   let debugShown = debugMode;
   let debug: DebugVM | null = null;
 
@@ -291,7 +312,9 @@ export function createApp(deps: AppDeps): App {
 
   /** The real time: the game clock without the debug day offset. */
   const realNow = (): number => clock.now() - clock.dayOffset() * MS_PER_DAY;
-  const track = <K extends EventName>(name: K, props: EventProps[K]): void => analytics.track(name, props);
+  const track = <K extends EventName>(name: K, props: EventProps[K]): void => {
+    if (!leaving) analytics.track(name, props);
+  };
   const prefersReducedMotion = (): boolean => port.prefersReducedMotion();
 
   // --- The store -----------------------------------------------------------------------------------
@@ -318,7 +341,8 @@ export function createApp(deps: AppDeps): App {
       permission: reminders.permission(),
       canInstall: platform.canInstall(),
       progressIsSaved: saves.persistent,
-      sinks: analytics.sinks(),
+      remoteSinks: analytics.remoteSinks(),
+      fetchesFile: config.fetchesFile,
     });
   }
 
@@ -348,8 +372,9 @@ export function createApp(deps: AppDeps): App {
       island,
       more,
       sheet: top ? top.sheet : null,
-      // Nothing but the board during the first-night boards: toasts wait until they are over.
-      toast: ready && !bare && toasts[0] ? toasts[0].vm : null,
+      // Nothing but the board during the first-night boards: toasts wait until they are over,
+      // except the one that says this copy no longer saves.
+      toast: ready && toasts[0] && (!bare || toasts[0].urgent) ? toasts[0].vm : null,
       look,
       badges,
       debug: debugShown ? debug : null,
@@ -489,10 +514,29 @@ export function createApp(deps: AppDeps): App {
     const entry: QueuedToast = {
       vm: { id: ++toastSeq, text, action: action ? { label: action.label } : null, durationMs: action ? 0 : toastDurationMs(text) },
       run: action ? action.run : null,
+      urgent: false,
     };
-    const firstSticky = toasts.findIndex((queued) => queued.vm.durationMs === 0);
+    const firstSticky = toasts.findIndex((queued) => queued.vm.durationMs === 0 && !queued.urgent);
     if (action || firstSticky === -1) toasts.push(entry);
     else toasts.splice(firstSticky, 0, entry);
+    publish();
+  }
+
+  // --- A copy that another copy has saved over ---------------------------------------------------------
+
+  /**
+   * Another copy of the game on this device has saved since this one did, so the store no longer
+   * writes what happens here. A copy on screen says so and waits for the player: it must not
+   * reload by itself, or two copies side by side would reload each other for ever. A hidden copy
+   * says nothing; it reloads when it comes to the front (pageVisible).
+   */
+  function tellStale(): void {
+    if (destroyed || hidden || toasts.some((queued) => queued.urgent)) return;
+    toasts.unshift({
+      vm: { id: ++toastSeq, text: TOASTS.staleCopy, action: { label: TOASTS.staleAction }, durationMs: 0 },
+      run: () => port.reload(),
+      urgent: true,
+    });
     publish();
   }
 
@@ -510,6 +554,8 @@ export function createApp(deps: AppDeps): App {
 
   function openSheet(sheet: Sheet, act: OpenSheet['act']): void {
     sheets.push({ sheet, act });
+    // No board can be played under a sheet: for the portal, play has stopped until the next step.
+    stopGameplay();
     sfx.ui('open');
     syncInput();
     publish();
@@ -687,16 +733,32 @@ export function createApp(deps: AppDeps): App {
     publish();
   }
 
+  /**
+   * A first-night board is lit. The first night itself is done only when the sheet that follows
+   * the third board has been answered (openPrologue): a page closed during the last celebration,
+   * or with the sheet open, comes back to that sheet (resumePrologue).
+   */
   function completeFtue(slot: Slot): void {
     saves.update((s) => {
       s.ftue.boardsDone = Math.max(s.ftue.boardsDone, slot.board);
-      if (slot.board >= FTUE_BOARDS) s.ftue.done = true;
     });
     const t_ms = Math.round(timers.now());
     if (slot.board === 1) track('ftue_step_3', { t_ms });
     else if (slot.board === 2) track('ftue_step_4', { t_ms });
     else track('ftue_step_5', { t_ms });
+    stopGameplay();
     saves.flush();
+  }
+
+  /** All three boards were lit on an earlier visit and the sheet after them was never answered: show the last one, lit. */
+  function resumePrologue(entrance: Entrance): void {
+    const level = levels.ftue(FTUE_BOARDS);
+    const slot = newSlot('ftue', level, LevelRun.finished(level, null), `ftue-${FTUE_BOARDS}`);
+    slot.board = FTUE_BOARDS;
+    slot.review = true;
+    slot.phase = 'done';
+    tonightSlot = slot;
+    present(slot, entrance === 'first' ? 'restore' : entrance);
   }
 
   function openPrologue(): void {
@@ -705,6 +767,10 @@ export function createApp(deps: AppDeps): App {
     invalidate();
     sfx.ui('page');
     openSheet(prologueSheet(tunables, label), (action) => {
+      saves.update((s) => {
+        s.ftue.done = true;
+      });
+      saves.flush();
       bare = false;
       tonightSlot = null;
       invalidate();
@@ -752,11 +818,13 @@ export function createApp(deps: AppDeps): App {
         snapshot = progress;
       } else if (dailyNightOf(progress.levelId) === currentNight && !dailyResult(save, currentNight)) {
         snapshot = progress;
-      } else {
+      } else if ((dailyNightOf(progress.levelId) ?? 0) <= currentNight) {
         saves.update((s) => {
           s.daily.progress = null;
         });
       }
+      // A line of a night that is still to come (the clock was put back) is left as it is stored:
+      // it is that night's line again when the clock gets there, unless a new line replaces it first.
     }
 
     const level = levels.daily(night);
@@ -859,12 +927,10 @@ export function createApp(deps: AppDeps): App {
   /** At most one follow-up in a session: the reminder offer if it is due, else the monthly question. */
   function followUp(): void {
     if (session.followUpShown) return;
-    const now = clock.now();
-    const capability = reminders.capability();
-    if (shouldOfferReminder(save, now, tunables.reminders, capability)) {
+    if (shouldOfferReminder(save, tunables.reminders, reminders.capability())) {
       session.followUpShown = true;
       openReminderOffer();
-    } else if (surveyDue(save, now, tunables.wellbeing)) {
+    } else if (surveyDue(save, clock.now(), tunables.wellbeing)) {
       session.followUpShown = true;
       openSurvey();
     }
@@ -872,16 +938,47 @@ export function createApp(deps: AppDeps): App {
 
   // --- Night Watch -----------------------------------------------------------------------------------
 
-  /** The `afterDaily` arm. A streak waiting to be mended keeps the watch open: mending is done there. */
-  function watchLocked(): boolean {
+  /**
+   * The `afterDaily` arm: Night Watch opens once tonight's puzzle is lit. A streak waiting to be
+   * mended keeps it open (mending is done there), and so does a friend's island waiting to be played.
+   */
+  function watchClosed(): boolean {
     return (
       tunables.watch.access === 'afterDaily' &&
-      watchSlot === null &&
-      watchPending === null &&
       pendingChallenge === null &&
       dailyResult(save, currentNight) === null &&
       repairPending(save.streak, tunables.streak) === null
     );
+  }
+
+  /** The tab shows the locked view: the watch is closed and no board of it is on the table. */
+  function watchLocked(): boolean {
+    return (
+      watchSlot === null &&
+      watchPending === null &&
+      watchClosed()
+    );
+  }
+
+  /**
+   * Something that kept the watch open is over (the night changed, a streak is no longer waiting
+   * to be mended) and it is closed again: the player's own board is put away. Its line is in the
+   * save (saveLine keeps it there) and comes back when the watch opens. A friend's island stays,
+   * and so does a board whose celebration is still running.
+   */
+  function closeWatchIfDue(): void {
+    if (!watchClosed()) return;
+    const ownBoard = watchSlot !== null && watchSlot.mode === 'watch' && watchSlot.phase !== 'lit';
+    if (!ownBoard && watchPending !== 'watch') return;
+    watchTicket += 1;
+    watchSlot = null;
+    watchPending = null;
+    watchSlow = false;
+    if (tab === 'watch') {
+      stopGameplay();
+      view?.show('none');
+      syncInput();
+    }
   }
 
   function ownWatch(): { key: WatchKey; snapshot: RunSnapshot | null } {
@@ -1012,14 +1109,24 @@ export function createApp(deps: AppDeps): App {
 
   // --- A friend's challenge ----------------------------------------------------------------------------
 
-  /** Read the challenge code the game was opened with, once per code. */
+  /**
+   * Take the challenge code out of the address, so a reload does not replay it. Where that works
+   * the same code turning up again is a link followed anew; where the code cannot be taken away
+   * (a portal's invite parameter) it stays remembered and is read only once.
+   */
+  function clearChallengeLink(): void {
+    port.clearChallengeLink();
+    if (platform.launchParams().watchCode === null) lastChallengeCode = null;
+  }
+
+  /** Read the challenge code in the address (or the portal's invite), once per code. */
   function readChallengeLink(): boolean {
     const code = platform.launchParams().watchCode;
     if (code === null || code === lastChallengeCode) return false;
     lastChallengeCode = code;
     const key = levels.parseWatchCode(code);
     if (key === null) {
-      port.clearChallengeLink();
+      clearChallengeLink();
       // On a first night nothing but the board is shown, and by its end the link is old news.
       if (!bare) toast(TOASTS.challengeUnreadable);
       return false;
@@ -1028,12 +1135,30 @@ export function createApp(deps: AppDeps): App {
     return true;
   }
 
+  /**
+   * A challenge link turned up after the first screen was chosen: a portal's invite arriving with
+   * its SDK, or a link followed while the game is open. On the Night Watch tab it is played at
+   * once; anywhere else it waits there, with a badge and a word.
+   */
+  function followChallengeLink(): void {
+    if (!readChallengeLink()) return;
+    // During the first night nothing but the board is shown: the sheet after it offers the friend's island.
+    if (!ready || bare) return;
+    if (tab === 'watch') {
+      beginChallenge('next');
+    } else {
+      badges = Array.from(new Set<TabId>([...badges, 'watch']));
+      toast(TOASTS.challengeWaiting);
+    }
+    publish();
+  }
+
   function beginChallenge(entrance: Entrance, onShown?: () => void): void {
     const challenge = pendingChallenge;
     if (!challenge) return;
     pendingChallenge = null;
     // From here a reload starts the game as usual instead of replaying the challenge.
-    port.clearChallengeLink();
+    clearChallengeLink();
     tab = 'watch';
     playTab = 'watch';
     badges = badges.filter((id) => id !== 'watch');
@@ -1052,7 +1177,7 @@ export function createApp(deps: AppDeps): App {
   function openChallengeDone(slot: Slot): void {
     openSheet(challengeDoneSheet(slot.run, slot.run.stars()), (action) => {
       if (action === 'secondary') {
-        const text = challengeReplyText({ stars: slot.run.stars(), attempts: slot.run.attempts, url: platform.shareUrl() });
+        const text = challengeReplyText({ stars: slot.run.stars(), attempts: slot.run.attempts, url: platform.shareUrl('challenge_reply') });
         share('challenge_reply', text, false);
       } else if (action === 'tertiary') {
         closeSheet(() => nextWatch());
@@ -1105,6 +1230,15 @@ export function createApp(deps: AppDeps): App {
   }
 
   function complete(slot: Slot): void {
+    if (slot.mode === 'daily') {
+      // The night by the clock at this very moment, not as of the last minute's check: a puzzle
+      // finished just after 00:00 UTC belongs to the night before, and its sheet must say so.
+      // The sheet tells the player; the toast for a line in progress would only say it twice.
+      slot.toldOfNewNight = true;
+      checkNight();
+      // The clock went back past this board's night meanwhile: it was put away, there is nothing to record.
+      if (tonightSlot !== slot) return;
+    }
     slot.phase = 'lit';
     slot.caption = null;
     session.levelsCompleted += 1;
@@ -1125,6 +1259,8 @@ export function createApp(deps: AppDeps): App {
     } else {
       completeWatch(slot);
     }
+    // What was just lit is not being saved: say so again if the notice was put away.
+    if (saves.isStale()) tellStale();
     invalidate();
   }
 
@@ -1202,7 +1338,7 @@ export function createApp(deps: AppDeps): App {
         return;
       case 'challenge_friend':
         if (slot && slot.key) {
-          const url = platform.shareUrl(levels.watchCode(slot.key));
+          const url = platform.shareUrl('watch_challenge', levels.watchCode(slot.key));
           const text = watchChallengeText({ stars: slot.run.stars(), url, wording: tunables.share.wording });
           // On the portal a link that is not the game's own `#watch-` form came from the portal's invite feature.
           share('watch_challenge', text, platform.id === 'crazygames' && url !== '' && !url.includes('#watch-'));
@@ -1291,7 +1427,7 @@ export function createApp(deps: AppDeps): App {
       lanterns: result.lanterns,
       stars: result.stars,
       attempts: result.attempts,
-      url: platform.shareUrl(),
+      url: platform.shareUrl('daily_result'),
       wording: tunables.share.wording,
     });
     share('daily_result', text, false);
@@ -1345,7 +1481,8 @@ export function createApp(deps: AppDeps): App {
         track('streak_repair', { choice: 'fresh', previous: broken.previous });
         toast(TOASTS.streakFresh(Math.max(save.streak.best, broken.previous)));
         invalidate();
-        closeSheet();
+        // Nothing is left to mend, which was what kept the watch open in the `afterDaily` arm.
+        closeSheet(() => closeWatchIfDue());
       } else {
         closeSheet();
       }
@@ -1361,7 +1498,10 @@ export function createApp(deps: AppDeps): App {
 
   function openReminderOffer(): void {
     const capability = reminders.capability();
+    // The offer is made once, and being on screen is what counts: written at once, so a page
+    // closed with the sheet still open does not bring it back.
     saves.update((s) => recordReminderPrompt(s, clock.now()));
+    saves.flush();
     track('notif_prompt_shown', { dailies: dailiesLit(save), capability });
     openSheet(reminderSheet(save, capability), (action, value) => {
       if (action === 'primary') {
@@ -1392,12 +1532,13 @@ export function createApp(deps: AppDeps): App {
       if (destroyed) return;
       if (answer === 'enabled' && fileSaved) {
         const wasOn = save.settings.reminders.enabled;
-        saves.update((s) => recordReminderDecision(s, 'accepted', clock.now(), time));
+        saves.update((s) => recordReminderDecision(s, 'accepted', clock.now(), time, capability));
         if (fromOffer) track('notif_prompt_accepted', { hour: time.hour, capability });
-        if (!wasOn) track('settings_change', { key: 'reminders', value: 'on' });
+        // A calendar entry switches nothing on in the game, so there is no change of setting to report.
+        if (!wasOn && save.settings.reminders.enabled) track('settings_change', { key: 'reminders', value: 'on' });
         syncReminders();
         const at = formatTime(time.hour, time.minute);
-        toast(capability === 'calendar' ? TOASTS.calendarSaved : capability === 'exact' ? TOASTS.reminderExact(at) : TOASTS.reminderSet(at));
+        toast(capability === 'calendar' ? TOASTS.calendarReady : capability === 'exact' ? TOASTS.reminderExact(at) : TOASTS.reminderSet(at));
       } else {
         if (fromOffer) declineReminders();
         toast(!fileSaved ? TOASTS.calendarFailed : answer === 'denied' ? TOASTS.reminderDenied : TOASTS.reminderUnsupported);
@@ -1417,6 +1558,12 @@ export function createApp(deps: AppDeps): App {
     track('settings_change', { key: 'reminders', value: 'off' });
     toast(TOASTS.reminderOff);
     invalidate();
+  }
+
+  /** A reminder of the game's own is on here, so More has a switch that turns it off. */
+  function reminderSwitchedOn(): boolean {
+    const capability = reminders.capability();
+    return save.settings.reminders.enabled && (capability === 'exact' || capability === 'best_effort');
   }
 
   function setReminderTime(text: string): void {
@@ -1439,7 +1586,7 @@ export function createApp(deps: AppDeps): App {
       const answer = action === 'primary' && (value === 'yes' || value === 'unsure' || value === 'no') ? value : 'skipped';
       saves.update((s) => recordSurvey(s, answer, clock.now()));
       track('wellbeing_survey', { answer });
-      if (answer === 'no') toast(TOASTS.surveyNo);
+      if (answer === 'no') toast(TOASTS.surveyNo(reminderSwitchedOn()));
       else if (answer !== 'skipped') toast(TOASTS.surveyThanks);
       closeSheet();
     });
@@ -1486,6 +1633,10 @@ export function createApp(deps: AppDeps): App {
   /**
    * Has the night changed? A line in progress is left alone and still counts for its own night; an
    * untouched or finished board gives way to the new night's puzzle.
+   *
+   * A clock that went BACK (a device clock corrected, the debug panel) is not a new night: the
+   * board of the night it now is comes without a word, the streak is not touched, and a line
+   * drawn for a night that is now still to come stays in the save for when that night arrives.
    */
   function checkNight(): void {
     const night = nightAt(clock.now());
@@ -1503,12 +1654,13 @@ export function createApp(deps: AppDeps): App {
 
     const slot = tonightSlot;
     if (slot && slot.mode === 'daily') {
-      if (forwards && slot.phase === 'playing' && slot.run.line.length > 1) {
-        if (!slot.toldOfNewNight) {
+      const inProgress = slot.phase === 'playing' && slot.run.line.length > 1;
+      if (inProgress && slot.night <= night) {
+        if (forwards && !slot.toldOfNewNight) {
           slot.toldOfNewNight = true;
           toast(TOASTS.newNightKept);
         }
-      } else {
+      } else if (forwards) {
         abandon(slot, 'left');
         if (slot.phase === 'playing') {
           saves.update((s) => {
@@ -1518,12 +1670,19 @@ export function createApp(deps: AppDeps): App {
         tonightSlot = null;
         toast(TOASTS.newNight);
         if (tab === 'tonight') loadTonight('next');
+      } else {
+        tonightSlot = null;
+        if (tab === 'tonight') {
+          stopGameplay();
+          loadTonight('next');
+        }
       }
-    } else if (!slot && !bare) {
+    } else if (!slot && !bare && forwards) {
       toast(TOASTS.newNight);
     }
 
-    settleStreak();
+    if (forwards) settleStreak();
+    closeWatchIfDue();
     invalidate();
     publish();
     offerRepair();
@@ -1590,6 +1749,8 @@ export function createApp(deps: AppDeps): App {
   // --- Journal -----------------------------------------------------------------------------------------
 
   function onPageRead(intent: Extract<Intent, { type: 'page_read' }>): void {
+    // The lantern-only arm shows no journal page, in a sheet or in the journal: there is none to have read.
+    if (intent.source !== 'discovery' && !storyShown(tunables)) return;
     track('journal_page_view', { id: intent.id, read_time_s: seconds(intent.readMs), source: intent.source, expanded: intent.expanded });
     const page = intent.id === 'prologue' ? 0 : /^page-(\d+)$/.test(intent.id) ? Number(intent.id.slice('page-'.length)) : null;
     if (page === null) return;
@@ -1696,13 +1857,20 @@ export function createApp(deps: AppDeps): App {
 
   /** Choose and show the first screen. `onShown` runs once its board is in the canvas. */
   function firstScreen(entrance: Entrance, onShown: () => void): void {
-    bare = !save.ftue.done && tunables.ftue.enabled && save.ftue.boardsDone < FTUE_BOARDS;
+    booted = true;
+    bare = !save.ftue.done && tunables.ftue.enabled;
     readChallengeLink();
     if (bare) {
       tab = 'tonight';
       playTab = 'tonight';
-      startFtue(save.ftue.boardsDone + 1, entrance);
-      onShown();
+      if (save.ftue.boardsDone < FTUE_BOARDS) {
+        startFtue(save.ftue.boardsDone + 1, entrance);
+        onShown();
+      } else {
+        resumePrologue(entrance);
+        onShown();
+        openPrologue();
+      }
       return;
     }
     if (!save.ftue.done) {
@@ -1728,8 +1896,33 @@ export function createApp(deps: AppDeps): App {
       platform: platform.id,
       installed: port.runsInstalled(),
       source,
+      first_source: save.firstSource,
     });
     for (const [key, variant] of Object.entries(config.variants)) track('experiment_exposure', { key, variant });
+  }
+
+  /**
+   * This page load's session_start, sent once: when the first board is ready AND platform.init()
+   * has settled, because where the visit came from is final only then. On the web that is the
+   * moment the board is ready. A page that is hidden or destroyed while a portal is still
+   * answering sends it then, with what is known, so that no session ends without having begun.
+   *
+   * With it go notif_open and, on the very first visit, the record of where the player came
+   * from; after it the source is taken out of the address, so that a reload or a restored tab is
+   * not counted as coming from the reminder or the campaign again.
+   */
+  function announceSession(): void {
+    if (sessionAnnounced) return;
+    sessionAnnounced = true;
+    const arrival = platform.launchParams();
+    if (saves.loaded.fresh) {
+      saves.update((s) => {
+        s.firstSource = arrival.source;
+      });
+    }
+    sendSessionStart(arrival.source);
+    if (arrival.fromNotification) track('notif_open', { day: currentNight });
+    port.clearLaunchSource();
   }
 
   /** The first board is in the canvas and takes input. */
@@ -1738,8 +1931,7 @@ export function createApp(deps: AppDeps): App {
     ready = true;
     platform.loadingStop();
     track('load_time', { ms: Math.round(timers.now()), cached: port.servedByWorker() });
-    sendSessionStart(launch.source);
-    if (launch.fromNotification) track('notif_open', { day: currentNight });
+    if (initSettled) announceSession();
     for (const run of readyQueue.splice(0)) run();
     if (saves.loaded.future) toast(TOASTS.newerSave);
     // Only now: the remote file matters to the next session, the first board to this one.
@@ -1758,21 +1950,30 @@ export function createApp(deps: AppDeps): App {
     publish();
   }
 
+  /**
+   * "Erase progress": a new player in this browser. The store keeps what the player said about
+   * themselves (every setting, the answer to the reminder offer, where they first came from) and
+   * renews everything else. The page then reloads, so that the statistics identity, the session
+   * number and every object in memory belong to the new player; what is done here first leaves a
+   * correct first night on screen where the browser will not reload.
+   */
   function eraseProgress(): void {
-    const remindersWereOn = save.settings.reminders.enabled;
-    commitPlayTime();
     saves.erase();
-    let counted = { session: 1, daysSinceInstall: 0 };
     saves.update((s) => {
-      counted = noteSessionStart(s, clock.now());
       // The same experiment arms as before: this session's tunables do not change mid-play.
       s.ab = { ...deps.assignments };
     });
-    session.n = counted.session;
-    session.daysSinceInstall = counted.daysSinceInstall;
-    session.started.clear();
-    session.abandoned.clear();
-    session.followUpShown = false;
+    // Nothing more is reported from this page: the statistics services still know it by the
+    // erased player's number. A browser that will not reload gets its voice back after a moment.
+    leaving = true;
+    timers.after(() => {
+      leaving = false;
+    }, RELOAD_GRACE_MS);
+    analytics.forget();
+    // The new player's first session is counted by the page load that follows. Where none comes,
+    // what is reported from here carries a first session's numbers.
+    session = newSession(1, 0);
+    analytics.setSession(session.n);
 
     watchTicket += 1;
     tonightSlot = null;
@@ -1792,10 +1993,10 @@ export function createApp(deps: AppDeps): App {
     ftueFirstMoveSent = false;
     uncommittedPlayMs = 0;
     currentNight = nightAt(clock.now());
+    stopGameplay();
 
     applySettings();
     applyLook();
-    if (remindersWereOn) void reminders.disable();
     syncReminders();
     syncInput();
     firstScreen('next', () => {
@@ -1804,6 +2005,7 @@ export function createApp(deps: AppDeps): App {
     invalidate();
     publish();
     saves.flush();
+    port.reload();
   }
 
   // --- Debug mode and the test hook ----------------------------------------------------------------------
@@ -1843,6 +2045,8 @@ export function createApp(deps: AppDeps): App {
     for (const cell of slot.level.solution.slice(1)) run.step(cell);
     if (!run.complete) return;
     showBoard(slot, 'restore');
+    // As a drawn line would have: the level counts as started and the portal hears play begin, then end.
+    notePlaying(slot);
     settleCompleted(slot);
     publish();
   }
@@ -1948,7 +2152,7 @@ export function createApp(deps: AppDeps): App {
         selectHouse(intent.house);
         break;
       case 'share_game':
-        share('game_link', gameLinkText(platform.shareUrl()), false);
+        share('game_link', gameLinkText(platform.shareUrl('game_link')), false);
         break;
       case 'install':
         void platform.promptInstall().then((accepted) => {
@@ -1977,6 +2181,9 @@ export function createApp(deps: AppDeps): App {
   // --- The page ------------------------------------------------------------------------------------------
 
   function pageHidden(): void {
+    // Hidden again while a reload was awaited: the next time it comes to the front it asks anew.
+    cancelReloadWait?.();
+    cancelReloadWait = null;
     if (destroyed || hidden) return;
     hidden = true;
     hiddenAt = realNow();
@@ -1989,6 +2196,8 @@ export function createApp(deps: AppDeps): App {
         abandon(slot, 'session_end');
       }
       stopGameplay();
+      // A portal that is still answering: the session begins with what is known, before it ends.
+      announceSession();
       track('session_end', {
         duration_s: Math.round(session.visibleMs / 1000),
         levels_completed: session.levelsCompleted,
@@ -2001,6 +2210,24 @@ export function createApp(deps: AppDeps): App {
   }
 
   function pageVisible(): void {
+    if (destroyed || !hidden) return;
+    if (saves.isStale()) {
+      // Another copy of the game saved while this one was away: show the game as that copy left it.
+      // Nothing else is done, so that the page which replaces this one starts its own session cleanly.
+      port.reload();
+      cancelReloadWait?.();
+      cancelReloadWait = timers.after(() => {
+        cancelReloadWait = null;
+        comeToFront();
+        tellStale();
+      }, RELOAD_GRACE_MS);
+      return;
+    }
+    comeToFront();
+  }
+
+  /** The page is in front and stays: time counts again, and whatever changed while it was away is caught up with. */
+  function comeToFront(): void {
     if (destroyed || !hidden) return;
     hidden = false;
     const away = realNow() - hiddenAt;
@@ -2015,6 +2242,7 @@ export function createApp(deps: AppDeps): App {
         counted = noteSessionStart(s, clock.now());
       });
       session = newSession(counted.session, counted.daysSinceInstall);
+      analytics.setSession(session.n);
       sendSessionStart('resume');
     }
 
@@ -2063,24 +2291,36 @@ export function createApp(deps: AppDeps): App {
 
     // In the background: none of this may hold up the first board.
     void platform.init().then(() => {
-      if (destroyed || !readChallengeLink()) return;
-      // A portal hands its invite code over late. If the game is already past its first screen, say so quietly.
-      if (!ready || bare) return;
-      if (tab === 'watch') {
-        beginChallenge('next');
-      } else {
-        badges = Array.from(new Set<TabId>([...badges, 'watch']));
-        toast(TOASTS.challengeWaiting);
-      }
-      publish();
+      if (destroyed) return;
+      initSettled = true;
+      if (ready) announceSession();
+      // A portal hands its invite code over late. Before the first screen is chosen nothing needs
+      // doing: choosing it reads the link.
+      if (booted) followChallengeLink();
     });
     levels.prefetchWatch(ownWatch().key);
+  }
+
+  function storageChanged(key: string | null): void {
+    if (destroyed) return;
+    // Only the save is shared between copies. null: the whole storage was cleared, which the store tells apart itself.
+    if (key !== null && key !== GAME.storage.save) return;
+    if (saves.isStale()) tellStale();
+  }
+
+  function linkChanged(): void {
+    if (destroyed || !booted) return;
+    followChallengeLink();
   }
 
   function destroy(): void {
     if (destroyed) return;
     commitPlayTime();
+    // Torn down while a portal was still answering: the session that was played is still reported as begun.
+    if (ready) announceSession();
     saves.flush();
+    cancelReloadWait?.();
+    cancelReloadWait = null;
     destroyed = true;
     stopTicking();
     for (const unsubscribe of unsubscribes.splice(0)) unsubscribe();
@@ -2110,6 +2350,7 @@ export function createApp(deps: AppDeps): App {
     invalidate();
     publish();
   });
+  saves.onStale(tellStale);
   platform.onUpdateReady((apply) => {
     toast(TOASTS.updateReady, {
       label: TOASTS.updateAction,
@@ -2143,6 +2384,8 @@ export function createApp(deps: AppDeps): App {
     },
     pageHidden,
     pageVisible,
+    storageChanged,
+    linkChanged,
     reportError,
     testApi,
     destroy,

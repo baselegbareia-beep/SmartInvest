@@ -1,13 +1,14 @@
-import type { AppState, AppStore, Intent } from '../../app/state';
+import type { AppState, AppStore, ControlId, Intent } from '../../app/state';
 import { createUi } from '../index';
-import { FIXTURES, fixtureHouse } from './fixtures';
+import { FIXTURES, fixtureHouse, fixtureRepairSheet } from './fixtures';
 
 /**
  * A page for looking at the interface on its own: a mock store, named states (`?state=<name>`),
  * and a log of everything the interface dispatches (`window.__intents`). A small stand-in for the
  * app answers the plainest intents (tabs, closing sheets, switches) so that flows can be tried.
- * Add `&hc=1`, `&large=1`, `&rm=1` or `&glass=%237ed6c4` to any state; `&still=1` turns the
- * stand-in app off, so the state stays exactly as the fixture gives it.
+ * Add `&hc=1`, `&large=1`, `&rm=1` or `&glass=%237ed6c4` to any state; `&streak=29` puts that
+ * streak in the chip, `&house=1` opens that house's card; `&still=1` turns the stand-in app off,
+ * so the state stays exactly as the fixture gives it.
  */
 
 type Listener = (state: AppState, previous: AppState) => void;
@@ -42,6 +43,11 @@ function reduce(state: AppState, intent: Intent): AppState {
     case 'toast_action':
     case 'toast_dismiss':
       return { ...state, toast: null };
+    case 'streak_chip':
+      // As the app does: a resting streak answers the tap with the mend-or-start-fresh sheet.
+      return state.header.streak?.cold === true && state.header.streak.detail.includes('resting') ? { ...state, sheet: fixtureRepairSheet() } : state;
+    case 'control':
+      return reduceControl(state, intent.id);
     case 'house':
       return { ...state, island: { ...state.island, selected: intent.house === null ? null : fixtureHouse(intent.house) } };
     case 'setting': {
@@ -68,6 +74,17 @@ function reduce(state: AppState, intent: Intent): AppState {
   }
 }
 
+/**
+ * The board's answers that the interface has to speak: a hint repeats its caption, and Undo
+ * stands in for a move that is refused, each time with a new caption object as the app makes one.
+ */
+function reduceControl(state: AppState, id: ControlId): AppState {
+  if (id === 'hint') return { ...state, play: { ...state.play, caption: { text: 'Follow the glow.', tone: 'calm' } } };
+  if (id === 'undo') return { ...state, play: { ...state.play, caption: { text: 'A mirror turns the line. From here it goes to the left.', tone: 'notice' } } };
+  if (id === 'restart') return { ...state, play: { ...state.play, caption: { text: 'One line, over every tile.', tone: 'calm' } } };
+  return state;
+}
+
 declare global {
   interface Window {
     __intents: Intent[];
@@ -81,8 +98,15 @@ const params = new URLSearchParams(location.search);
 const name = params.get('state') ?? 'tonight';
 const fixture = FIXTURES[name] ?? FIXTURES['tonight']!;
 const initial = fixture();
+const streak = Number(params.get('streak') ?? '');
+const house = Number(params.get('house') ?? '');
 const store = createStore({
   ...initial,
+  header:
+    initial.header.streak !== null && Number.isInteger(streak) && streak > 0
+      ? { ...initial.header, streak: { ...initial.header.streak, nights: streak } }
+      : initial.header,
+  island: Number.isInteger(house) && house > 0 ? { ...initial.island, selected: fixtureHouse(house) } : initial.island,
   look: {
     highContrast: initial.look.highContrast || params.has('hc'),
     largeText: initial.look.largeText || params.has('large'),

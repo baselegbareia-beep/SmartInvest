@@ -5,8 +5,9 @@ import { CHAPTER_ONE, journalPage } from '../../content/journal';
 import { cssColor } from '../../game/palette';
 
 /**
- * Named states for looking at the interface without the game behind it. The wording here stands in
- * for what the app will produce; only the shapes matter.
+ * Named states for looking at the interface without the game behind it. The wording follows what
+ * the app produces today (src/content/strings.ts, src/meta/stats.ts), so that lengths and line
+ * breaks in the harness are the ones the game has.
  */
 
 function page(n: number, fresh = false): PageVM {
@@ -42,7 +43,7 @@ const PLAY_CONTROLS: ControlVM[] = [control('undo', 'Undo'), control('restart', 
 const base: AppState = {
   ready: true,
   tab: 'tonight',
-  header: { subtitle: 'Night 6 · Saturday', streak: { nights: 5, cold: false, detail: '2 streak freezes ready. Best: 12 nights.' } },
+  header: { subtitle: 'Night 6 · Saturday', streak: { nights: 5, cold: false, detail: '5 nights in a row. 2 streak freezes ready. Best: 12 nights.' } },
   play: {
     hud: { lit: 2, lanterns: 5, covered: 11, total: 24 },
     caption: { text: 'One line, over every tile.', tone: 'calm' },
@@ -63,45 +64,50 @@ const base: AppState = {
   island: {
     name: CHAPTER_ONE.island,
     season: season(5),
-    caption: 'Five houses lit. Tap a lit house to see its night.',
+    caption: '5 houses lit. Tap a lit house to see its night.',
     selected: null,
   },
   more: {
     glasses: glasses('amber'),
-    collectionNote: 'Lamp glass changes the colour of your line and nothing else. None of it can be bought.',
+    collectionNote: 'Lamp glass changes the colour of your line and nothing else. It is found by playing; none of it can be bought.',
     stats: [
       { label: 'Nights lit', value: '5', highlight: false },
-      { label: 'Longest streak', value: '12 nights', highlight: true },
+      { label: 'Current streak', value: '5 nights', highlight: false },
+      { label: 'Best streak', value: '12 nights', highlight: true },
       { label: 'Clean lines', value: '3', highlight: false },
-      { label: 'Night Watch boards', value: '17', highlight: false },
-      { label: 'Played today', value: '6 min', highlight: false },
-      { label: 'Played in total', value: '1 h 48 min', highlight: false },
+      { label: 'Night Watch islands', value: '17', highlight: false },
+      { label: 'Hints used', value: '4', highlight: false },
+      { label: 'Nights played', value: '9', highlight: false },
+      { label: 'Play time tonight', value: '6 min', highlight: false },
+      { label: 'Play time in all', value: '1 h 48 min', highlight: false },
     ],
     toggles: [
-      { key: 'sound', label: 'Sound', help: 'Bells and steps.', on: true },
+      { key: 'sound', label: 'Sound', help: 'Bells for lanterns, soft steps for tiles.', on: true },
       { key: 'ambience', label: 'Sea ambience', help: 'A quiet wash of waves under the game.', on: false },
       { key: 'haptics', label: 'Haptics', help: 'A light tap on each step, where the device allows it.', on: true },
       { key: 'contrast', label: 'High contrast', help: 'Brighter marks and stronger outlines.', on: false },
       { key: 'text_size', label: 'Large text', help: 'Larger type everywhere.', on: false },
       { key: 'reduce_motion', label: 'Reduce motion', help: 'No shake, particles or slow motion.', on: false },
-      { key: 'analytics', label: 'Anonymous statistics', help: 'Counts of boards played, never anything about you.', on: true },
+      { key: 'analytics', label: 'Anonymous statistics', help: 'Counts of what happens in the game. Never anything about you.', on: true },
     ],
     reminder: {
       capability: 'best_effort',
       enabled: false,
       time: '19:30',
-      note: 'One reminder a day at most, never after tonight’s puzzle is lit. On the web the browser decides the exact moment, so it may arrive a little late.',
+      note: 'One reminder a day at most, never after tonight’s puzzle is lit. On the web it may arrive late, or not at all on some days; it works best with the game installed.',
     },
     canInstall: true,
     progressIsSaved: true,
     howToPlay: [
       'Drag one unbroken line from the keeper over every tile. Lanterns light as the line passes.',
-      'You may end anywhere. You may not cross your own line.',
-      'Undo, restart and hints are always free.',
+      'The line moves up, down, left or right. It never crosses itself, and it may end anywhere.',
+      'Undo, restart and hints are always free. Three stars for a clean line, two for at most three steps back, one for a lit island.',
+      'Keyboard: the arrow keys or W, A, S and D draw the line. Z or Backspace steps back, R restarts, H shows a hint.',
     ],
     privacy: [
-      'Your progress is stored on this device only. There is no account and no server.',
-      'If anonymous statistics are on, the game counts things like boards played and never anything that identifies you.',
+      'There are no accounts. Your progress stays on this device and is never sent anywhere.',
+      'This copy of the game sends nothing at all. Whatever the switch above says, every count stays in this browser.',
+      'Reminders are off unless you turn them on.',
     ],
     credits: ['Keeper’s Light is drawn and synthesised in code: no image files, no audio files.', 'Type: Fraunces and Figtree, both under the SIL Open Font License.'],
     version: 'Version 0.1.0',
@@ -127,7 +133,12 @@ const debug: DebugVM = {
   fps: 59.6,
   events: [
     { name: 'load_time', props: { ms: 412, cached: true }, at: Date.UTC(2026, 11, 12, 19, 30, 1), session: 3 },
-    { name: 'session_start', props: { session_n: 3, days_since_install: 5, platform: 'web', installed: false, source: 'direct' }, at: Date.UTC(2026, 11, 12, 19, 30, 1), session: 3 },
+    {
+      name: 'session_start',
+      props: { session_n: 3, days_since_install: 5, platform: 'web', installed: false, source: 'direct', first_source: 'share_daily' },
+      at: Date.UTC(2026, 11, 12, 19, 30, 1),
+      session: 3,
+    },
     {
       name: 'level_start',
       props: { mode: 'daily', id: 'daily-6', difficulty: 78, tier: 'medium', seed: 2241907, cells: 24, mechanics: 'base' },
@@ -143,22 +154,37 @@ const debug: DebugVM = {
   ],
 };
 
-const dailyDone: Sheet = {
+type DailyDone = Extract<Sheet, { kind: 'daily_done' }>;
+
+const dailyDone: DailyDone = {
   kind: 'daily_done',
   title: 'Night 6 is lit',
   stars: 3,
-  summary: '1 try · clean line',
-  streakLine: 'Six nights in a row.',
+  summary: 'First try · clean line',
+  streakLine: '6 nights in a row.',
   houseLine: 'The sixth house on Skerry Wick is lit.',
   season: season(6),
   page: page(6, true),
   unlocks: [],
   chapterComplete: null,
-  shareLabel: 'Share',
+  shareLabel: 'Share result',
   watchLabel: 'One more night in Night Watch',
   doneLabel: 'Done for today',
   closing: 'That is the whole of tonight’s puzzle. The next one arrives at 00:00 UTC, in 5 h 12 min.',
 };
+
+/** The done-for-today sheet of the player's Nth lit daily, with what that night earns. */
+function dailyDoneOn(n: number, ordinalWord: string, extra: Partial<DailyDone>): DailyDone {
+  return {
+    ...dailyDone,
+    title: `Night ${n} is lit`,
+    streakLine: `${n} nights in a row.`,
+    houseLine: `The ${ordinalWord} house on Skerry Wick is lit.`,
+    season: season(n),
+    page: page(n, true),
+    ...extra,
+  };
+}
 
 export const FIXTURES: Record<string, () => AppState> = {
   boot: () => ({ ...base, ready: false }),
@@ -180,13 +206,13 @@ export const FIXTURES: Record<string, () => AppState> = {
   }),
   done: () => ({
     ...base,
-    header: { ...base.header, streak: { nights: 6, cold: false, detail: '2 streak freezes ready. Best: 12 nights.' } },
+    header: { ...base.header, streak: { nights: 6, cold: false, detail: '6 nights in a row. 2 streak freezes ready. Best: 12 nights.' } },
     play: {
       ...base.play,
       hud: { lit: 5, lanterns: 5, covered: 24, total: 24 },
       caption: { text: '', tone: 'calm' },
-      controls: [control('share_result', 'Share', 'plain'), control('go_watch', 'Night Watch', 'quiet')],
-      done: { text: 'Tonight’s puzzle is lit. That is all for tonight.', nextAtMs: Date.now() + (5 * 60 + 12) * 60_000 - 20_000 },
+      controls: [control('share_result', 'Share result', 'plain'), control('go_watch', 'Night Watch', 'quiet')],
+      done: { text: 'Tonight’s island is lit. That is all for tonight.', nextAtMs: Date.now() + (5 * 60 + 12) * 60_000 - 20_000 },
     },
   }),
   watch: () => ({
@@ -196,7 +222,7 @@ export const FIXTURES: Record<string, () => AppState> = {
     play: {
       ...base.play,
       hud: { lit: 1, lanterns: 4, covered: 6, total: 20 },
-      caption: { text: 'Bridges are crossed end to end.', tone: 'notice' },
+      caption: { text: 'A bridge can only be stepped onto from one of its ends.', tone: 'notice' },
       controls: [control('undo', 'Undo'), control('restart', 'Restart'), control('hint', 'Hint'), control('skip_watch', 'Skip', 'quiet')],
     },
   }),
@@ -208,7 +234,7 @@ export const FIXTURES: Record<string, () => AppState> = {
       ...base.play,
       hud: { lit: 4, lanterns: 4, covered: 20, total: 20 },
       controls: [control('challenge_friend', 'Challenge a friend', 'plain'), control('next_watch', 'Next watch', 'primary')],
-      result: { stars: 2, text: 'Lit with two steps back. Watch 4 kept.' },
+      result: { stars: 2, text: 'Lit with 2 steps back. Watch 4 kept.' },
     },
   }),
   'watch-locked': () => ({
@@ -234,34 +260,39 @@ export const FIXTURES: Record<string, () => AppState> = {
       { header: { subtitle: 'First night', streak: null }, bare: true },
     ),
   'sheet-daily': () => withSheet(dailyDone, { play: { ...base.play, hud: { lit: 5, lanterns: 5, covered: 24, total: 24 } } }),
+  // The 7th, 12th and 28th lit daily: the nights that earn lamp glass and close the chapter.
   'sheet-daily-full': () =>
-    withSheet({
-      ...dailyDone,
-      title: 'Night 7 is lit',
-      stars: 2,
-      summary: '2 tries · three steps back',
-      streakLine: 'Seven nights in a row. A streak freeze is ready again.',
-      houseLine: 'The seventh house on Skerry Wick is lit.',
-      season: season(7),
-      page: page(7, true),
-      unlocks: ['New lamp glass: Harbour green.', 'Mirrors arrive tomorrow.'],
-      chapterComplete: null,
-    }),
+    withSheet(
+      dailyDoneOn(7, 'seventh', {
+        stars: 2,
+        summary: '2 tries · 3 steps back',
+        streakLine: '7 nights in a row. A streak freeze has been earned back.',
+        unlocks: ['New lamp glass: Harbour green. You can wear it in More.'],
+      }),
+    ),
+  'sheet-daily-12': () => withSheet(dailyDoneOn(12, 'twelfth', { unlocks: ['New lamp glass: Blue glass. You can wear it in More.'] })),
+  'sheet-daily-28': () =>
+    withSheet(
+      dailyDoneOn(28, 'twenty-eighth', {
+        streakLine: '28 nights in a row. A streak freeze has been earned back.',
+        chapterComplete: CHAPTER_ONE.complete,
+      }),
+    ),
   'sheet-daily-bare': () =>
-    withSheet({ ...dailyDone, stars: 1, summary: '3 tries · one hint', streakLine: null, page: null, watchLabel: null, chapterComplete: CHAPTER_ONE.complete }),
+    withSheet({ ...dailyDone, stars: 1, summary: '3 tries · 1 hint', streakLine: null, page: null, watchLabel: null, chapterComplete: CHAPTER_ONE.complete }),
   'sheet-challenge-intro': () =>
     withSheet({
       kind: 'challenge_intro',
       title: 'A friend’s challenge',
-      body: 'A friend lit this island and sent it on. It is the same board they played. Your own Night Watch is not affected.',
+      body: 'A friend lit this island and sent it to you. It is the same board they played. Take as long as you like; your own Night Watch is not affected.',
       primary: 'Play it',
     }),
   'sheet-challenge-done': () =>
     withSheet({
       kind: 'challenge_done',
-      title: 'Challenge lit',
+      title: 'Your friend’s island is lit',
       stars: 2,
-      summary: '1 try · two steps back',
+      summary: 'First try · 2 steps back',
       shareLabel: 'Send your result back',
       watchLabel: 'Go on to Night Watch',
       closeLabel: 'Done',
@@ -271,20 +302,20 @@ export const FIXTURES: Record<string, () => AppState> = {
     withSheet({
       kind: 'streak_repair',
       title: 'Your streak is resting',
-      body: 'You were away for four nights, longer than the freezes could cover. Light one Night Watch board and the streak of 12 nights carries on. Or start fresh; your best of 12 stays on record either way.',
-      mendLabel: 'Mend it with one board',
+      body: 'You were away longer than the streak freezes could cover, so your streak of 12 nights is resting. Light one Night Watch island, whenever you like, and it carries on from 12. Or start fresh tonight. Your best, 12 nights, stays on record either way.',
+      mendLabel: 'Go to Night Watch',
       freshLabel: 'Start fresh',
     }),
   'sheet-reminder': () =>
     withSheet({
       kind: 'reminder_prompt',
       title: 'A reminder when the puzzle is ready',
-      body: 'If you like, the game can tell you once a day that tonight’s puzzle is waiting. Nothing else, and you can switch it off in More at any time.',
+      body: 'If you like, the game can tell you once a day that tonight’s puzzle is waiting. Nothing else, never after you have lit it, and you can switch it off in More at any time.',
       capability: 'best_effort',
       defaultTime: '19:30',
-      note: 'Your browser will ask for permission next. On the web the reminder may arrive a little late.',
+      note: 'Your browser will ask for permission next. On the web a reminder may arrive late, or not at all on some days; it works best with the game installed.',
       acceptLabel: 'Remind me',
-      declineLabel: 'No thanks',
+      declineLabel: 'Not now',
     }),
   'sheet-survey': () =>
     withSheet({ kind: 'survey', question: 'Does Keeper’s Light make your day a little better?', yes: 'Yes', unsure: 'Not sure', no: 'No', skip: 'Skip' }),
@@ -297,6 +328,21 @@ export const FIXTURES: Record<string, () => AppState> = {
       closeLabel: 'Done',
     }),
   journal: () => ({ ...base, tab: 'journal', header: { ...base.header, subtitle: 'The keeper’s journal' }, badges: [] }),
+  // A late month: a two-digit streak in the header and every house lit, for the tightest layouts.
+  late: () => ({
+    ...base,
+    header: { subtitle: 'Night 29 · Monday', streak: { nights: 29, cold: false, detail: '29 nights in a row. 2 streak freezes ready. Best: 29 nights.' } },
+    journal: { ...base.journal, season: season(28) },
+    island: { ...base.island, season: season(28), caption: 'Every house on Skerry Wick is lit, and the tower with them.' },
+  }),
+  // A resting streak: the chip is hollow, and a tap on it is answered with the mend-or-start-fresh sheet.
+  resting: () => ({
+    ...base,
+    header: {
+      subtitle: 'Night 41 · Saturday',
+      streak: { nights: 0, cold: true, detail: 'Your streak of 29 nights is resting. Light one Night Watch island to carry it on. Best: 29 nights.' },
+    },
+  }),
   'journal-empty': () => ({
     ...base,
     tab: 'journal',
@@ -327,7 +373,7 @@ export const FIXTURES: Record<string, () => AppState> = {
     ...base,
     tab: 'island',
     header: { ...base.header, subtitle: 'Skerry Wick' },
-    island: { ...base.island, selected: { house: 3, title: 'The third house', detail: 'Night 3 · three stars · 1 try', page: 3 } },
+    island: { ...base.island, selected: fixtureHouse(3) },
   }),
   'island-plain': () => ({ ...base, tab: 'island', header: { ...base.header, subtitle: 'Skerry Wick' }, badges: ['journal'] }),
   more: () => ({ ...base, tab: 'more', header: { ...base.header, subtitle: 'Collection and settings' } }),
@@ -343,7 +389,7 @@ export const FIXTURES: Record<string, () => AppState> = {
         capability: 'calendar',
         enabled: false,
         time: '19:30',
-        note: 'This browser cannot send reminders. You can add a daily entry to your own calendar instead.',
+        note: 'This browser cannot send reminders. You can add a daily entry to your own calendar instead. It cannot know whether tonight’s puzzle is already lit, and it stays until you remove it there.',
       },
     },
   }),
@@ -357,8 +403,20 @@ export const FIXTURES: Record<string, () => AppState> = {
   hc: () => ({ ...base, look: { ...base.look, highContrast: true, largeText: true } }),
 };
 
+const HOUSE_ORDINALS = [
+  'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth',
+  'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth', 'twenty-first', 'twenty-second',
+  'twenty-third', 'twenty-fourth', 'twenty-fifth', 'twenty-sixth', 'twenty-seventh', 'twenty-eighth',
+];
+
 /** A house card for the harness's stand-in app, so that stepping through houses can be tried. */
 export function fixtureHouse(house: number): NonNullable<AppState['island']['selected']> {
-  const ordinals = ['first', 'second', 'third', 'fourth', 'fifth'];
-  return { house, title: `The ${ordinals[house - 1] ?? `${house}th`} house`, detail: `Night ${house} · three stars · 1 try`, page: house };
+  const stars = ['Three stars', 'Two stars', 'One star'][house % 3]!;
+  const tries = house % 4 === 0 ? 'in 3 tries' : 'on the first try';
+  return { house, title: `The ${HOUSE_ORDINALS[house - 1] ?? `${house}th`} house`, detail: `Lit on night ${house}. ${stars}, ${tries}.`, page: house };
+}
+
+/** The sheet the app opens when a resting streak's chip is tapped. */
+export function fixtureRepairSheet(): Sheet {
+  return FIXTURES['sheet-streak']!().sheet!;
 }

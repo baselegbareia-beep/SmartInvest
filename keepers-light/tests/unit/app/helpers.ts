@@ -3,7 +3,7 @@ import type { App, BrowserPort, Timers } from '../../../src/app/ports';
 import type { AppState, Intent, Sheet, SheetAction } from '../../../src/app/state';
 import { MS_PER_DAY, type Mechanic } from '../../../src/config/game';
 import { DEFAULT_TUNABLES, type Tunables } from '../../../src/config/tunables';
-import type { EventName, EventProps } from '../../../src/contracts/events';
+import type { EventName, EventProps, ShareType } from '../../../src/contracts/events';
 import type { LevelSource, WatchKey } from '../../../src/contracts/levels';
 import type { SaveData } from '../../../src/contracts/save';
 import type {
@@ -413,6 +413,18 @@ export interface FakeAnalytics extends Analytics {
   contexts: Array<Record<string, string | number | boolean>>;
   flushes: number;
   sinkNames: string[];
+  /** The statistics services built into this copy (Analytics.remoteSinks). Default: none. */
+  remote: string[];
+  /** Every setSession call, in order. */
+  sessions: number[];
+  /** How often forget() was called. */
+  forgotten: number;
+  /**
+   * Everything the analytics were asked to do, in the order it was asked: an event's name
+   * ('settings_change analytics=off' for a changed setting), 'setEnabled:true', 'setSession:2',
+   * 'forget', 'flush'. For tests about what happens before what.
+   */
+  log: string[];
   names(): EventName[];
   /** Properties of every event with this name, oldest first. */
   of<K extends EventName>(name: K): Array<EventProps[K]>;
@@ -422,26 +434,49 @@ export interface FakeAnalytics extends Analytics {
 }
 
 function fakeAnalytics(clock: Clock, session: number): FakeAnalytics {
+  /** The session number each event was stamped with, and where the local log begins since the last forget(). */
+  const stamps: number[] = [];
+  let logFrom = 0;
   const analytics: FakeAnalytics = {
     events: [],
     enabled: [],
     contexts: [],
     flushes: 0,
     sinkNames: ['local'],
+    remote: [],
+    sessions: [],
+    forgotten: 0,
+    log: [],
     track(name, props) {
       analytics.events.push({ name, props });
+      stamps.push(session);
+      const setting = name === 'settings_change' ? (props as EventProps['settings_change']) : null;
+      analytics.log.push(setting ? `${name} ${setting.key}=${setting.value}` : name);
     },
     setEnabled(on) {
       analytics.enabled.push(on);
+      analytics.log.push(`setEnabled:${on}`);
     },
     setContext(context) {
       analytics.contexts.push(context);
     },
+    setSession(next) {
+      session = next;
+      analytics.sessions.push(next);
+      analytics.log.push(`setSession:${next}`);
+    },
     flush() {
       analytics.flushes += 1;
+      analytics.log.push('flush');
     },
-    recent: () => analytics.events.map((event) => ({ ...event, at: clock.now(), session })),
+    recent: () => analytics.events.slice(logFrom).map((event, index) => ({ ...event, at: clock.now(), session: stamps[logFrom + index] ?? session })),
     sinks: () => analytics.sinkNames.slice(),
+    remoteSinks: () => analytics.remote.slice(),
+    forget() {
+      analytics.forgotten += 1;
+      logFrom = analytics.events.length;
+      analytics.log.push('forget');
+    },
     names: () => analytics.events.map((event) => event.name),
     of: <K extends EventName>(name: K) =>
       analytics.events.filter((event) => event.name === name).map((event) => event.props as EventProps[K]),
@@ -468,16 +503,48 @@ export interface FakePlatform extends Platform {
   offerInstall(): void;
   /** A new version is waiting. Returns how often `apply` has been called. */
   offerUpdate(): { applied: number };
-  shared: Array<string | undefined>;
+  /** Every shareUrl call: the kind of share, and the challenge code when one was given. */
+  shared: Array<{ kind: ShareType; code: string | undefined }>;
 }
 
-function fakePlatform(id: PlatformId, launch: LaunchParams, deferInit: boolean): FakePlatform {
+/** The mark each kind of share puts on its link, as src/services/platform/shared.ts does. */
+const SHARE_MARKS: Record<ShareType, string> = {
+  daily_result: 'share_daily',
+  watch_challenge: 'share_watch',
+  challenge_reply: 'share_reply',
+  game_link: 'share_game',
+};
+
+/**
+ * A promise that settled long ago, as init() has on the web and in the artifact build by the time
+ * the canvas reports `ready` (many frames later). Its callbacks run at once, so a test that fires
+ * `ready` in the same breath as start() sees what a real page sees: the platform was ready first.
+ */
+function settledLongAgo(): Promise<void> {
+  const settled: Promise<void> = {
+    then<A = void, B = never>(done?: ((value: void) => A | PromiseLike<A>) | null): Promise<A | B> {
+      return Promise.resolve(done ? done() : (undefined as A));
+    },
+    catch: () => settled,
+    finally(done?: (() => void) | null) {
+      done?.();
+      return settled;
+    },
+    [Symbol.toStringTag]: 'Promise',
+  };
+  return settled;
+}
+
+function fakePlatform(id: PlatformId, launch: LaunchParams, init: 'settled' | 'soon' | 'deferred'): FakePlatform {
   let resolveInit: () => void = () => undefined;
-  const initDone = deferInit
-    ? new Promise<void>((resolve) => {
-        resolveInit = resolve;
-      })
-    : Promise.resolve();
+  const initDone =
+    init === 'deferred'
+      ? new Promise<void>((resolve) => {
+          resolveInit = resolve;
+        })
+      : init === 'soon'
+        ? Promise.resolve()
+        : settledLongAgo();
   let onMute: (muted: boolean) => void = () => undefined;
   let onInstall: () => void = () => undefined;
   let onUpdate: (apply: () => void) => void = () => undefined;
@@ -497,9 +564,10 @@ function fakePlatform(id: PlatformId, launch: LaunchParams, deferInit: boolean):
     gameplayStart: () => void platform.calls.push('gameplayStart'),
     gameplayStop: () => void platform.calls.push('gameplayStop'),
     happytime: () => void platform.calls.push('happytime'),
-    shareUrl(code) {
-      platform.shared.push(code);
-      return code ? `https://kl.test/#watch-${code}` : 'https://kl.test/';
+    shareUrl(kind, code) {
+      platform.shared.push({ kind, code });
+      const marked = `https://kl.test/?source=${SHARE_MARKS[kind]}`;
+      return code ? `${marked}#watch-${code}` : marked;
     },
     onMuteChange(listener) {
       onMute = listener;
@@ -630,6 +698,8 @@ export interface FakePort extends BrowserPort {
   copiedTexts: string[];
   downloads: string[];
   linkCleared: number;
+  sourceCleared: number;
+  reloads: number;
 }
 
 function fakePort(platform: FakePlatform): FakePort {
@@ -644,6 +714,8 @@ function fakePort(platform: FakePlatform): FakePort {
     copiedTexts: [],
     downloads: [],
     linkCleared: 0,
+    sourceCleared: 0,
+    reloads: 0,
     share(text) {
       port.sharedTexts.push(text);
       return Promise.resolve(port.shareAnswer);
@@ -660,6 +732,18 @@ function fakePort(platform: FakePlatform): FakePort {
       port.linkCleared += 1;
       // As in a browser: once the fragment is gone, the launch details no longer carry the code.
       if (platform.id !== 'crazygames') platform.launch = { ...platform.launch, watchCode: null };
+    },
+    clearLaunchSource() {
+      port.sourceCleared += 1;
+      // As in a browser: with the source gone from the address, the next read says what the
+      // address alone tells. A portal's invite parameters are not in the address and stay.
+      if (platform.id === 'crazygames') return;
+      const source = platform.launch.watchCode !== null ? 'share_watch' : port.installed ? 'installed' : 'direct';
+      platform.launch = { ...platform.launch, source, fromNotification: false };
+    },
+    reload() {
+      // The fake does not reload: a test that wants the new page asks the world for it.
+      port.reloads += 1;
     },
     prefersReducedMotion: () => port.reducedMotion,
     servedByWorker: () => port.cached,
@@ -719,8 +803,12 @@ export interface WorldOptions {
   store?: KeyValueStore;
   /** False: the test fires the canvas's `ready` itself. */
   viewReady?: boolean;
-  /** True: platform.init() resolves only when finishInit() is called. */
+  /** True: platform.init() resolves only when finishInit() is called (a portal whose SDK is slow). */
   deferInit?: boolean;
+  /** True: platform.init() resolves in a microtask, so after a `ready` fired in the same breath as start(). */
+  initSoon?: boolean;
+  /** RemoteConfig.fetchesFile. Default false. */
+  fetchesFile?: boolean;
 }
 
 export interface Fakes {
@@ -753,8 +841,16 @@ export interface World extends Fakes {
   advance(ms: number): void;
   /** Let promises settle. */
   settle(): Promise<void>;
-  /** Hide the page, destroy everything, and start again on the same stored data. */
+  /**
+   * Hide the page, destroy everything, and start again on the same stored data and, as a real
+   * reload does, on the address as it is now (what the port cleared from it stays cleared).
+   */
   reload(overrides?: WorldOptions): World;
+  /**
+   * A second copy of the game on the same storage (another tab, the installed app), opened on a
+   * plain address. This copy stays as it is; each copy has its own timers.
+   */
+  twin(overrides?: WorldOptions): World;
   /** Every state the store published, in order. */
   states: AppState[];
 }
@@ -794,7 +890,7 @@ export function createWorld(options: WorldOptions = {}): World {
   const tunables = tunablesWith(options.tunables ?? {});
   const variants = options.variants ?? {};
   const launch: LaunchParams = { watchCode: null, fromNotification: false, debug: false, e2e: false, source: 'direct', ...options.launch };
-  const platform = fakePlatform(options.platformId ?? 'web', launch, options.deferInit ?? false);
+  const platform = fakePlatform(options.platformId ?? 'web', launch, options.deferInit ? 'deferred' : options.initSoon ? 'soon' : 'settled');
   const analytics = fakeAnalytics(clock, session.session);
   const reminders = fakeReminders();
   const sfx = fakeSfx();
@@ -809,7 +905,7 @@ export function createWorld(options: WorldOptions = {}): World {
     clock,
     store,
     analytics,
-    config: { tunables, variants, refresh: () => Promise.resolve() },
+    config: { tunables, variants, fetchesFile: options.fetchesFile ?? false, refresh: () => Promise.resolve() },
     platform,
     reminders,
     sfx,
@@ -861,7 +957,28 @@ export function createWorld(options: WorldOptions = {}): World {
     reload(overrides = {}) {
       app.pageHidden();
       app.destroy();
-      return createWorld({ ...options, seed: undefined, prepare: undefined, ...overrides, store, nowMs: clock.now() - offset * MS_PER_DAY, dayOffset: offset });
+      return createWorld({
+        ...options,
+        seed: undefined,
+        prepare: undefined,
+        launch: { ...platform.launch },
+        ...overrides,
+        store,
+        nowMs: clock.now() - offset * MS_PER_DAY,
+        dayOffset: offset,
+      });
+    },
+    twin(overrides = {}) {
+      return createWorld({
+        ...options,
+        seed: undefined,
+        prepare: undefined,
+        launch: undefined,
+        ...overrides,
+        store,
+        nowMs: clock.now() - offset * MS_PER_DAY,
+        dayOffset: offset,
+      });
     },
   };
   return world;

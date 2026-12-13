@@ -417,10 +417,19 @@
 
 /* --- Debug panel (development only) ------------------------------------------------------------------ */
 
+/*
+ * Shut, the panel is a small pill in a strip of its own above the title: in debug mode the header
+ * starts a little lower, so the pill covers nothing at any width. Open, it is a
+ * panel over the screen, as asked for.
+ */
+.kl.is-debug .kl-header {
+  padding-top: calc(env(safe-area-inset-top) + 24px);
+}
+
 .debug {
   position: absolute;
-  top: calc(env(safe-area-inset-top) + 68px);
-  left: 8px;
+  top: calc(env(safe-area-inset-top) + 3px);
+  left: var(--debug-left, var(--pad));
   z-index: 5;
   max-width: calc(100% - 16px);
   font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -430,6 +439,7 @@
 }
 
 .debug.is-open {
+  left: 8px;
   width: 340px;
   max-height: 70%;
   display: flex;
@@ -443,15 +453,25 @@
 }
 
 .debug__toggle {
-  padding: 3px 10px;
+  position: relative;
+  display: block;
+  padding: 1px 9px;
   border: 1px solid rgba(255, 255, 255, 0.25);
   border-radius: 10px;
   background: rgba(3, 6, 10, 0.8);
   font-variant-numeric: tabular-nums;
 }
 
+/* A slim pill, a fuller target for the finger. */
+.debug__toggle::before {
+  content: '';
+  position: absolute;
+  inset: -3px -8px -12px;
+}
+
 .debug.is-open .debug__toggle {
   align-self: flex-start;
+  padding: 3px 10px;
 }
 
 .debug__facts {
@@ -495,4 +515,102 @@
 .debug__events b {
   color: #ffd998;
   font-weight: 600;
+}
+
+/* --- Short screens ------------------------------------------------------------------------------------ */
+
+/* A short screen gives the sheet a little more of itself and sets its parts closer together. */
+@media (max-height: 600px) {
+  .sheet {
+    max-height: 94vh;
+    max-height: 94dvh;
+  }
+
+  .sheet__body {
+    gap: 12px;
+  }
+
+  .sheet__crown {
+    gap: 4px;
+  }
+
+  .stars--large {
+    font-size: calc(1.25rem * var(--ts));
+  }
+
+  .earned,
+  .tally {
+    padding: 10px 14px;
+  }
+
+  .sheet__foot {
+    padding-bottom: calc(env(safe-area-inset-bottom) + 12px);
+  }
+}
+
+/* --- A phone on its side: two columns (see layout.css) ------------------------------------------------ */
+
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px) {
+  .kl {
+    --debug-left: calc(100% - var(--side) + var(--pad));
+  }
+
+  .popover {
+    top: calc(env(safe-area-inset-top) + 58px);
+  }
+
+  /* The toast rests in the right-hand column, under the header: clear of the board and of the buttons at the column's foot. */
+  .toasts,
+  .kl:is([data-view='tonight'], [data-view='watch']) .toasts:not(.toasts--top) {
+    top: calc(env(safe-area-inset-top) + 62px * var(--ts));
+    right: 8px;
+    bottom: auto;
+    left: auto;
+    width: calc(var(--side) - 16px);
+  }
+
+  .kl .toasts--top {
+    top: calc(env(safe-area-inset-top) + 4px);
+    right: 12px;
+    left: 12px;
+    width: auto;
+  }
+
+  /*
+   * The sheet keeps to a reading width in the middle, and its parts stand side by side: what
+   * there is to read scrolls on the left, the buttons wait on the right at full height.
+   */
+  .sheet {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 264px;
+    grid-template-rows: auto minmax(0, 1fr);
+    align-self: center;
+    width: min(100%, 720px);
+  }
+
+  .sheet__head {
+    grid-column: 1 / -1;
+  }
+
+  .sheet__body {
+    grid-column: 1;
+    grid-row: 2;
+    padding-bottom: 6px;
+  }
+
+  .sheet__foot {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: end;
+    padding-left: 4px;
+  }
+
+  /* Nothing to scroll: the buttons take the whole width under the title. */
+  .sheet__head + .sheet__foot {
+    grid-column: 1 / -1;
+  }
+
+  .sheet__buttons .btn {
+    flex-basis: 100%;
+  }
 }

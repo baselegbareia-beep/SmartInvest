@@ -42,7 +42,8 @@ in code: no image files, no audio files.
   It cannot go straight through. Entering from any side is fine; ending on a mirror is fine.
 - **Bridge** (axis h or v): crossed end to end. Entered only along its axis, left straight ahead.
 - **Fog:** a fogged tile is fully visible but cannot be entered. A lit lantern clears the fog on
-  the eight tiles around it. Undo past the lantern and its fog returns.
+  the eight tiles around it. Undo past the lantern and its fog returns. A lantern on a fogged tile
+  is drawn above the mist, with the outline it has on a clear tile.
 - A level has full information. Nothing is hidden, so a clean line is always earned by thinking.
 
 Stars: 3 = clean line (no undo, no hint). 2 = no hint and at most three undos. 1 = lit.
@@ -182,6 +183,9 @@ player has not met: a **discovery sheet** first (the keeper's note, the rule in 
 `discovery` event, and a highlight on those tiles. Controls: Undo, Restart, Hint. A refused move
 gives a specific bump on the board and a one-line caption (mirror, bridge, fog); a stuck line makes
 Undo glow. No running clock is ever shown **(decided here: calm over pressure)**.
+With a keyboard: arrow keys and WASD steer the line wherever focus is, except in a text field, a
+time field, a select, or a control that uses arrow keys itself; Z or Backspace steps back, R
+restarts, H hints (not while a sheet is open).
 
 When the last tile is covered: record the result, update the streak, open the next page, light
 the next house, grant milestone glass, fire `level_complete` and `daily_complete`; after the
@@ -385,6 +389,9 @@ diamond with rays and a soft glow reaching the eight neighbours when lit. Rare l
 four-point star. Mirror: a thick diagonal bar. Bridge: planks and rails over water, open water on
 its two sides. Fog: soft drifting mist over a still-visible tile. Head of the line: a white dot
 with a ring; a small chevron shows the forced exit on a mirror or bridge.
+
+**Renderer.** WebGL where the browser has it. Without it the engine draws on a 2D canvas and the
+game plays the same; the sea is then plain, with no swell.
 
 ## 10. Testing
 

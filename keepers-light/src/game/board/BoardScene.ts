@@ -634,7 +634,13 @@ export class BoardScene extends Phaser.Scene {
 
   // --- The sea ---------------------------------------------------------------------------------------------------------
 
-  /** Brings the background in line with the look: the sea colour, and the swell (none with reduced motion). */
+  /**
+   * Brings the background in line with the look: the sea colour, and the swell. There is no swell
+   * with reduced motion, and none where the engine had to fall back to its 2D canvas renderer:
+   * that renderer rounds a translucent layer of the sea's own colour to one step darker than the
+   * sea, so the veils over the ends of a band (see placeSwell) show as faint boxes, and the bands
+   * themselves in visible steps. A plain sea is the better picture there, and costs nothing to draw.
+   */
   private dress(): void {
     const palette = paletteFor(this.look.highContrast);
     this.cameras.main.setBackgroundColor(palette.sea);
@@ -642,7 +648,7 @@ export class BoardScene extends Phaser.Scene {
     for (const key of [SWELL_KEY, VEIL_KEY]) {
       if (this.textures.exists(key)) this.textures.remove(key);
     }
-    if (!this.look.reduceMotion) {
+    if (!this.look.reduceMotion && this.renderer.type !== Phaser.CANVAS) {
       const swell = this.textures.createCanvas(SWELL_KEY, 256, 64);
       const veil = this.textures.createCanvas(VEIL_KEY, VEIL_PX, 2);
       if (swell && veil) {

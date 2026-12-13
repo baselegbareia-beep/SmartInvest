@@ -8,6 +8,18 @@
   margin: 0 auto;
   -webkit-user-select: none;
   user-select: none;
+
+  /*
+   * The rows around the stage, as numbers: the Island panel is as tall as the three rows of the
+   * play tabs together, and a short screen trims all of them in one place (see the end of this file).
+   */
+  --hud-h: calc(26px * var(--ts));
+  /* Caption: room for two lines, or stars and a line, in em of its own type size. */
+  --cap-lines: 3.3;
+  --cap-pad: 10px;
+  --ctl-h: var(--tap);
+  --ctl-top: 2px;
+  --ctl-bottom: 12px;
 }
 
 .kl-frame {
@@ -57,12 +69,14 @@
   min-width: 0;
 }
 
+/* One line always: on a narrow screen with large text the name gives way, not the board below it. */
 .kl-title {
   font-family: var(--font-serif);
-  font-size: var(--fs-xl);
+  font-size: min(var(--fs-xl), 7.5vw);
   font-weight: 520;
   line-height: 1.15;
   letter-spacing: -0.01em;
+  white-space: nowrap;
 }
 
 .kl-subtitle {
@@ -141,7 +155,7 @@
   align-items: center;
   justify-content: center;
   gap: 22px;
-  height: calc(26px * var(--ts));
+  height: var(--hud-h);
   color: var(--text-dim);
   font-size: var(--fs-xs);
   font-weight: 500;
@@ -243,8 +257,8 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-height: calc(3.3em + 10px);
-  padding: 5px 0;
+  min-height: calc(var(--cap-lines) * 1em + var(--cap-pad));
+  padding: calc(var(--cap-pad) / 2) 0;
   color: var(--text-dim);
   font-size: var(--fs-md);
   line-height: 1.4;
@@ -303,13 +317,14 @@
 .controls {
   display: flex;
   gap: 8px;
-  min-height: calc(var(--tap) + 14px);
-  padding: 2px 0 12px;
+  min-height: calc(var(--ctl-h) + var(--ctl-top) + var(--ctl-bottom));
+  padding: var(--ctl-top) 0 var(--ctl-bottom);
 }
 
 .controls .btn {
   flex: 1 1 0;
   min-width: 0;
+  min-height: var(--ctl-h);
 }
 
 /* --- Island panel ---------------------------------------------------------------------------------- */
@@ -323,7 +338,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  min-height: calc(26px * var(--ts) + 3.3 * var(--fs-md) + 10px + var(--tap) + 14px);
+  min-height: calc(var(--hud-h) + var(--cap-lines) * var(--fs-md) + var(--cap-pad) + var(--ctl-h) + var(--ctl-top) + var(--ctl-bottom));
   padding: 4px 0 12px;
 }
 
@@ -355,11 +370,15 @@
   text-wrap: pretty;
 }
 
-.island:has(.house) > :not(.house) {
+.island.has-house > :not(.house) {
   visibility: hidden;
 }
 
-/* The card lies over the panel and grows upward over the foot of the map; the map never moves. */
+/*
+ * The card of a tapped house lies over the panel. With a long line or two it grows upward a
+ * little, over the water at the foot of the map; the map never moves. (A short screen has no
+ * water to spare: there the card is docked inside the panel, see the end of this file.)
+ */
 .house {
   position: absolute;
   right: -6px;
@@ -369,7 +388,7 @@
   flex-direction: column;
   gap: 4px;
   min-height: calc(100% - 4px);
-  padding: 6px 16px 14px;
+  padding: 6px 16px 10px;
   border: 1px solid var(--hairline);
   border-radius: var(--r-lg);
   background: var(--surface);
@@ -381,6 +400,12 @@
   font-family: var(--font-serif);
   font-size: var(--fs-lg);
   font-weight: 500;
+  line-height: 1.2;
+}
+
+.house__close {
+  flex: none;
+  margin-right: -10px;
 }
 
 .house__detail {
@@ -388,14 +413,23 @@
   font-size: var(--fs-md);
 }
 
-.house__read {
-  align-self: flex-start;
+/* The way on from a house: its page on the left, its neighbours on the right. */
+.house__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
   margin-top: auto;
-  min-height: 44px;
+  padding-top: 6px;
 }
 
-.house__detail + .house__read {
-  margin-top: 10px;
+.house .house__read {
+  min-height: 44px;
+  white-space: nowrap;
+}
+
+.house__steps {
+  margin-left: auto;
 }
 
 @keyframes rise {
@@ -528,19 +562,113 @@ body.hc .season__bar {
 }
 
 @media (max-width: 350px) {
+  /* Five labels fit side by side only at their plain size here, so large text leaves them be. */
   .tab__label {
-    font-size: calc(0.625rem * min(var(--ts), 1.1));
+    font-size: 0.625rem;
     letter-spacing: 0;
+  }
+
+  /* Three or four buttons share 280 px: less padding, so that a label stays on one line. */
+  .controls .btn {
+    padding-right: 8px;
+    padding-left: 8px;
+  }
+
+  /*
+   * A pair of buttons shares the row by the length of its labels, so that neither wraps while
+   * both fit; when they do not, it is the first (never the filled one) that gives way.
+   */
+  .controls .btn:first-child:nth-last-child(2) {
+    flex: 1 1 auto;
+  }
+
+  .controls .btn:first-child:nth-last-child(2) ~ .btn {
+    flex: 1 0 auto;
   }
 }
 
-/* Very short screens (a phone on its side): give the board the room. */
-@media (max-height: 460px) {
+/* --- Short screens -------------------------------------------------------------------------------- */
+
+/*
+ * A short screen (a small phone, or any phone with large text on 568 px): every row around the
+ * stage gives up a few pixels so that the board keeps the room. Controls stay 44 px.
+ */
+@media (max-height: 600px) {
+  .kl {
+    --hud-h: 24px;
+    --cap-lines: 2.9;
+    --cap-pad: 6px;
+    --ctl-h: 44px;
+    --ctl-bottom: 8px;
+  }
+
   .kl-header {
     padding-top: calc(env(safe-area-inset-top) + 6px);
     padding-bottom: 2px;
   }
 
+  .kl-title {
+    line-height: 1.1;
+  }
+
+  .kl-subtitle {
+    margin-top: 1px;
+    line-height: 1.3;
+  }
+
+  .tab {
+    gap: 2px;
+    min-height: 46px;
+    padding: 4px 2px 3px;
+  }
+
+  /* The stars of a finished board lead its line instead of standing over it. */
+  .caption--result {
+    display: block;
+    align-content: center;
+  }
+
+  .caption--result .stars {
+    margin-right: 0.5em;
+    vertical-align: -0.2em;
+  }
+
+  .caption--result .caption__text {
+    display: inline;
+  }
+
+  /*
+   * There is no water to spare at the foot of a small map, so the card of a house does not lie
+   * over it: it is docked in the panel, and the panel is always as tall as the card (two lines of
+   * detail kept), so that neither opening a house nor stepping to the next one moves the map.
+   */
+  .island {
+    min-height: max(
+      calc(var(--hud-h) + var(--cap-lines) * var(--fs-md) + var(--cap-pad) + var(--ctl-h) + var(--ctl-top) + var(--ctl-bottom)),
+      calc(132px + 2.9 * var(--fs-md))
+    );
+    padding-bottom: 8px;
+  }
+
+  .island.has-house > :not(.house) {
+    display: none;
+  }
+
+  .house {
+    position: static;
+    flex: 1 0 auto;
+    min-height: 0;
+    margin: 0 -6px;
+    box-shadow: none;
+  }
+
+  .house__detail {
+    min-height: 2.9em;
+  }
+}
+
+/* Shorter still, and not wide enough for two columns: the subtitle and the tab labels go too. */
+@media (max-height: 460px) {
   .kl-subtitle,
   .tab__label {
     display: none;
@@ -549,5 +677,116 @@ body.hc .season__bar {
   .tab {
     min-height: 44px;
     justify-content: center;
+  }
+}
+
+/* --- A phone on its side: two columns --------------------------------------------------------------- */
+
+/*
+ * On a wide, short screen the board gets the full height. The tab bar stands on the left edge as
+ * a rail, the stage fills the middle, and everything else (header, counters, caption, controls,
+ * or the Island panel) is a column on the right, with the controls at its foot under the thumb.
+ * The wrappers around the play column dissolve (`display: contents`) so that their children can
+ * be placed on the one grid; the Journal and More take the stage's place.
+ */
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px) {
+  .kl {
+    max-width: 1000px;
+    --rail: 68px;
+    --side: clamp(248px, 34vw, 300px);
+    --pad: 16px;
+  }
+
+  .kl-frame {
+    display: grid;
+    grid-template-columns: var(--rail) minmax(0, 1fr) var(--side);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+  }
+
+  .kl-main,
+  .kl-play {
+    display: contents;
+  }
+
+  .kl-stagewrap {
+    grid-column: 2;
+    grid-row: 1 / -1;
+  }
+
+  /* (Two classes: the scrolling tabs are positioned in journal.css, which comes later.) */
+  .kl .kl-scroll {
+    position: relative;
+    inset: auto;
+    grid-column: 2;
+    grid-row: 1 / -1;
+  }
+
+  .kl-header {
+    grid-column: 3;
+    grid-row: 1;
+    padding-top: calc(env(safe-area-inset-top) + 8px);
+  }
+
+  .kl-title {
+    font-size: min(var(--fs-xl), 1.25rem);
+  }
+
+  .kl-subtitle {
+    display: block;
+  }
+
+  .kl-hud {
+    grid-column: 3;
+    grid-row: 3;
+  }
+
+  .kl-below {
+    grid-column: 3;
+    grid-row: 4;
+  }
+
+  /* Two buttons to a row; a long label takes a row of its own. */
+  .controls {
+    flex-wrap: wrap;
+  }
+
+  .controls .btn {
+    flex: 1 1 40%;
+    min-width: max-content;
+  }
+
+  .island {
+    min-height: 0;
+  }
+
+  .kl-tabs {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(5, minmax(44px, 1fr));
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    border-top: 0;
+    border-right: 1px solid var(--hairline);
+  }
+
+  .tab {
+    justify-content: center;
+    padding: 4px 2px;
+  }
+
+  .tab__label {
+    display: block;
+  }
+
+  /* The mark of the current tab stands on the rail's inner edge. */
+  .tab::before {
+    top: 50%;
+    right: -1px;
+    left: auto;
+    width: 2px;
+    height: 22px;
+    margin: -11px 0 0;
+    border-radius: 2px 0 0 2px;
+    transform: scaleY(0.4);
   }
 }

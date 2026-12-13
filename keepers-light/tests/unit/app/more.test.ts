@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MS_PER_DAY } from '../../../src/config/game';
+import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { ISLAND, JOURNAL, MORE, PROLOGUE_SHEET, REMINDER, TOASTS } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
 import { nightStartMs } from '../../../src/meta/calendar';
@@ -45,7 +45,7 @@ describe('the reminder offer', () => {
     expect(sheet).toEqual({
       kind: 'reminder_prompt',
       title: REMINDER.title,
-      body: REMINDER.body,
+      body: REMINDER.body('best_effort'),
       capability: 'best_effort',
       defaultTime: '20:00',
       note: REMINDER.note('best_effort'),
@@ -57,6 +57,23 @@ describe('the reminder offer', () => {
     expect(world.analytics.last('notif_prompt_shown')).toEqual({ dailies: 3, capability: 'best_effort' });
     expect(world.save.reminders.promptedAt).toBe(world.clock.now());
     expect(world.reminders.enabledWith).toEqual([]);
+  });
+
+  it('counts as made the moment it is shown: a page closed without an answer never brings it back', () => {
+    const world = toReminderOffer();
+    world.sheet('reminder_prompt');
+    // Written at once, not with the next timed save: the page may be gone a moment later.
+    const stored = JSON.parse(world.store.get(GAME.storage.save) ?? '{}') as SaveData;
+    expect(stored.reminders).toMatchObject({ promptedAt: world.clock.now(), decision: null });
+
+    // The page dies with the sheet open, without so much as a pagehide. The next night's lit puzzle is followed by nothing.
+    world.clock.jump(MS_PER_DAY);
+    const next = world.twin();
+    expect(next.state().sheet).toBeNull();
+    next.view.light();
+    next.answer('primary');
+    expect(next.state().sheet).toBeNull();
+    expect(next.analytics.count('notif_prompt_shown')).toBe(0);
   });
 
   it('is not made before three dailies are lit', () => {
@@ -118,13 +135,25 @@ describe('the reminder offer', () => {
     const sheet = world.sheet('reminder_prompt');
     expect(sheet.acceptLabel).toBe('Add to my calendar');
     expect(sheet.note).toContain('cannot send reminders');
+    // The offer promises only what a calendar entry is: it knows nothing of the game and has no switch in it.
+    expect(sheet.body).toBe(REMINDER.body('calendar'));
+    expect(sheet.body).toContain('your own calendar');
+    expect(sheet.body).toContain("cannot know whether tonight's puzzle is already lit");
+    expect(sheet.body).toContain('until you remove it in your calendar');
+    expect(`${sheet.body} ${sheet.note}`).not.toMatch(/never after|switch it off/);
+
     world.answer('primary', '21:15');
     expect(world.port.downloads).toEqual(['keepers-light-reminder.ics']);
     expect(world.reminders.files).toEqual([{ hour: 21, minute: 15 }]);
     await world.settle();
-    expect(world.save.settings.reminders).toEqual({ enabled: true, hour: 21, minute: 15 });
+    // The answer and the time are kept; nothing is switched on in the game, so no setting changed.
+    expect(world.save.settings.reminders).toEqual({ enabled: false, hour: 21, minute: 15 });
+    expect(world.save.reminders.decision).toBe('accepted');
     expect(world.analytics.last('notif_prompt_accepted')).toEqual({ hour: 21, capability: 'calendar' });
-    expect(world.state().toast?.text).toBe(TOASTS.calendarSaved);
+    expect(world.analytics.count('settings_change')).toBe(0);
+    expect(world.reminders.synced[world.reminders.synced.length - 1]).toMatchObject({ enabled: false, hour: 21, minute: 15 });
+    expect(world.state().toast?.text).toBe('The calendar entry is ready. Open the file to add it to your calendar.');
+    expect(world.state().more.reminder).toEqual({ capability: 'calendar', enabled: false, time: '21:15', note: REMINDER.settingsNote('calendar') });
   });
 
   it('a calendar file that cannot be saved is said so and nothing is switched on', async () => {
@@ -203,11 +232,34 @@ describe('reminders in More', () => {
 
   it('the calendar entry can be added from More', async () => {
     const world = inMore({ prepare: (fakes) => (fakes.reminders.means = 'calendar') });
-    expect(world.state().more.reminder).toMatchObject({ capability: 'calendar', note: REMINDER.settingsNote('calendar') });
+    const reminder = world.state().more.reminder;
+    expect(reminder).toMatchObject({ capability: 'calendar', enabled: false, note: REMINDER.settingsNote('calendar') });
+    expect(reminder?.note).toContain("cannot know whether tonight's puzzle is already lit");
+    expect(reminder?.note).not.toMatch(/never after/);
     world.dispatch({ type: 'reminder_calendar' });
     expect(world.port.downloads).toEqual(['keepers-light-reminder.ics']);
     await world.settle();
-    expect(world.state().toast?.text).toBe(TOASTS.calendarSaved);
+    expect(world.state().toast?.text).toBe(TOASTS.calendarReady);
+    expect(world.save.settings.reminders.enabled).toBe(false);
+    expect(world.save.reminders.decision).toBe('accepted');
+    expect(world.analytics.count('settings_change')).toBe(0);
+    expect(world.analytics.count('notif_prompt_accepted')).toBe(0);
+  });
+
+  it('a reminder switched on by another copy on this device is left alone where only a calendar entry is possible', async () => {
+    const world = inMore({
+      seed: (save) => {
+        veteran(save);
+        save.settings.reminders.enabled = true;
+      },
+      prepare: (fakes) => (fakes.reminders.means = 'calendar'),
+    });
+    // Nothing of this copy's is on, so nothing is shown as on.
+    expect(world.state().more.reminder).toMatchObject({ capability: 'calendar', enabled: false });
+    world.dispatch({ type: 'reminder_calendar' });
+    await world.settle();
+    expect(world.save.settings.reminders.enabled).toBe(true);
+    expect(world.analytics.count('settings_change')).toBe(0);
   });
 
   it('are not offered at all where nothing can be done', () => {
@@ -245,12 +297,34 @@ describe('wellbeing', () => {
     expect(world.state().toast?.text).toBe(TOASTS.surveyThanks);
   });
 
-  it('after "No" it points to what can be switched off, without arguing', () => {
+  it('after "No" it thanks without arguing, and points at the reminder switch only where one is on', () => {
+    // No reminders can be offered here: no sentence mentions them.
     const world = toSurvey();
     world.answer('primary', 'no');
     expect(world.analytics.last('wellbeing_survey')).toEqual({ answer: 'no' });
-    expect(world.state().toast?.text).toBe(TOASTS.surveyNo);
-    expect(TOASTS.surveyNo).toContain('More');
+    expect(world.state().toast?.text).toBe('Thank you for saying so. A night away never costs you anything.');
+
+    const answerNo = (means: 'best_effort' | 'calendar', enabled: boolean): string | undefined => {
+      const asked = createWorld({
+        seed: (save, nowMs) => {
+          surveyDue(save, nowMs);
+          save.settings.reminders.enabled = enabled;
+          save.reminders = { promptedAt: nowMs - MS_PER_DAY, decision: enabled ? 'accepted' : 'declined', lastNotifiedNight: null };
+        },
+        prepare: (fakes) => (fakes.reminders.means = means),
+      });
+      asked.view.light();
+      asked.answer('primary');
+      asked.answer('primary', 'no');
+      return asked.state().toast?.text;
+    };
+    expect(answerNo('best_effort', true)).toBe(
+      'Thank you for saying so. Reminders can be switched off in More, and a night away never costs you anything.',
+    );
+    // Reminders declined, or a calendar entry that More has no switch for: nothing to point at.
+    expect(answerNo('best_effort', false)).toBe(TOASTS.surveyNo(false));
+    expect(answerNo('calendar', true)).toBe(TOASTS.surveyNo(false));
+    expect(TOASTS.surveyNo(false)).not.toMatch(/reminder/i);
   });
 
   it('skipping is recorded as shown, with no answer and no toast', () => {
@@ -504,16 +578,30 @@ describe('More', () => {
     expect(world.state().header.subtitle).toBe('Collection and settings');
   });
 
-  it('explains what statistics contain when a copy really sends them', () => {
-    const world = inMore({ prepare: (fakes) => (fakes.analytics.sinkNames = ['local', 'console', 'posthog']) });
-    expect(world.state().more.privacy).toEqual([
+  it('explains what statistics contain in a copy that can send them, whatever the switch says right now', () => {
+    const world = inMore({ prepare: (fakes) => (fakes.analytics.remote = ['posthog']) });
+    const whileOn = [
       MORE.privacyDevice,
-      MORE.privacyStatistics,
+      `${MORE.privacyStatistics} ${MORE.privacyNoDeviceFacts}`,
+      MORE.privacyAddress,
       MORE.privacySwitch,
       MORE.privacyReminders,
       MORE.privacyNothingForSale,
-    ]);
-    expect(MORE.privacySwitch).toContain('Global Privacy Control');
+    ];
+    expect(world.state().more.privacy).toEqual(whileOn);
+
+    // Switched off, the copy still is one that can send: the text stays and says they are off now.
+    world.dispatch({ type: 'setting', key: 'analytics', on: false });
+    world.analytics.sinkNames = ['local'];
+    expect(world.state().more.privacy).toEqual([...whileOn.slice(0, 4), MORE.privacyOffNow, ...whileOn.slice(4)]);
+    world.dispatch({ type: 'setting', key: 'analytics', on: true });
+    expect(world.state().more.privacy).toEqual(whileOn);
+  });
+
+  it('says the settings file is fetched in a copy that fetches one, and never mentions reminders where there are none', () => {
+    const world = inMore({ fetchesFile: true, prepare: (fakes) => (fakes.reminders.means = 'none') });
+    expect(world.state().more.privacy).toEqual([MORE.privacyDevice, MORE.privacyNothingSent, MORE.privacySettingsFile, MORE.privacyNothingForSale]);
+    expect(world.state().more.privacy.join(' ')).not.toMatch(/reminder/i);
   });
 
   it('adds one rule line per mechanic the player has met', () => {
@@ -560,12 +648,19 @@ describe('More', () => {
     expect(world.analytics.count('settings_change')).toBe(5);
   });
 
-  it('switching statistics off stops them before the change itself is reported', () => {
+  it('the statistics switch is applied before the change itself is reported, in both directions', () => {
     const world = inMore();
+    const from = world.analytics.log.length;
     world.dispatch({ type: 'setting', key: 'analytics', on: false });
     expect(world.save.settings.analytics).toBe(false);
-    expect(world.analytics.enabled).toEqual([true, false]);
-    expect(world.analytics.last('settings_change')).toEqual({ key: 'analytics', value: 'off' });
+    // Off first: the event that says so stays on the device.
+    expect(world.analytics.log.slice(from)).toEqual(['setEnabled:false', 'settings_change analytics=off']);
+
+    // On first as well: the first thing a re-enabled service hears is that the player switched it on.
+    world.dispatch({ type: 'setting', key: 'analytics', on: true });
+    expect(world.save.settings.analytics).toBe(true);
+    expect(world.analytics.log.slice(from + 2)).toEqual(['setEnabled:true', 'settings_change analytics=on']);
+    expect(world.analytics.enabled).toEqual([true, false, true]);
   });
 
   it('"Reduce motion" shows what the device asks for until the player chooses', () => {
@@ -648,24 +743,73 @@ describe('More', () => {
 });
 
 describe('erasing progress', () => {
-  it('starts a brand-new player on a new first night, with default settings and no reminder', async () => {
-    const world = createWorld({
-      seed: (save) => {
-        withDailies(4)(save);
-        save.settings.sound = false;
-        save.settings.contrast = 'high';
-        save.settings.reminders.enabled = true;
-        save.cosmetics.owned.push('rose');
-        save.cosmetics.equipped = 'rose';
-      },
-      variants: { juice: 'minimal' },
-    });
+  /** A player with progress who has changed every setting from its default and switched statistics off. */
+  const particular = (save: SaveData, nowMs: number): void => {
+    withDailies(4)(save);
+    save.firstSource = 'reddit';
+    save.settings = {
+      ...save.settings,
+      sound: false,
+      ambience: false,
+      haptics: false,
+      contrast: 'high',
+      textSize: 'large',
+      reduceMotion: true,
+      analytics: false,
+      reminders: { enabled: true, hour: 7, minute: 30 },
+    };
+    save.reminders = { promptedAt: nowMs - MS_PER_DAY, decision: 'accepted', lastNotifiedNight: TONIGHT - 1 };
+    save.cosmetics.owned.push('rose');
+    save.cosmetics.equipped = 'rose';
+  };
+
+  it('starts a brand-new player on a new first night, keeps what the player said about themselves, and reloads', () => {
+    const world = createWorld({ seed: particular, variants: { juice: 'minimal' } });
     const oldPlayer = world.save.playerId;
+    const settings = JSON.parse(JSON.stringify(world.save.settings)) as SaveData['settings'];
+    const offer = { ...world.save.reminders };
     world.view.step(0);
     world.dispatch({ type: 'tab', tab: 'more' });
     world.dispatch({ type: 'erase_progress' });
-    await world.settle();
 
+    // Everything done in the game is new.
+    expect(world.save.playerId).not.toBe(oldPlayer);
+    expect(world.save.ftue).toEqual({ done: false, boardsDone: 0, skipped: false });
+    expect(world.save.daily.results).toEqual({});
+    expect(world.save.daily.progress).toBeNull();
+    expect(world.save.streak.current).toBe(0);
+    expect(world.save.cosmetics).toEqual({ owned: ['amber'], equipped: 'amber' });
+    expect(world.save.ab).toEqual({ juice: 'minimal' });
+
+    // Everything the player told the game about themselves is as it was: no setting moved.
+    expect(world.save.settings).toEqual(settings);
+    expect(world.save.reminders).toEqual(offer);
+    expect(world.save.firstSource).toBe('reddit');
+    expect(world.state().more.toggles.map((toggle) => [toggle.key, toggle.on])).toEqual([
+      ['sound', false],
+      ['ambience', false],
+      ['haptics', false],
+      ['contrast', true],
+      ['text_size', true],
+      ['reduce_motion', true],
+      ['analytics', false],
+    ]);
+    expect(world.state().look).toMatchObject({ highContrast: true, largeText: true, reduceMotion: true, glassCss: '#ffbf5e' });
+    expect(world.sfx.configured[world.sfx.configured.length - 1]).toEqual({ sound: false, ambience: false, muted: false });
+    expect(world.haptics.configured[world.haptics.configured.length - 1]).toBe(false);
+    // Statistics that were off are never switched on, not even for a moment.
+    expect(world.analytics.enabled).not.toContain(true);
+    // The reminder stays on, and now knows that no night is lit.
+    expect(world.reminders.disabled).toBe(0);
+    expect(world.reminders.synced[world.reminders.synced.length - 1]).toEqual({ enabled: true, hour: 7, minute: 30, lastCompletedNight: null });
+
+    // The event log is emptied, the new save is written, and only then does the page reload.
+    expect(world.analytics.forgotten).toBe(1);
+    expect(world.app.testApi().events()).toEqual([]);
+    expect(JSON.parse(world.store.get(GAME.storage.save) ?? '{}')).toMatchObject({ playerId: world.save.playerId, ab: { juice: 'minimal' } });
+    expect(world.port.reloads).toBe(1);
+
+    // Where the browser will not reload, a correct first night is on screen all the same.
     const state = world.state();
     expect(state.bare).toBe(true);
     expect(state.tab).toBe('tonight');
@@ -674,25 +818,63 @@ describe('erasing progress', () => {
     expect(world.view.board.run.level.id).toBe('ftue-1');
     expect(world.view.shown).toBe('board');
     expect(world.view.inputEnabled).toBe(true);
-    expect(world.save.playerId).not.toBe(oldPlayer);
-    expect(world.save.ftue).toMatchObject({ done: false, boardsDone: 0 });
-    expect(world.save.daily.results).toEqual({});
-    expect(world.save.streak.current).toBe(0);
-    expect(world.save.settings).toMatchObject({ sound: true, contrast: 'normal' });
-    expect(world.save.settings.reminders.enabled).toBe(false);
-    expect(world.save.cosmetics).toEqual({ owned: ['amber'], equipped: 'amber' });
-    expect(world.save.ab).toEqual({ juice: 'minimal' });
-    expect(world.save.stats.sessions).toBe(1);
-    expect(state.look).toMatchObject({ highContrast: false, glassCss: '#ffbf5e' });
-    expect(world.sfx.configured[world.sfx.configured.length - 1]).toEqual({ sound: true, ambience: true, muted: false });
-    expect(world.reminders.disabled).toBe(1);
-    expect(world.reminders.synced[world.reminders.synced.length - 1]).toMatchObject({ enabled: false, lastCompletedNight: null });
+  });
 
-    // The first night plays again from its first board, and the new save is what a reload finds.
+  it('the page that follows belongs to the new player: first session, first night, an event log of its own', () => {
+    const world = createWorld({ seed: particular });
+    const oldPlayer = world.save.playerId;
+    world.dispatch({ type: 'tab', tab: 'more' });
+    world.dispatch({ type: 'erase_progress' });
+    const before = world.analytics.events.length;
+
+    // The page closes as it reloads: nothing of that is reported for anyone.
+    const next = world.reload();
+    expect(world.analytics.events.length).toBe(before);
+    expect(world.app.testApi().events()).toEqual([]);
+
+    expect(next.save.playerId).not.toBe(oldPlayer);
+    expect(next.state().bare).toBe(true);
+    expect(next.view.loaded()).toEqual(['ftue-1']);
+    expect(next.analytics.names()).toEqual(['load_time', 'session_start', 'ftue_step_1']);
+    expect(next.analytics.last('session_start')).toMatchObject({ session_n: 1, days_since_install: 0, first_source: 'reddit' });
+    expect(next.save.settings).toMatchObject({ sound: false, contrast: 'high', textSize: 'large', analytics: false });
+    expect(next.analytics.enabled).toEqual([false]);
+  });
+
+  it('where the browser will not reload, the game goes on as the new player and reports again after a moment', () => {
+    const world = createWorld({ seed: withDailies(4) });
+    world.dispatch({ type: 'tab', tab: 'more' });
+    world.dispatch({ type: 'erase_progress' });
+    expect(world.analytics.sessions).toEqual([1]);
+    world.advance(2500);
     world.view.light();
-    expect(world.analytics.of('level_start').filter((props) => props.id === 'ftue-1')).toHaveLength(1);
+    expect(world.analytics.of('level_start').map((props) => props.id)).toEqual(['ftue-1']);
+    expect(world.app.testApi().events().map((event) => [event.name, event.session])).toEqual([
+      ['level_start', 1],
+      ['ftue_step_2', 1],
+      ['level_complete', 1],
+      ['ftue_step_3', 1],
+    ]);
+    world.app.pageHidden();
+    expect(world.analytics.last('session_end')).toMatchObject({ levels_completed: 1, levels_started: 1 });
     const again = world.reload();
     expect(again.view.loaded()).toEqual(['ftue-2']);
+  });
+
+  it('is the player\'s wish even in a copy that another copy has saved over', () => {
+    const first = createWorld({ seed: withDailies(4) });
+    const second = first.twin();
+    second.view.step(0);
+    second.app.pageHidden();
+    first.app.storageChanged(GAME.storage.save);
+    expect(first.saves.isStale()).toBe(true);
+
+    first.dispatch({ type: 'tab', tab: 'more' });
+    first.dispatch({ type: 'erase_progress' });
+    expect(first.saves.isStale()).toBe(false);
+    expect(first.state().toast).toBeNull();
+    expect(JSON.parse(first.store.get(GAME.storage.save) ?? '{}')).toMatchObject({ playerId: first.save.playerId, daily: { results: {} } });
+    expect(first.port.reloads).toBe(1);
   });
 
   it('with the first night switched off, lands on tonight\'s puzzle and says what happened', () => {

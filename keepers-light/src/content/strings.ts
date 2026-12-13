@@ -153,14 +153,22 @@ export const TOASTS = {
   reminderOff: 'Reminders are off.',
   reminderDenied: 'The browser did not allow notifications, so no reminder was set.',
   reminderUnsupported: 'Reminders could not be set up in this browser.',
-  calendarSaved: 'The calendar entry was saved. Open the file to add it to your calendar.',
+  /** Only what is known: the file was handed to the browser, which may still have refused it without saying. */
+  calendarReady: 'The calendar entry is ready. Open the file to add it to your calendar.',
   calendarFailed: 'The calendar file could not be saved here.',
   surveyThanks: 'Thank you. That helps.',
-  surveyNo: 'Thank you for saying so. Reminders can be switched off in More, and a night away never costs you anything.',
+  /** `reminderOn`: a reminder is switched on in this copy, so there is a switch in More to point at. */
+  surveyNo: (reminderOn: boolean): string =>
+    reminderOn
+      ? 'Thank you for saying so. Reminders can be switched off in More, and a night away never costs you anything.'
+      : 'Thank you for saying so. A night away never costs you anything.',
   breakNote: (minutes: number): string =>
     `You have been playing for ${count(minutes, 'minute', 'minutes')}. The islands will keep, if you would like a rest.`,
   updateReady: 'A new version is ready.',
   updateAction: 'Reload',
+  /** Another copy of the game saved after this one: nothing this copy does is kept until it reloads. */
+  staleCopy: 'This game was continued in another tab. Reload to carry on from there.',
+  staleAction: 'Reload',
   installed: `Installed. ${GAME.title} is on your home screen.`,
   erased: 'Progress erased. A new first night begins.',
   newerSave: 'This device holds a save from a newer version of the game. It was set aside and a new one started.',
@@ -170,7 +178,6 @@ export const TOASTS = {
 
 export const PROLOGUE_SHEET = {
   title: "The keeper's journal",
-  pageLabel: 'First page',
   oneMoreNight: 'One more night',
   friendsIsland: "Open your friend's island",
   tomorrow: 'Continue tomorrow',
@@ -200,7 +207,7 @@ export const DAILY_DONE = {
 export const CHALLENGE = {
   introTitle: "A friend's challenge",
   introBody:
-    'A friend lit this island and sent it to you. It is the same board they played. Take as long as you like; your own Night Watch is not affected.',
+    'A friend lit this island and sent it to you. It is the same island they played. Take as long as you like; your own Night Watch is not affected.',
   introPrimary: 'Play it',
   doneTitle: "Your friend's island is lit",
   reply: 'Send your result back',
@@ -222,14 +229,21 @@ export const STREAK_REPAIR = {
 
 export const REMINDER = {
   title: 'A reminder when the puzzle is ready',
-  body:
-    "If you like, the game can tell you once a day that tonight's puzzle is waiting. Nothing else, never after you have lit it, and you can switch it off in More at any time.",
+  /**
+   * What is promised depends on what a reminder is here: the game's own reminder knows when
+   * tonight's puzzle is lit and has a switch in More; a calendar entry knows nothing and belongs
+   * to the player's calendar.
+   */
+  body: (capability: ReminderCapability): string =>
+    capability === 'calendar'
+      ? "If you like, you can add a daily entry to your own calendar, at the time you choose. It cannot know whether tonight's puzzle is already lit, and it stays until you remove it in your calendar."
+      : "If you like, the game can tell you once a day that tonight's puzzle is waiting. Nothing else, never after you have lit it, and you can switch it off in More at any time.",
   accept: (capability: ReminderCapability): string => (capability === 'calendar' ? 'Add to my calendar' : 'Remind me'),
   decline: 'Not now',
   /** What the player really gets here, said before any browser dialog. */
   note: (capability: ReminderCapability): string => {
     if (capability === 'calendar') {
-      return 'This browser cannot send reminders. Instead, a daily entry at the time you choose is saved as a calendar file, for you to add to your own calendar.';
+      return 'This browser cannot send reminders. Instead you are handed a calendar file with the daily entry, for you to open and add to your own calendar.';
     }
     if (capability === 'best_effort') {
       return 'Your browser will ask for permission next. On the web a reminder may arrive late, or not at all on some days; it works best with the game installed.';
@@ -239,7 +253,7 @@ export const REMINDER = {
   /** The same honesty in More, where there is no dialog to announce. */
   settingsNote: (capability: ReminderCapability): string => {
     if (capability === 'calendar') {
-      return 'This browser cannot send reminders. You can add a daily entry to your own calendar instead; remove it there whenever you like.';
+      return "This browser cannot send reminders. You can add a daily entry to your own calendar instead. It cannot know whether tonight's puzzle is already lit, and it stays until you remove it there.";
     }
     if (capability === 'best_effort') {
       return "One reminder a day at most, never after tonight's puzzle is lit. On the web it may arrive late, or not at all on some days; it works best with the game installed.";
@@ -310,12 +324,25 @@ export const MORE = {
   ],
   keyboard: 'Keyboard: the arrow keys or W, A, S and D draw the line. Z or Backspace steps back, R restarts, H shows a hint.',
   privacyDevice: 'There are no accounts. Your progress stays on this device and is never sent anywhere.',
+  /** What every statistics service built into a copy receives. Followed by one of the two sentences below. */
   privacyStatistics:
-    'Anonymous statistics are counts of what happens in the game: boards started and finished, hints, settings changed, and a random number that stands for this copy of the game. With them go the kind of device and browser, screen size, language and time zone. Never a name, a contact or a location.',
+    "Anonymous statistics are counts of what happens in the game: which islands were started and finished, how long they took, taps on the controls, settings changed and answers given to the game's own questions, the kind of link that opened the game, and a random number that stands for this copy of the game.",
+  /** A copy whose only statistics service is sent the game's own fields and nothing else. */
+  privacyNoDeviceFacts: 'Nothing about your device or browser goes with them. Never a name, a contact or a location.',
+  /** A copy with a statistics service whose own code adds these facts to what the game sends. */
+  privacyDeviceFacts:
+    'The statistics service used in this copy also receives the browser and system version, the kind and make of the device and the kind of connection. Never a name, a contact or a location.',
+  /** The honest limit: what any request shows its receiver, whatever the game leaves out. */
+  privacyAddress:
+    'Every request a browser makes shows the service the internet address it comes from and the name of the browser; the game puts neither into the statistics and stores neither.',
   privacySwitch:
-    'You can switch them off above at any time. A browser that sends the Global Privacy Control signal is treated as having switched them off.',
+    'You can switch them off above at any time. A browser that sends the Global Privacy Control or Do Not Track signal is treated as having switched them off.',
+  privacyOffNow: 'They are switched off now, so nothing is sent.',
   privacyNothingSent: 'This copy of the game sends nothing at all. Whatever the switch above says, every count stays in this browser.',
+  privacySettingsFile: 'The game fetches its settings file from its own address and sends nothing with it.',
   privacyReminders: 'Reminders are off unless you turn them on.',
+  /** Where a reminder is a calendar entry there is nothing of the game's to turn on or off. */
+  privacyCalendar: 'This browser cannot send reminders. A calendar entry you add is kept by your calendar, not by the game.',
   privacyNothingForSale: 'Nothing is for sale, and nothing random can ever be bought.',
   credits: [
     `${GAME.title} is made in code: every picture is drawn and every sound is synthesised as you play. There are no image files and no audio files.`,

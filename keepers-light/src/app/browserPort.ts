@@ -52,6 +52,49 @@ export function withoutChallenge(hash: string): string {
   return kept === '' ? '' : `#${kept}`;
 }
 
+/** The query parameters a link states its source in (see LaunchParams.source). */
+const SOURCE_PARAMETERS: readonly string[] = ['source', 'utm_source', 'ref'];
+
+/** The name of one `name=value` part of a query string, decoded; the part itself when it cannot be. */
+function parameterName(part: string): string {
+  const name = part.split('=')[0] ?? '';
+  try {
+    return decodeURIComponent(name.replace(/\+/g, ' '));
+  } catch {
+    return name;
+  }
+}
+
+/**
+ * The query string without the parameters that say where the visit came from. Everything else
+ * (`e2e`, `debug`, whatever a host added) stays, in its order and exactly as it was written.
+ */
+export function withoutLaunchSource(search: string): string {
+  const kept = search
+    .replace(/^\?/, '')
+    .split('&')
+    .filter((part) => part !== '' && !SOURCE_PARAMETERS.includes(parameterName(part)));
+  return kept.length === 0 ? '' : `?${kept.join('&')}`;
+}
+
+/**
+ * May this document write to the clipboard at all? A frame whose host has not granted
+ * `clipboard-write` is refused with an error in the console on every attempt, so the policy is
+ * asked first. True where the browser has no policy to ask.
+ */
+function clipboardAllowed(): boolean {
+  try {
+    const policied = document as Document & {
+      permissionsPolicy?: { allowsFeature(feature: string): boolean };
+      featurePolicy?: { allowsFeature(feature: string): boolean };
+    };
+    const policy = policied.permissionsPolicy ?? policied.featurePolicy;
+    return policy ? policy.allowsFeature('clipboard-write') : true;
+  } catch {
+    return true;
+  }
+}
+
 export function createBrowserPort(): BrowserPort {
   const media = (query: string): boolean => {
     try {
@@ -74,7 +117,7 @@ export function createBrowserPort(): BrowserPort {
 
     async copy(text) {
       try {
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        if (clipboardAllowed() && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           await navigator.clipboard.writeText(text);
           return true;
         }
@@ -109,6 +152,24 @@ export function createBrowserPort(): BrowserPort {
         window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}${hash}`);
       } catch {
         /* a frame without a history of its own: the code is still only read once per visit */
+      }
+    },
+
+    clearLaunchSource() {
+      try {
+        const search = withoutLaunchSource(window.location.search);
+        if (search === window.location.search) return;
+        window.history.replaceState(window.history.state, '', `${window.location.pathname}${search}${window.location.hash}`);
+      } catch {
+        /* a frame without a history of its own: the source is still only reported once per page load */
+      }
+    },
+
+    reload() {
+      try {
+        window.location.reload();
+      } catch {
+        /* a frame that may not navigate itself: the game goes on as it is */
       }
     },
 

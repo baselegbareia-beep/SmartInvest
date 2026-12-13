@@ -271,11 +271,41 @@ export function glassesVM(save: SaveData): GlassVM[] {
   }));
 }
 
-/** Sinks that stay on the device. Any other sink sends events somewhere. */
-const LOCAL_SINKS: readonly string[] = ['local', 'console'];
+/**
+ * The statistics service whose own code adds facts about the browser and the device to what the
+ * game sends. Every other remote sink is sent the game's own fields and nothing else.
+ */
+const SINK_ADDING_DEVICE_FACTS = 'gameanalytics';
 
-export function sendsStatistics(sinks: readonly string[]): boolean {
-  return sinks.some((name) => !LOCAL_SINKS.includes(name));
+export interface PrivacyInput {
+  /** Analytics.remoteSinks(): the statistics services built into this copy, whatever the switch says. */
+  remoteSinks: readonly string[];
+  /** The player's "anonymous statistics" switch. */
+  statisticsOn: boolean;
+  /** RemoteConfig.fetchesFile. */
+  fetchesFile: boolean;
+  capability: ReminderCapability;
+}
+
+/**
+ * The privacy note, one paragraph per entry. It says what this copy of the game does, not what
+ * the game could do: a copy built without a statistics service says that nothing is sent, and a
+ * place where reminders cannot be offered does not mention them.
+ */
+export function privacyLines(input: PrivacyInput): string[] {
+  const lines = [MORE.privacyDevice];
+  if (input.remoteSinks.length === 0) {
+    lines.push(MORE.privacyNothingSent);
+  } else {
+    const facts = input.remoteSinks.includes(SINK_ADDING_DEVICE_FACTS) ? MORE.privacyDeviceFacts : MORE.privacyNoDeviceFacts;
+    lines.push(`${MORE.privacyStatistics} ${facts}`, MORE.privacyAddress, MORE.privacySwitch);
+    if (!input.statisticsOn) lines.push(MORE.privacyOffNow);
+  }
+  if (input.fetchesFile) lines.push(MORE.privacySettingsFile);
+  if (input.capability === 'calendar') lines.push(MORE.privacyCalendar);
+  else if (input.capability !== 'none') lines.push(MORE.privacyReminders);
+  lines.push(MORE.privacyNothingForSale);
+  return lines;
 }
 
 export interface MoreInput {
@@ -288,17 +318,16 @@ export interface MoreInput {
   permission: 'granted' | 'denied' | 'default' | 'unsupported';
   canInstall: boolean;
   progressIsSaved: boolean;
-  sinks: readonly string[];
+  /** Analytics.remoteSinks(). */
+  remoteSinks: readonly string[];
+  /** RemoteConfig.fetchesFile. */
+  fetchesFile: boolean;
 }
 
 export function moreVM(input: MoreInput): MoreVM {
   const { save, tunables, capability } = input;
   const reminders = save.settings.reminders;
   const discovered = DISCOVERY_ORDER.filter((mechanic) => save.discoveries[mechanic] !== undefined);
-  const privacy = [MORE.privacyDevice];
-  if (sendsStatistics(input.sinks)) privacy.push(MORE.privacyStatistics, MORE.privacySwitch);
-  else privacy.push(MORE.privacyNothingSent);
-  privacy.push(MORE.privacyReminders, MORE.privacyNothingForSale);
 
   return {
     glasses: glassesVM(save),
@@ -311,14 +340,20 @@ export function moreVM(input: MoreInput): MoreVM {
         : {
             capability,
             // A background reminder needs the browser's permission as well as the player's switch.
-            enabled: reminders.enabled && (capability === 'calendar' || input.permission === 'granted'),
+            // A calendar entry is the player's own: here the game has nothing switched on.
+            enabled: capability !== 'calendar' && reminders.enabled && input.permission === 'granted',
             time: formatTime(reminders.hour, reminders.minute),
             note: REMINDER.settingsNote(capability),
           },
     canInstall: input.canInstall,
     progressIsSaved: input.progressIsSaved,
     howToPlay: [...MORE.howToPlay, ...discovered.map((mechanic) => DISCOVERIES[mechanic].rule), MORE.keyboard],
-    privacy,
+    privacy: privacyLines({
+      remoteSinks: input.remoteSinks,
+      statisticsOn: save.settings.analytics,
+      fetchesFile: input.fetchesFile,
+      capability,
+    }),
     credits: MORE.credits.slice(),
     version: MORE.version,
   };
@@ -328,7 +363,7 @@ export function moreVM(input: MoreInput): MoreVM {
 
 export function prologueSheet(tunables: Tunables, primary: string): Sheet {
   const page: PageVM = storyShown(tunables)
-    ? pageVM(0, false, PROLOGUE_SHEET.pageLabel)!
+    ? pageVM(0, false)!
     : { n: 0, label: PROLOGUE_SHEET.plainLabel, short: PROLOGUE_SHEET.plainText, more: '', fresh: false };
   return { kind: 'prologue', title: PROLOGUE_SHEET.title, page, primary, secondary: PROLOGUE_SHEET.tomorrow };
 }
@@ -402,7 +437,7 @@ export function reminderSheet(save: SaveData, capability: ReminderCapability): S
   return {
     kind: 'reminder_prompt',
     title: REMINDER.title,
-    body: REMINDER.body,
+    body: REMINDER.body(capability),
     capability,
     defaultTime: formatTime(save.settings.reminders.hour, save.settings.reminders.minute),
     note: REMINDER.note(capability),

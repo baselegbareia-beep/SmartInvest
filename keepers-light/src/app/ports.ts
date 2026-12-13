@@ -28,6 +28,14 @@ export interface BrowserPort {
   download(file: Blob, filename: string): boolean;
   /** Remove the `watch-<code>` part of the address, so a reload does not replay the challenge. */
   clearChallengeLink(): void;
+  /**
+   * Remove `source`, `utm_source` and `ref` from the address, keeping every other parameter and
+   * the fragment, so a reload or a restored tab is not counted as opened from a reminder or a
+   * campaign again.
+   */
+  clearLaunchSource(): void;
+  /** Reload the page. Returns normally where the browser will not; the caller must have left the game in a state that can go on. */
+  reload(): void;
   /** The device's "reduce motion" preference. */
   prefersReducedMotion(): boolean;
   /** True when a service worker controls the page: this visit was served from the cache. */
@@ -89,8 +97,19 @@ export interface App extends AppStore {
   shortcut(key: Shortcut): void;
   /** The page went to the background or is being closed. Safe to call twice in a row. */
   pageHidden(): void;
-  /** The page is in front again. After a long absence this starts a new session. */
+  /**
+   * The page is in front again. After a long absence this starts a new session. A copy that
+   * another copy of the game has saved over meanwhile reloads instead, and does nothing else.
+   */
   pageVisible(): void;
+  /**
+   * The window's `storage` event: another page of this origin changed `key` (null: storage was
+   * cleared). When it is the save, this copy finds out whether it has been saved over; if so it
+   * says so and stops saving, but never reloads by itself while it is on screen.
+   */
+  storageChanged(key: string | null): void;
+  /** The address changed while the game is open (`hashchange`): a challenge link may have been followed. */
+  linkChanged(): void;
   /** Record an uncaught error: first line only, trimmed, never a stack. */
   reportError(message: string, where: string): void;
   testApi(): TestApi;

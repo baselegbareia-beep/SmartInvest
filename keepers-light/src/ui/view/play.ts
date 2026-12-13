@@ -22,10 +22,10 @@ export function hudView(state: AppState): TemplateResult | typeof nothing {
   if (hud === null) return nothing;
   const labels = hudLabels(hud);
   return html`<div class="hud__item" role="img" aria-label=${labels.lanterns}>
-      ${lanternMark(hud.lit === hud.lanterns && hud.lanterns > 0)}<span><b>${hud.lit}</b> / ${hud.lanterns}</span>
+      ${lanternMark(hud.lit === hud.lanterns && hud.lanterns > 0)}<span aria-hidden="true"><b>${hud.lit}</b> / ${hud.lanterns}</span>
     </div>
     <div class="hud__item" role="img" aria-label=${labels.tiles}>
-      ${tileMark()}<span><b>${hud.covered}</b> / ${hud.total}</span>
+      ${tileMark()}<span aria-hidden="true"><b>${hud.covered}</b> / ${hud.total}</span>
     </div>`;
 }
 
