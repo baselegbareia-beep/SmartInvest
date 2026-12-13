@@ -3,8 +3,9 @@ import { createArtifactPlatform } from './artifact';
 import { createCrazyGamesPlatform } from './crazygames';
 import { createWebPlatform } from './web';
 
-export { parseLaunch, validWatchCode } from './launch';
-export type { LaunchDetails, LaunchInput } from './launch';
+export { parseLaunch, validSource, validWatchCode } from './launch';
+export type { LaunchInput } from './launch';
+export { SHARE_MARK, shareLink } from './shared';
 
 /** The platform this build was made for: VITE_PLATFORM, or the plain web when it is unset or unknown. */
 export function createPlatform(): Platform {

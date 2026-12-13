@@ -10,6 +10,6 @@ export function createArtifactPlatform(): Platform {
     ...plainPlatform('artifact', { ...NO_CAPABILITIES, webShare: hasWebShare() }),
     // The frame's own address opens for nobody else, so it is never shared: a link goes out only
     // when the build names a public address, and texts are sent without one otherwise.
-    shareUrl: (watchCode) => shareLink(import.meta.env.VITE_PUBLIC_URL || '', watchCode),
+    shareUrl: (kind, watchCode) => shareLink(import.meta.env.VITE_PUBLIC_URL || '', kind, watchCode),
   };
 }

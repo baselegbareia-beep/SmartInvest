@@ -1,6 +1,6 @@
-import type { Platform, PlatformCapabilities, PlatformId } from '../../contracts/services';
+import type { ShareType } from '../../contracts/events';
+import type { LaunchParams, Platform, PlatformCapabilities, PlatformId } from '../../contracts/services';
 import { parseLaunch } from './launch';
-import type { LaunchDetails } from './launch';
 
 /**
  * What the three platforms have in common: careful feature detection (every probe may throw in a
@@ -36,11 +36,31 @@ export function hasWebShare(): boolean {
   return probe(() => typeof navigator !== 'undefined' && typeof navigator.share === 'function', false);
 }
 
-/** `base` without its own fragment, plus `#watch-<code>` when a code is given. No base, no link. */
-export function shareLink(base: string, watchCode?: string): string {
+/**
+ * The mark each kind of share puts on its link (`?source=<mark>`), so that a visit arriving
+ * through it reports where it came from (LaunchParams.source).
+ */
+export const SHARE_MARK: Readonly<Record<ShareType, string>> = {
+  daily_result: 'share_daily',
+  watch_challenge: 'share_watch',
+  challenge_reply: 'share_reply',
+  game_link: 'share_game',
+};
+
+/**
+ * `base` without its own fragment, with `source=<mark of the kind>` in its query (replacing a
+ * source the base already states), plus `#watch-<code>` when a code is given: the code stays in
+ * the fragment, the only part of an address every host leaves alone. No base, no link.
+ */
+export function shareLink(base: string, kind: ShareType, watchCode?: string): string {
   const address = base.split('#')[0] ?? '';
   if (address === '') return '';
-  return watchCode ? `${address}#watch-${watchCode}` : address;
+  const queryAt = address.indexOf('?');
+  const path = queryAt < 0 ? address : address.slice(0, queryAt);
+  const query = new URLSearchParams(queryAt < 0 ? '' : address.slice(queryAt + 1));
+  query.set('source', SHARE_MARK[kind]);
+  const marked = `${path}?${query.toString()}`;
+  return watchCode ? `${marked}#watch-${watchCode}` : marked;
 }
 
 /** The address the game is served from, or '' where there is none worth sharing (blob:, about:, file:). */
@@ -56,10 +76,11 @@ export function publicAddress(): string {
   return import.meta.env.VITE_PUBLIC_URL || pageAddress();
 }
 
-export function readLaunch(platform: PlatformId, inviteCode?: string | null): LaunchDetails {
+/** `invite`: what the portal's own invite link handed over, where there is a portal. */
+export function readLaunch(platform: PlatformId, invite: { code?: string | null; source?: string | null } = {}): LaunchParams {
   const hash = probe(() => location.hash, '');
   const search = probe(() => location.search, '');
-  return parseLaunch({ hash, search, standalone: isStandalone(), platform, inviteCode });
+  return parseLaunch({ hash, search, standalone: isStandalone(), platform, inviteCode: invite.code, inviteSource: invite.source });
 }
 
 export const NO_CAPABILITIES: PlatformCapabilities = {
@@ -82,7 +103,7 @@ export function plainPlatform(id: PlatformId, capabilities: PlatformCapabilities
     gameplayStart(): void {},
     gameplayStop(): void {},
     happytime(): void {},
-    shareUrl: (watchCode) => shareLink(publicAddress(), watchCode),
+    shareUrl: (kind, watchCode) => shareLink(publicAddress(), kind, watchCode),
     onMuteChange(): void {},
     canInstall: () => false,
     promptInstall: () => Promise.resolve(false),
