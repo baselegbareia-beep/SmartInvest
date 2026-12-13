@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GAME } from '../../../src/config/game';
 import type { EventName, EventProps, LevelRef, LoggedEvent } from '../../../src/contracts/events';
 import type { Analytics, Clock } from '../../../src/contracts/services';
 import { createAnalytics, privacySignal } from '../../../src/services/analytics';
 import { PENDING_CAPACITY, RING_CAPACITY, createAnalyticsCore, readEventLog } from '../../../src/services/analytics/core';
-import type { AnalyticsContext, AnalyticsSink, SinkSpec } from '../../../src/services/analytics/core';
-import { GA_FIELD_LIMITS, GA_PROGRESSION, createGameAnalyticsSink, gaCustomFields, gaPart, mapToGameAnalytics } from '../../../src/services/analytics/gameanalytics';
-import type { GameAnalyticsLike } from '../../../src/services/analytics/gameanalytics';
-import { DEFAULT_POSTHOG_HOST, POSTHOG_KEPT, createPosthogSink, posthogConfig } from '../../../src/services/analytics/posthog';
+import type { AnalyticsContext, AnalyticsSink, SinkFactory, SinkSpec } from '../../../src/services/analytics/core';
+import { GA_FIELD_LIMITS, GA_PROGRESSION, createGameAnalyticsSink, gaCustomFields, gaPart, loadGameAnalytics, mapToGameAnalytics } from '../../../src/services/analytics/gameanalytics';
+import type { GameAnalyticsInner, GameAnalyticsLike } from '../../../src/services/analytics/gameanalytics';
+import { DEFAULT_POSTHOG_HOST, POSTHOG_KEPT, createPosthogSink, loadPosthog, posthogConfig } from '../../../src/services/analytics/posthog';
 import type { PosthogEvent, PosthogHook, PosthogLike } from '../../../src/services/analytics/posthog';
 import { createMemoryStore } from '../../../src/services/storage';
 
@@ -17,12 +17,66 @@ function fixedClock(start = 1_000): Clock & { advance(ms: number): void } {
   return { now: () => now, setDayOffset: () => undefined, dayOffset: () => 0, advance: (ms) => void (now += ms) };
 }
 
+/**
+ * The two SDK files, replaced by stand-ins that write down every call, so that the real loaders
+ * (and `createAnalytics` with keys) can run here. Each is what the loader takes from its file:
+ * the PostHog client, and GameAnalytics' namespace with its class of static methods and the two
+ * inner classes the sink calls directly.
+ */
+const sdkFiles = vi.hoisted(() => {
+  const calls: unknown[][] = [];
+  const note =
+    (sdk: string, method: string) =>
+    (...args: unknown[]): void =>
+      void calls.push([sdk, method, ...args]);
+  const posthog = {
+    __loaded: false,
+    init(...args: unknown[]): void {
+      calls.push(['posthog', 'init', ...args]);
+      posthog.__loaded = true;
+    },
+    capture: note('posthog', 'capture'),
+  };
+  const gameanalytics = {
+    setEnabledInfoLog: note('gameanalytics', 'setEnabledInfoLog'),
+    configureBuild: note('gameanalytics', 'configureBuild'),
+    configureUserId: note('gameanalytics', 'configureUserId'),
+    setEnabledEventSubmission: note('gameanalytics', 'setEnabledEventSubmission'),
+    initialize: note('gameanalytics', 'initialize'),
+    addProgressionEvent: note('gameanalytics', 'addProgressionEvent'),
+    addDesignEvent: note('gameanalytics', 'addDesignEvent'),
+    onStop: note('gameanalytics', 'onStop'),
+    onResume: note('gameanalytics', 'onResume'),
+  };
+  const gameanalyticsFile = {
+    GameAnalytics: gameanalytics,
+    state: { GAState: { setEnabledEventSubmission: note('gameanalytics', 'GAState.setEnabledEventSubmission') } },
+    threading: { GAThreading: { flush: note('gameanalytics', 'GAThreading.flush') } },
+  };
+  return {
+    calls,
+    posthog,
+    gameanalyticsFile,
+    reset(): void {
+      calls.length = 0;
+      posthog.__loaded = false;
+    },
+  };
+});
+vi.mock('posthog-js/dist/module.slim.no-external', () => ({ default: sdkFiles.posthog }));
+vi.mock('gameanalytics', () => ({ gameanalytics: sdkFiles.gameanalyticsFile }));
+
 interface Recorder {
   spec: SinkSpec;
+  /** What `spec.load()` hands over. A test that holds the file back hands it over itself. */
+  factory: SinkFactory;
   events: Array<{ event: LoggedEvent; context: AnalyticsContext }>;
   flushes: number;
   switches: boolean[];
+  /** How often the file was asked for. */
   loads: number;
+  /** How often a sink was built from it (for a real sink: how often its SDK was started). */
+  builds: number;
 }
 
 function recorder(name: string, remote: boolean): Recorder {
@@ -31,21 +85,58 @@ function recorder(name: string, remote: boolean): Recorder {
     flushes: 0,
     switches: [],
     loads: 0,
+    builds: 0,
+    factory(): AnalyticsSink {
+      record.builds++;
+      return {
+        event: (event, context) => void record.events.push({ event, context: { ...context } }),
+        flush: () => void record.flushes++,
+        setEnabled: (on) => void record.switches.push(on),
+      };
+    },
     spec: {
       name,
       remote,
-      load(): AnalyticsSink {
+      load(): SinkFactory {
         record.loads++;
-        return {
-          event: (event, context) => void record.events.push({ event, context: { ...context } }),
-          flush: () => void record.flushes++,
-          setEnabled: (on) => void record.switches.push(on),
-        };
+        return record.factory;
       },
     },
   };
   return record;
 }
+
+/** A sink whose file is on its way until the test lets it arrive (or lets the download fail). */
+function slowFile(name: string, factory: SinkFactory, remote = true): { spec: SinkSpec; asked(): number; arrive(): Promise<void>; fail(): Promise<void> } {
+  let asked = 0;
+  let resolve: (factory: SinkFactory) => void = () => undefined;
+  let reject: (reason: Error) => void = () => undefined;
+  const spec: SinkSpec = {
+    name,
+    remote,
+    load(): Promise<SinkFactory> {
+      asked++;
+      return new Promise<SinkFactory>((onArrival, onFailure) => {
+        resolve = onArrival;
+        reject = onFailure;
+      });
+    },
+  };
+  return {
+    spec,
+    asked: () => asked,
+    async arrive(): Promise<void> {
+      resolve(factory);
+      await Promise.resolve();
+    },
+    async fail(): Promise<void> {
+      reject(new Error('offline'));
+      await Promise.resolve();
+    },
+  };
+}
+
+const housesLit = (events: Array<{ event: LoggedEvent }>): number[] => events.map((entry) => (entry.event as LoggedEvent<'map_view'>).props.houses_lit);
 
 function core(sinks: SinkSpec[], options: { privacySignal?: boolean; enabled?: boolean } = {}): { analytics: Analytics; store: ReturnType<typeof createMemoryStore>; clock: ReturnType<typeof fixedClock> } {
   const store = createMemoryStore();
@@ -146,6 +237,7 @@ describe('the analytics facade', () => {
     analytics.flush();
 
     expect(remote.loads).toBe(0);
+    expect(remote.builds).toBe(0);
     expect(remote.events).toHaveLength(0);
     expect(remote.flushes).toBe(0);
     expect(local.events).toHaveLength(1);
@@ -154,7 +246,7 @@ describe('the analytics facade', () => {
 
     analytics.setEnabled(true);
     analytics.track('map_view', { houses_lit: 2 });
-    expect(remote.events.map((entry) => (entry.event as LoggedEvent<'map_view'>).props.houses_lit)).toEqual([2]);
+    expect(housesLit(remote.events)).toEqual([2]);
     expect(analytics.sinks()).toEqual(['local', 'console', 'posthog']);
   });
 
@@ -163,6 +255,7 @@ describe('the analytics facade', () => {
     const { analytics } = core([remote.spec], { enabled: false });
     analytics.track('map_view', { houses_lit: 1 });
     expect(remote.loads).toBe(0);
+    expect(remote.builds).toBe(0);
     expect(analytics.sinks()).toEqual(['local']);
   });
 
@@ -188,6 +281,7 @@ describe('the analytics facade', () => {
     analytics.flush();
 
     expect(remote.loads).toBe(0);
+    expect(remote.builds).toBe(0);
     expect(remote.events).toHaveLength(0);
     expect(remote.switches).toEqual([]);
     expect(local.events).toHaveLength(2);
@@ -200,7 +294,7 @@ describe('the analytics facade', () => {
     const bad: SinkSpec = {
       name: 'bad',
       remote: true,
-      load: () => ({
+      load: () => () => ({
         event: () => {
           throw new Error('sink failed');
         },
@@ -242,9 +336,8 @@ describe('the analytics facade', () => {
 
   it('queues events for a sink that is still loading and delivers them in order with their own context', async () => {
     const late = recorder('late', true);
-    let finishLoading: (sink: AnalyticsSink) => void = () => undefined;
-    const spec: SinkSpec = { name: 'late', remote: true, load: () => new Promise<AnalyticsSink>((resolve) => (finishLoading = resolve)) };
-    const { analytics } = core([spec]);
+    const file = slowFile('late', late.factory);
+    const { analytics } = core([file.spec]);
 
     analytics.setContext({ step: 1 });
     analytics.track('map_view', { houses_lit: 1 });
@@ -253,8 +346,8 @@ describe('the analytics facade', () => {
     expect(late.events).toHaveLength(0);
     expect(analytics.sinks()).toEqual(['local', 'late']);
 
-    finishLoading(late.spec.load() as AnalyticsSink);
-    await Promise.resolve();
+    await file.arrive();
+    expect(late.builds).toBe(1);
     expect(late.events.map((entry) => [(entry.event as LoggedEvent<'map_view'>).props.houses_lit, entry.context.step])).toEqual([
       [1, 1],
       [2, 2],
@@ -262,39 +355,43 @@ describe('the analytics facade', () => {
 
     analytics.track('map_view', { houses_lit: 3 });
     expect(late.events).toHaveLength(3);
+    expect(late.builds).toBe(1);
   });
 
   it('bounds the queue of a slow sink, keeping the newest events', async () => {
     const late = recorder('late', true);
-    let finishLoading: (sink: AnalyticsSink) => void = () => undefined;
-    const spec: SinkSpec = { name: 'late', remote: true, load: () => new Promise<AnalyticsSink>((resolve) => (finishLoading = resolve)) };
-    const { analytics } = core([spec]);
+    const file = slowFile('late', late.factory);
+    const { analytics } = core([file.spec]);
     for (let i = 0; i < PENDING_CAPACITY + 25; i++) analytics.track('map_view', { houses_lit: i });
-    finishLoading(late.spec.load() as AnalyticsSink);
-    await Promise.resolve();
+    await file.arrive();
     expect(late.events).toHaveLength(PENDING_CAPACITY);
     expect((late.events[0]?.event as LoggedEvent<'map_view'>).props.houses_lit).toBe(25);
   });
 
-  it('discards queued events when statistics are switched off before the sink is ready', async () => {
-    const late = recorder('late', true);
-    let finishLoading: (sink: AnalyticsSink) => void = () => undefined;
-    const spec: SinkSpec = { name: 'late', remote: true, load: () => new Promise<AnalyticsSink>((resolve) => (finishLoading = resolve)) };
-    const { analytics } = core([spec]);
-    analytics.track('map_view', { houses_lit: 1 });
-    analytics.setEnabled(false);
-    finishLoading(late.spec.load() as AnalyticsSink);
-    await Promise.resolve();
-    expect(late.events).toHaveLength(0);
-    // The SDK that arrived after the switch is told to stay quiet.
-    expect(late.switches).toEqual([false]);
-  });
-
-  it('loads a sink once', () => {
+  it('asks for a sink\'s file once and builds the sink once', () => {
     const sink = recorder('once', true);
     const { analytics } = core([sink.spec]);
     for (let i = 0; i < 5; i++) analytics.track('map_view', { houses_lit: i });
     expect(sink.loads).toBe(1);
+    expect(sink.builds).toBe(1);
+  });
+
+  it('builds a local sink at its first event, whatever the switch and the browser say', async () => {
+    const local = recorder('console', false);
+    const lazy = recorder('lazy', false);
+    const file = slowFile('lazy', lazy.factory, false);
+    const { analytics } = core([local.spec, file.spec], { enabled: false, privacySignal: true });
+    expect(local.builds).toBe(0);
+    analytics.track('map_view', { houses_lit: 1 });
+    expect(local.builds).toBe(1);
+    expect(housesLit(local.events)).toEqual([1]);
+
+    // A local sink that is fetched lazily gets what waited for it: the switch is not about it.
+    analytics.setEnabled(true);
+    analytics.setEnabled(false);
+    await file.arrive();
+    expect(housesLit(lazy.events)).toEqual([1]);
+    expect(analytics.sinks()).toEqual(['local', 'console', 'lazy']);
   });
 
   it('asks only active sinks to send on flush', () => {
@@ -347,7 +444,7 @@ describe('the session number, the built-in sinks and forgetting', () => {
     const broken: SinkSpec = {
       name: 'posthog',
       remote: true,
-      load(): AnalyticsSink {
+      load(): SinkFactory {
         throw new Error('blocked');
       },
     };
@@ -594,12 +691,18 @@ describe('the GameAnalytics mapping', () => {
       onStop: () => void calls.push(['onStop']),
       onResume: () => void calls.push(['onResume']),
     };
-    const sink = createGameAnalyticsSink(sdk, { gameKey: 'game', secretKey: 'secret', playerId: 'anon-1' });
+    const inner: GameAnalyticsInner = {
+      setEnabledEventSubmission: (on) => void calls.push(['submission now', on]),
+      runQueue: () => void calls.push(['runQueue']),
+    };
+    const sink = createGameAnalyticsSink(sdk, { gameKey: 'game', secretKey: 'secret', playerId: 'anon-1' }, inner);
     expect(calls).toEqual([
       ['setEnabledInfoLog', false],
       ['configureBuild', `web ${GAME.version}`],
       ['configureUserId', 'anon-1'],
       ['initialize', 'game', 'secret'],
+      // The SDK only queued those calls: its queue is run at once, so the init call leaves now.
+      ['runQueue'],
     ]);
     calls.length = 0;
 
@@ -619,8 +722,43 @@ describe('the GameAnalytics mapping', () => {
     sink.flush?.();
     sink.flush?.();
     sink.event(logged('map_view', { houses_lit: 5 }), context);
+    expect(calls).toEqual([['onStop'], ['onResume'], ['design', 'map_view', 5, { houses_lit: 5, ...carried }]]);
+    calls.length = 0;
+
+    // The switch: the SDK's flag at once, then its own queued call.
     sink.setEnabled?.(false);
-    expect(calls).toEqual([['onStop'], ['onResume'], ['design', 'map_view', 5, { houses_lit: 5, ...carried }], ['submission', false]]);
+    sink.setEnabled?.(true);
+    expect(calls).toEqual([
+      ['submission now', false],
+      ['submission', false],
+      ['submission now', true],
+      ['submission', true],
+    ]);
+  });
+
+  it('still starts when the SDK\'s queue cannot be run from outside, and still passes the switch on when its flag cannot be set', () => {
+    const calls: unknown[][] = [];
+    const sdk: GameAnalyticsLike = {
+      configureBuild: () => undefined,
+      configureUserId: () => undefined,
+      initialize: (gameKey) => void calls.push(['initialize', gameKey]),
+      addProgressionEvent: () => undefined,
+      addDesignEvent: () => undefined,
+      setEnabledEventSubmission: (on) => void calls.push(['submission', on]),
+    };
+    const missing: GameAnalyticsInner = {
+      setEnabledEventSubmission: () => {
+        throw new TypeError('no such class');
+      },
+      runQueue: () => {
+        throw new TypeError('no such class');
+      },
+    };
+    const sink = createGameAnalyticsSink(sdk, { gameKey: 'game', secretKey: 'secret', playerId: 'anon-1' }, missing);
+    expect(calls).toEqual([['initialize', 'game']]);
+    // The failure is the caller's to swallow (the analytics core does); the SDK's own call was made first.
+    expect(() => sink.setEnabled?.(false)).toThrow(TypeError);
+    expect(calls).toEqual([['initialize', 'game'], ['submission', false]]);
   });
 });
 
@@ -674,6 +812,8 @@ function fakePosthog(): {
   client: PosthogLike & { __loaded: boolean };
   delivered: PosthogEvent[];
   captured: string[];
+  /** How often `init` ran. */
+  inits(): number;
   config(): Record<string, unknown>;
   setOnline(online: boolean): void;
   /** The client's timers: send the waiting batch, try failed requests again. */
@@ -686,6 +826,7 @@ function fakePosthog(): {
   let online = true;
   let batch: PosthogEvent[] = [];
   let retries: PosthogEvent[] = [];
+  let inits = 0;
 
   function dispatch(event: PosthogEvent): void {
     if (!client.__loaded) return;
@@ -696,6 +837,7 @@ function fakePosthog(): {
   const client = {
     __loaded: false,
     init(key: string, next: Record<string, unknown>): void {
+      inits++;
       token = key;
       config = next;
       client.__loaded = true;
@@ -724,6 +866,7 @@ function fakePosthog(): {
     client,
     delivered,
     captured,
+    inits: () => inits,
     config: () => config,
     setOnline: (next) => void (online = next),
     runTimers(): void {
@@ -909,5 +1052,592 @@ describe('the PostHog sink', () => {
     // ...and are in the file the game loads.
     const bundle = readFileSync('node_modules/posthog-js/dist/module.slim.no-external.js', 'utf8');
     for (const name of ['__loaded', 'before_send', 'request_batching', '$geoip_disable']) expect(bundle, name).toContain(name);
+  });
+});
+
+/**
+ * A stand-in that behaves like gameanalytics 5.1.0 where the faults were. Its static methods only
+ * queue. The queue is run by a timer (`tick`; every 100 ms in the SDK) or from outside
+ * (`inner.runQueue`), and stands still from the moment `initialize` runs, which is when the init
+ * call leaves, until that call is answered (`answerInit`). The answer starts the session: a
+ * session-start event leaves, unless the flag in the SDK's state is down. Only after that does
+ * the queue move again, and with it a queued `setEnabledEventSubmission`. (One simplification:
+ * an event counts as sent when the queue reaches it with the flag up. The SDK stores it then and
+ * sends it at its next 8 s tick, if the flag is still up.)
+ */
+function fakeGameAnalytics(): {
+  sdk: GameAnalyticsLike;
+  inner: GameAnalyticsInner;
+  /** Every call made to the SDK from outside, in order. */
+  calls: unknown[][];
+  /** What left for the service, in order. */
+  sent: string[];
+  starts(): number;
+  tick(): void;
+  answerInit(): void;
+} {
+  const calls: unknown[][] = [];
+  const sent: string[] = [];
+  const queue: Array<() => void> = [];
+  let held = false;
+  let submitting = true;
+
+  function run(): void {
+    while (!held && queue.length > 0) queue.shift()?.();
+  }
+  const queued =
+    <A extends unknown[]>(method: string, task: (...args: A) => void = () => undefined) =>
+    (...args: A): void => {
+      calls.push([method, ...args]);
+      queue.push(() => task(...args));
+    };
+
+  const sdk: GameAnalyticsLike = {
+    setEnabledInfoLog: (on) => void calls.push(['setEnabledInfoLog', on]),
+    configureBuild: queued('configureBuild'),
+    configureUserId: queued('configureUserId'),
+    initialize: queued('initialize', () => {
+      held = true;
+      sent.push('init');
+    }),
+    setEnabledEventSubmission: queued('setEnabledEventSubmission', (on: boolean) => {
+      submitting = on;
+    }),
+    addProgressionEvent: queued('addProgressionEvent', (status: number, mode: string, id?: string) => {
+      if (submitting) sent.push(`progression ${status} ${mode}:${id}`);
+    }),
+    addDesignEvent: queued('addDesignEvent', (id: string, value?: number) => {
+      if (submitting) sent.push(`${id} ${value}`);
+    }),
+    onStop: queued('onStop'),
+    onResume: queued('onResume'),
+  };
+  const inner: GameAnalyticsInner = {
+    setEnabledEventSubmission(on): void {
+      calls.push(['GAState.setEnabledEventSubmission', on]);
+      submitting = on;
+    },
+    runQueue(): void {
+      calls.push(['GAThreading.flush']);
+      run();
+    },
+  };
+  return {
+    sdk,
+    inner,
+    calls,
+    sent,
+    starts: () => calls.filter((call) => call[0] === 'initialize').length,
+    tick: run,
+    answerInit(): void {
+      if (!held) return;
+      held = false;
+      if (submitting) sent.push('session_start');
+    },
+  };
+}
+
+/**
+ * fixcheck-engine-1. A returning player switches "Anonymous statistics" off while an SDK file is
+ * still downloading. The file must not be started when it arrives: a started GameAnalytics SDK
+ * reports the visit by itself, before it can be told to stay quiet.
+ */
+describe('a statistics file that arrives after the switch went off', () => {
+  const gaOptions = { gameKey: 'game', secretKey: 'secret', playerId: 'anon-1' };
+  const phOptions = { key: 'phc_test', playerId: 'anon-1' };
+
+  /** The SDK as it is a moment later: the init call answered, the queue run by its timer. */
+  function settle(fake: ReturnType<typeof fakeGameAnalytics>): void {
+    fake.answerInit();
+    fake.tick();
+  }
+
+  it('is the fault it repairs: a GameAnalytics SDK that is started has reported, and no "off" takes that back', () => {
+    const fake = fakeGameAnalytics();
+    createGameAnalyticsSink(fake.sdk, gaOptions, fake.inner).setEnabled?.(false);
+    expect(fake.sent).toEqual(['init']);
+  });
+
+  it('GameAnalytics is not started: no call reaches the SDK and nothing is sent', async () => {
+    const fake = fakeGameAnalytics();
+    const file = slowFile('gameanalytics', () => createGameAnalyticsSink(fake.sdk, gaOptions, fake.inner));
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    expect(file.asked()).toBe(1);
+    analytics.setEnabled(false);
+    await file.arrive();
+    expect(fake.calls).toEqual([]);
+
+    // ...and whatever happens while the switch stays off starts nothing either.
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.flush();
+    settle(fake);
+    expect(fake.calls).toEqual([]);
+    expect(fake.sent).toEqual([]);
+    expect(analytics.recent()).toHaveLength(2);
+  });
+
+  it('GameAnalytics is started once, by the first event after statistics are switched on again, not by the switch', async () => {
+    const fake = fakeGameAnalytics();
+    const file = slowFile('gameanalytics', () => createGameAnalyticsSink(fake.sdk, gaOptions, fake.inner));
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    await file.arrive();
+    analytics.track('map_view', { houses_lit: 2 });
+
+    analytics.setEnabled(true);
+    expect(fake.calls).toEqual([]);
+
+    analytics.track('map_view', { houses_lit: 3 });
+    expect(fake.starts()).toBe(1);
+    settle(fake);
+    // The event that started it is delivered; the two tracked before are not.
+    expect(fake.sent).toEqual(['init', 'session_start', 'map_view 3']);
+
+    analytics.track('map_view', { houses_lit: 4 });
+    fake.tick();
+    expect(fake.starts()).toBe(1);
+    expect(fake.sent).toEqual(['init', 'session_start', 'map_view 3', 'map_view 4']);
+    expect(file.asked()).toBe(1);
+  });
+
+  it('PostHog is not started: `init` never runs for a file that arrives while the switch is off', async () => {
+    const fake = fakePosthog();
+    const file = slowFile('posthog', () => createPosthogSink(fake.client, phOptions));
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    await file.arrive();
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.flush();
+    fake.runTimers();
+    expect(fake.inits()).toBe(0);
+    expect(fake.client.__loaded).toBe(false);
+    expect(fake.captured).toEqual([]);
+    expect(fake.delivered).toEqual([]);
+  });
+
+  it('PostHog is started once, by the first event after statistics are switched on again', async () => {
+    const fake = fakePosthog();
+    const file = slowFile('posthog', () => createPosthogSink(fake.client, phOptions));
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    await file.arrive();
+
+    analytics.setEnabled(true);
+    expect(fake.inits()).toBe(0);
+
+    analytics.track('map_view', { houses_lit: 3 });
+    analytics.track('map_view', { houses_lit: 4 });
+    expect(fake.inits()).toBe(1);
+    expect(fake.delivered.map((event) => event.properties.houses_lit)).toEqual([3, 4]);
+  });
+
+  it('off and on twice while the file loads: started once, with only what was tracked since the last "on"', async () => {
+    const fake = fakeGameAnalytics();
+    const file = slowFile('gameanalytics', () => createGameAnalyticsSink(fake.sdk, gaOptions, fake.inner));
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    analytics.setEnabled(true);
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.setEnabled(false);
+    analytics.setEnabled(true);
+    analytics.track('map_view', { houses_lit: 3 });
+    expect(fake.calls).toEqual([]);
+    expect(file.asked()).toBe(1);
+
+    await file.arrive();
+    expect(fake.starts()).toBe(1);
+    settle(fake);
+    expect(fake.sent).toEqual(['init', 'session_start', 'map_view 3']);
+  });
+
+  it('off, on, off while the file loads: not started, and what was tracked in between is gone for good', async () => {
+    const fake = fakeGameAnalytics();
+    const file = slowFile('gameanalytics', () => createGameAnalyticsSink(fake.sdk, gaOptions, fake.inner));
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    analytics.setEnabled(true);
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.setEnabled(false);
+    await file.arrive();
+    expect(fake.calls).toEqual([]);
+
+    analytics.setEnabled(true);
+    expect(fake.calls).toEqual([]);
+    analytics.track('map_view', { houses_lit: 4 });
+    expect(fake.starts()).toBe(1);
+    settle(fake);
+    expect(fake.sent).toEqual(['init', 'session_start', 'map_view 4']);
+  });
+
+  it('switched off and on again with nothing tracked since: the file that arrives waits for an event', async () => {
+    const fake = fakeGameAnalytics();
+    const file = slowFile('gameanalytics', () => createGameAnalyticsSink(fake.sdk, gaOptions, fake.inner));
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    analytics.setEnabled(true);
+    await file.arrive();
+    // Nothing is started without an event to send.
+    expect(fake.calls).toEqual([]);
+
+    analytics.track('map_view', { houses_lit: 2 });
+    expect(fake.starts()).toBe(1);
+    settle(fake);
+    expect(fake.sent).toEqual(['init', 'session_start', 'map_view 2']);
+  });
+
+  it('under the browser\'s privacy signal the file is never asked for', async () => {
+    const fake = fakeGameAnalytics();
+    const file = slowFile('gameanalytics', () => createGameAnalyticsSink(fake.sdk, gaOptions, fake.inner));
+    const { analytics } = core([file.spec], { privacySignal: true });
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    analytics.setEnabled(true);
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.flush();
+    expect(file.asked()).toBe(0);
+    expect(fake.calls).toEqual([]);
+    expect(analytics.sinks()).toEqual(['local']);
+  });
+
+  it('a file that arrived and was not started hears nothing: no switch, no flush', async () => {
+    const sink = recorder('posthog', true);
+    const file = slowFile('posthog', sink.factory);
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    await file.arrive();
+    analytics.flush();
+    analytics.setEnabled(true);
+    analytics.flush();
+    analytics.setEnabled(false);
+    analytics.setEnabled(true);
+    expect(sink.builds).toBe(0);
+    expect(sink.switches).toEqual([]);
+    expect(sink.flushes).toBe(0);
+
+    // Once built it is a sink like any other.
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.flush();
+    analytics.setEnabled(false);
+    expect(sink.builds).toBe(1);
+    expect(housesLit(sink.events)).toEqual([2]);
+    expect(sink.flushes).toBe(1);
+    expect(sink.switches).toEqual([false]);
+  });
+
+  it('sinks() says where events go right now, in every state of a remote sink', async () => {
+    const sink = recorder('posthog', true);
+    const file = slowFile('posthog', sink.factory);
+    const { analytics } = core([file.spec]);
+
+    // Never asked for.
+    expect(analytics.sinks()).toEqual(['local', 'posthog']);
+    analytics.setEnabled(false);
+    expect(analytics.sinks()).toEqual(['local']);
+    analytics.setEnabled(true);
+
+    // On its way.
+    analytics.track('map_view', { houses_lit: 1 });
+    expect(analytics.sinks()).toEqual(['local', 'posthog']);
+    analytics.setEnabled(false);
+    expect(analytics.sinks()).toEqual(['local']);
+
+    // Arrived, not started.
+    await file.arrive();
+    expect(analytics.sinks()).toEqual(['local']);
+    analytics.setEnabled(true);
+    expect(analytics.sinks()).toEqual(['local', 'posthog']);
+    expect(sink.builds).toBe(0);
+
+    // Built.
+    analytics.track('map_view', { houses_lit: 2 });
+    expect(sink.builds).toBe(1);
+    expect(analytics.sinks()).toEqual(['local', 'posthog']);
+    analytics.setEnabled(false);
+    expect(analytics.sinks()).toEqual(['local']);
+
+    // The build and the browser decide remoteSinks(), never the state of the file.
+    expect(analytics.remoteSinks()).toEqual(['posthog']);
+  });
+
+  it('sinks() drops a sink whose download failed, switched off or on', async () => {
+    const sink = recorder('posthog', true);
+    const file = slowFile('posthog', sink.factory);
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    await file.fail();
+    expect(analytics.sinks()).toEqual(['local']);
+    analytics.setEnabled(true);
+    expect(analytics.sinks()).toEqual(['local']);
+    analytics.track('map_view', { houses_lit: 2 });
+    expect(file.asked()).toBe(1);
+    expect(sink.builds).toBe(0);
+  });
+
+  it('a factory that throws takes its sink out for the visit and never reaches the game', async () => {
+    const good = recorder('good', true);
+    let attempts = 0;
+    const refuses: SinkFactory = () => {
+      attempts++;
+      throw new Error('the SDK refused to start');
+    };
+    const file = slowFile('late', refuses);
+    const atOnce: SinkSpec = { name: 'at-once', remote: true, load: () => refuses };
+    const { analytics } = core([file.spec, atOnce, good.spec]);
+
+    expect(() => analytics.track('map_view', { houses_lit: 1 })).not.toThrow();
+    expect(attempts).toBe(1);
+    expect(analytics.sinks()).toEqual(['local', 'late', 'good']);
+
+    await file.arrive();
+    expect(attempts).toBe(2);
+    expect(analytics.sinks()).toEqual(['local', 'good']);
+
+    expect(() => analytics.track('map_view', { houses_lit: 2 })).not.toThrow();
+    expect(() => analytics.flush()).not.toThrow();
+    expect(() => analytics.setEnabled(false)).not.toThrow();
+    expect(() => analytics.setEnabled(true)).not.toThrow();
+    // Each factory was tried once; a sink that failed is not tried again.
+    expect(attempts).toBe(2);
+    expect(housesLit(good.events)).toEqual([1, 2]);
+    expect(analytics.remoteSinks()).toEqual(['late', 'at-once', 'good']);
+  });
+
+  it('a factory that throws when it is called at last (its file arrived while off) fails the same way', async () => {
+    let attempts = 0;
+    const file = slowFile('late', () => {
+      attempts++;
+      throw new Error('the SDK refused to start');
+    });
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    await file.arrive();
+    expect(attempts).toBe(0);
+
+    analytics.setEnabled(true);
+    expect(attempts).toBe(0);
+    expect(() => analytics.track('map_view', { houses_lit: 2 })).not.toThrow();
+    expect(attempts).toBe(1);
+    expect(analytics.sinks()).toEqual(['local']);
+    analytics.track('map_view', { houses_lit: 3 });
+    expect(attempts).toBe(1);
+    expect(analytics.recent()).toHaveLength(3);
+  });
+});
+
+/**
+ * Found while fixing fixcheck-engine-1, in the same SDK: once GameAnalytics is started, its own
+ * `setEnabledEventSubmission` is only queued, and the queue stands still while the init call is
+ * unanswered. The sink therefore sets the SDK's flag directly, and lets the init call leave at
+ * the moment it is built.
+ */
+describe('GameAnalytics switched off right after it was started', () => {
+  const gaOptions = { gameKey: 'game', secretKey: 'secret', playerId: 'anon-1' };
+  const started = (fake: ReturnType<typeof fakeGameAnalytics>, inner: GameAnalyticsInner = fake.inner): { analytics: Analytics } =>
+    core([{ name: 'gameanalytics', remote: true, load: () => () => createGameAnalyticsSink(fake.sdk, gaOptions, inner) }]);
+
+  it('while the init call is unanswered: no session-start event follows the answer, and the waiting event is dropped', () => {
+    const fake = fakeGameAnalytics();
+    const { analytics } = started(fake);
+    analytics.track('map_view', { houses_lit: 1 });
+    expect(fake.sent).toEqual(['init']);
+
+    analytics.setEnabled(false);
+    fake.answerInit();
+    fake.tick();
+    fake.tick();
+    expect(fake.sent).toEqual(['init']);
+  });
+
+  it('is the fault it repairs: told only through the SDK\'s queue, the session start leaves after the switch went off', () => {
+    const fake = fakeGameAnalytics();
+    const { analytics } = started(fake, { ...fake.inner, setEnabledEventSubmission: () => undefined });
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    const before = fake.sent.length;
+    fake.answerInit();
+    // The first thing to leave after the switch went off.
+    expect(fake.sent.slice(before)).toEqual(['session_start']);
+  });
+
+  it('the init call leaves when the sink is built, not at the SDK\'s next timer tick', () => {
+    const fake = fakeGameAnalytics();
+    const { analytics } = started(fake);
+    analytics.track('map_view', { houses_lit: 1 });
+    expect(fake.sent).toEqual(['init']);
+
+    // Switched off before the SDK's timer has run once: nothing leaves after the switch.
+    analytics.setEnabled(false);
+    fake.tick();
+    fake.answerInit();
+    fake.tick();
+    expect(fake.sent).toEqual(['init']);
+  });
+
+  it('is the fault it repairs: left to the SDK\'s timer, the init call leaves after a switch that follows at once', () => {
+    const fake = fakeGameAnalytics();
+    const { analytics } = started(fake, { ...fake.inner, runQueue: () => undefined });
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    expect(fake.sent).toEqual([]);
+    fake.tick();
+    expect(fake.sent).toEqual(['init']);
+  });
+
+  it('switched on again: later events are sent, and the session goes on', () => {
+    const fake = fakeGameAnalytics();
+    const { analytics } = started(fake);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    fake.answerInit();
+    fake.tick();
+    analytics.track('map_view', { houses_lit: 2 });
+
+    analytics.setEnabled(true);
+    analytics.track('map_view', { houses_lit: 3 });
+    fake.tick();
+    expect(fake.starts()).toBe(1);
+    expect(fake.sent).toEqual(['init', 'map_view 3']);
+  });
+
+  it('relies only on what the installed SDK really does', () => {
+    const sdk = readFileSync('node_modules/gameanalytics/dist/GameAnalytics.esm.js', 'utf8');
+    // The static methods queue; a timer runs the queue every 100 ms; `flush` runs it now.
+    expect(sdk).toMatch(/GameAnalytics\.setEnabledEventSubmission = function \(flag\) \{[\s\S]{0,80}?GAThreading\.performTaskOnGAThread\(/);
+    expect(sdk).toMatch(/GameAnalytics\.initialize = function \(gameKey, gameSecret\) \{[\s\S]{0,200}?GAThreading\.performTaskOnGAThread\(/);
+    expect(sdk).toContain('GAThreading.pumpId = setInterval(GAThreading.run, 100);');
+    expect(sdk).toContain('GAThreading.flush = function () { GAThreading.run(); };');
+    // The queue stands still from the init call until its answer...
+    expect(sdk).toMatch(/GameAnalytics\.newSession = function \(\) \{[\s\S]{0,200}?GAThreading\.held = true;[\s\S]{0,80}?requestInit\(/);
+    expect(sdk).toContain('while (!GAThreading.held && GAThreading.instance.taskQueue.length > 0)');
+    // ...and the answer adds the session start at once, without passing the queue.
+    expect(sdk).toMatch(/GameAnalytics\.startNewSessionCallback = function \(initResponse, initResponseDict\) \{\s*GAThreading\.held = false;[\s\S]*?GAEvents\.addSessionStartEvent\(\);/);
+    // The flag in the state class is set at once, and every send asks for it.
+    expect(sdk).toMatch(/GAState\.setEnabledEventSubmission = function \(flag\) \{\s*GAState\.instance\._isEventSubmissionEnabled = flag;/);
+    expect(sdk).toMatch(/GAEvents\.addSessionStartEvent = function \(\) \{\s*if \(!GAState\.isEventSubmissionEnabled\(\)\) \{\s*return;/);
+    expect(sdk).toMatch(/GAEvents\.processEvents = function \(category, performCleanUp\) \{\s*if \(!GAState\.isEventSubmissionEnabled\(\)\) \{\s*return;/);
+    // Both inner classes are exported with the namespace and declared public.
+    expect(sdk).toContain('state.GAState = GAState;');
+    expect(sdk).toContain('threading.GAThreading = GAThreading;');
+    const declared = readFileSync('node_modules/gameanalytics/dist/GameAnalytics.d.ts', 'utf8');
+    expect(declared).toMatch(/namespace state \{\s*class GAState \{[\s\S]*?\n {12}static setEnabledEventSubmission\(flag: boolean\): void;/);
+    expect(declared).toMatch(/namespace threading \{\s*class GAThreading \{[\s\S]*?\n {12}static flush\(\): void;/);
+    // The file the browser build takes is the one read above.
+    const manifest = JSON.parse(readFileSync('node_modules/gameanalytics/package.json', 'utf8')) as { exports: { '.': { import: string } } };
+    expect(manifest.exports['.'].import).toBe('./dist/GameAnalytics.esm.js');
+  });
+});
+
+describe('the SDK files and the build that fetches them', () => {
+  const calls = (sdk: string, method: string): unknown[][] => sdkFiles.calls.filter((call) => call[0] === sdk && call[1] === method);
+
+  beforeEach(() => {
+    sdkFiles.reset();
+    vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** The game's analytics as a build made with all three keys wires them. */
+  function keyedBuild(): Analytics {
+    vi.stubEnv('VITE_POSTHOG_KEY', 'phc_test');
+    vi.stubEnv('VITE_GA_GAME_KEY', 'game');
+    vi.stubEnv('VITE_GA_SECRET_KEY', 'secret');
+    return createAnalytics({ store: createMemoryStore(), clock: fixedClock(), platform: 'web', playerId: 'anon-1', session: 1 });
+  }
+
+  it('loading the GameAnalytics file starts nothing; its factory starts the SDK', async () => {
+    const factory = await loadGameAnalytics({ gameKey: 'game', secretKey: 'secret', playerId: 'anon-1' });
+    expect(sdkFiles.calls).toEqual([]);
+    const sink = factory();
+    expect(sdkFiles.calls).toEqual([
+      ['gameanalytics', 'setEnabledInfoLog', false],
+      ['gameanalytics', 'configureBuild', `web ${GAME.version}`],
+      ['gameanalytics', 'configureUserId', 'anon-1'],
+      ['gameanalytics', 'initialize', 'game', 'secret'],
+      ['gameanalytics', 'GAThreading.flush'],
+    ]);
+
+    // The switch reaches the flag in the SDK's state class at once, and its queued call too.
+    sdkFiles.calls.length = 0;
+    sink.setEnabled?.(false);
+    expect(sdkFiles.calls).toEqual([
+      ['gameanalytics', 'GAState.setEnabledEventSubmission', false],
+      ['gameanalytics', 'setEnabledEventSubmission', false],
+    ]);
+  });
+
+  it('loading the PostHog file starts nothing; its factory starts the client', async () => {
+    const factory = await loadPosthog({ key: 'phc_test', playerId: 'anon-1' });
+    expect(sdkFiles.calls).toEqual([]);
+    expect(sdkFiles.posthog.__loaded).toBe(false);
+    factory();
+    expect(sdkFiles.calls).toHaveLength(1);
+    expect(sdkFiles.calls[0]?.slice(0, 3)).toEqual(['posthog', 'init', 'phc_test']);
+  });
+
+  it('a keyed build names both services and starts neither before an event', () => {
+    const analytics = keyedBuild();
+    expect(analytics.remoteSinks()).toEqual(['posthog', 'gameanalytics']);
+    expect(analytics.sinks()).toEqual(['local', 'console', 'posthog', 'gameanalytics']);
+    expect(sdkFiles.calls).toEqual([]);
+  });
+
+  it('a keyed build left switched on: both SDKs start when their files arrive and get the waiting event', async () => {
+    const analytics = keyedBuild();
+    analytics.track('map_view', { houses_lit: 1 });
+    // The files are separate chunks, still on their way.
+    expect(sdkFiles.calls).toEqual([]);
+
+    await vi.dynamicImportSettled();
+    expect(calls('posthog', 'init')).toHaveLength(1);
+    expect(calls('gameanalytics', 'initialize')).toEqual([['gameanalytics', 'initialize', 'game', 'secret']]);
+    expect(calls('posthog', 'capture').map((call) => [call[2], (call[3] as { houses_lit: number }).houses_lit])).toEqual([['map_view', 1]]);
+    expect(calls('gameanalytics', 'addDesignEvent').map((call) => call.slice(2, 4))).toEqual([['map_view', 1]]);
+  });
+
+  it('a keyed build switched off while both files are on their way: neither SDK is started when they arrive', async () => {
+    const analytics = keyedBuild();
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    await vi.dynamicImportSettled();
+    expect(sdkFiles.calls).toEqual([]);
+    expect(analytics.sinks()).toEqual(['local', 'console']);
+
+    analytics.setEnabled(true);
+    expect(sdkFiles.calls).toEqual([]);
+
+    // Both start at this event, at once: so both files had arrived, and arriving started nothing.
+    analytics.track('map_view', { houses_lit: 2 });
+    expect(calls('posthog', 'init')).toHaveLength(1);
+    expect(calls('gameanalytics', 'initialize')).toHaveLength(1);
+    expect(calls('posthog', 'capture').map((call) => (call[3] as { houses_lit: number }).houses_lit)).toEqual([2]);
+    expect(calls('gameanalytics', 'addDesignEvent').map((call) => call[3])).toEqual([2]);
+  });
+
+  it('a keyed build under Global Privacy Control names no service and starts nothing', async () => {
+    vi.stubGlobal('navigator', { globalPrivacyControl: true });
+    const analytics = keyedBuild();
+    expect(analytics.remoteSinks()).toEqual([]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setEnabled(false);
+    analytics.setEnabled(true);
+    analytics.track('map_view', { houses_lit: 2 });
+    await vi.dynamicImportSettled();
+    expect(sdkFiles.calls).toEqual([]);
+    expect(analytics.sinks()).toEqual(['local', 'console']);
   });
 });

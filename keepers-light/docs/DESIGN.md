@@ -75,9 +75,14 @@ always free.").
 **Mechanics over time (decided here).** The daily puzzle is identical for everyone, so mechanics
 arrive by calendar: nights 1-7 base rules, mirrors from night 8, fog from night 15, bridges from
 night 22, each debuting on a Monday on a small board built around it. From night 29 any mix can
-appear, more of them later in the week. A player who joins later simply meets a mechanic the first
-time it is on their board; that moment is their "discovery" (section 6). Night Watch uses only
-mechanics the player has already discovered.
+appear, more of them later in the week. A player who is there on a mechanic's first night meets
+it on that small board. A player who joins later is paced; the puzzle is never changed for them:
+before a daily puzzle that carries a mechanic they have not met, they first get that mechanic's
+**lesson**, the small island it first appeared on (the daily puzzle of `GAME.mechanicDebutNight`),
+one lesson per unmet mechanic in the order the mechanics were introduced, and then tonight's
+puzzle (section 6, Lessons). The first time a mechanic is on a player's board, on its own night,
+on a lesson or anywhere else, is their "discovery" (section 6). Night Watch uses only mechanics
+the player has already discovered.
 
 **Story pacing (decided here).** Journal pages and houses are personal and in order: your Nth lit
 daily opens page N and lights house N, whatever the calendar says. Nobody reads the mystery out of
@@ -178,14 +183,15 @@ previous one is lit, with no sheet in between.
 
 Events: `ftue_step_1` board 1 on screen, `ftue_step_2` first move, `ftue_step_3..5` boards 1-3 lit.
 Then the **prologue sheet**: the journal's Prologue ("The last lantern went out at three in the
-morning. The keeper did not return...") with **One more night** (start tonight's puzzle, or the
-friend's challenge the game was opened with) and **Continue tomorrow** (close; tonight's board waits
+morning. The keeper did not return...") with **One more night** (start tonight's puzzle, after the
+lessons it calls for, or the friend's challenge the game was opened with) and **Continue tomorrow** (close; tonight's board waits
 untouched, no nagging). If `ftue.enabled` is false the boards are skipped and the prologue is
-simply present in the journal.
+simply present in the journal; the first board is then tonight's puzzle, or the lesson it calls for.
 The first night is over when this sheet is answered or closed. A page reloaded before that opens
 on the lit third board with the sheet over it, and `ftue_step_5` is not sent again.
 
-**Tonight.** Load night `n` (restoring an unfinished line). For every mechanic on the board the
+**Tonight.** Load night `n` (restoring an unfinished line), or first the lesson it calls for
+(Lessons, below). For every mechanic on the board the
 player has not met: a **discovery sheet** first (the keeper's note, the rule in one sentence), the
 `discovery` event, and a highlight on those tiles. Controls: Undo, Restart, Hint. A refused move
 gives a specific bump on the board and a one-line caption (mirror, bridge, fog); a stuck line makes
@@ -193,6 +199,27 @@ Undo glow. No running clock is ever shown **(decided here: calm over pressure)**
 With a keyboard: arrow keys and WASD steer the line wherever focus is, except in a text field, a
 time field, a select, or a control that uses arrow keys itself; Z or Backspace steps back, R
 restarts, H hints (not while a sheet is open).
+
+**Lessons (for a player who joined late).** Whenever tonight's puzzle is about to be shown, and it
+is not lit and no line of it is in progress (a line longer than the keeper), every mechanic on it
+that the player has not met and that first appeared on an earlier night gets its lesson first: the
+small island of that mechanic's first night, after its discovery sheet. One lesson per mechanic,
+in the order mirrors, fog, bridges. A lesson is played in the Tonight tab. The header reads "A
+small island first · Mirrors"; before the first move one calm line stands under the board ("This
+small island is for trying mirrors. Tonight's puzzle follows."); the controls are Undo, Restart,
+Hint and a quiet **Skip to tonight's puzzle**. When it is lit there is the usual celebration and
+nothing else: no sheet, no result, no house, no journal page, no streak, no "Nights lit". The next
+lesson, or tonight's puzzle, glides in. A lesson is not a daily puzzle: it counts as play time,
+and nothing else of it is saved but the discovery. Its line is not kept, so a page reloaded during
+a lesson asks the question again: a mechanic whose sheet was confirmed is met and its lesson is
+not given twice. **Skip to tonight's puzzle** leaves this lesson and every lesson still to come:
+the discovery sheets of the mechanics not yet met are shown before tonight's puzzle, as always,
+and no lesson is offered again in this session (a later visit offers the small islands again to a
+player who has still not met the mechanic). A lesson is given only when the board of the
+mechanic's first night really carries it; otherwise tonight's puzzle explains the mechanic with
+its sheet. On a mechanic's own first night the daily puzzle is the lesson, as for everyone. The
+first night, Night Watch and a friend's challenge are never preceded by a lesson. The
+harder-island line of section 4 still shows under tonight's puzzle after the lessons.
 
 When the last tile is covered: record the result, update the streak, open the next page, light
 the next house, grant milestone glass, fire `level_complete` and `daily_complete`; after the
@@ -208,6 +235,8 @@ the reminder offer (section 8) if eligible, else the monthly wellbeing question 
 
 A night that rolls over while a line is in progress may still be finished and counts for its own
 night; an untouched or finished board is replaced by the new night with a short toast.
+A lesson belongs to no night: a new night that begins while one is on screen leaves it there with
+the same short toast, and the puzzle that follows it is the one of the night it then is.
 The night is read from the clock at the moment a daily is completed, so a puzzle finished just
 after 00:00 UTC gets the late sheet (**On to tonight**) and no second message. A clock that moves
 back is not a new night: the board of the night it now is comes without a toast, nothing is
@@ -259,7 +288,16 @@ solves it. (A board that was only shown has not been started: both play tabs alw
 so "shown" would count boards the player never meant to play.)
 `level_complete`: on the last tile. `level_abandon`: a started, unfinished level is skipped, replaced
 by a new night, or left when the session ends (once per level per session). `restart`: Restart
-pressed with a line longer than the keeper. `hint_used`: each hint. `session_end`: page hidden or
+pressed with a line longer than the keeper. `hint_used`: each hint.
+A lesson (section 6) reports as a level of its own: `level_start`, `level_complete`,
+`level_abandon`, `restart` and `hint_used` carry `mode: 'lesson'` and `id: 'lesson-<mechanic>'`
+(`lesson-mirror`, `lesson-fog`, `lesson-bridge`) with the grade of the small island. Its
+`discovery` carries `mode: 'lesson'` and is sent once per mechanic per player, when the note is
+confirmed. A lesson that was begun is abandoned as `skipped` (**Skip to tonight's puzzle**) or
+`session_end`, never `left`: a new night does not replace it. It sends no `daily_complete`, no
+`done_for_today_shown` and no streak event. On a portal a lesson is a board like any other:
+`gameplayStart` on its first move, `gameplayStop` when it is lit, skipped or under a sheet.
+`session_end`: page hidden or
 closed; flush sinks. `settings_change`: one per changed setting, including the reminder switch and
 the lamp glass; a calendar entry switches nothing on and sends none; the statistics switch is
 applied before its own change is reported, so "off" stays on the device and "on" is the first
@@ -447,6 +485,13 @@ with a ring; a small chevron shows the forced exit on a mirror or bridge.
 
 **Renderer.** WebGL where the browser has it. Without it the engine draws on a 2D canvas and the
 game plays the same; the sea is then plain, with no swell.
+
+**What a screen reader hears.** The caption under the board is `PlayVM.caption`:
+`{ text, tone, spoken, said }`. `spoken` marks the captions a screen reader must hear (every
+refused move with words, a stuck line, a hint's words). `said` is a serial that rises each time
+the app answers with a refusal or a hint, also when the words are the same as last time; the
+interface says the same words again when `said` has risen since the state it last drew. It never
+falls during a page's life and is not saved.
 
 ## 10. Testing
 

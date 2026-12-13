@@ -6,15 +6,17 @@
  *
  * The file names every third-party package whose code or font data is part of any of the three
  * builds, with its version, its licence and the full notice text, all read from node_modules. It
- * also carries the notices of code that those packages include from elsewhere and name only in a
- * comment of their bundled file (minifying drops the comment, so the notice has to travel here).
+ * also carries the notices of code that those packages include from elsewhere: whole libraries
+ * inside a package's bundled file, and pieces named only in a comment of that file (minifying
+ * drops the comment, so the notice has to travel here). No notice text is written in this script.
  *
  * The list was taken from the builds themselves (the packages named in the source maps of the
  * web, CrazyGames and preview builds, and in the source maps the pre-built packages ship). When
  * a dependency is added or upgraded, check it the same way and update PACKAGES and INCLUDED.
  * The output depends on node_modules alone: sorted, no dates, so it can be compared in a test
- * (tests/unit/services/licences.test.ts runs --check).
+ * (tests/unit/services/licences.test.ts runs --check, and tests the guard on made-up files).
  */
+import { realpathSync } from 'node:fs';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,33 +50,97 @@ const PACKAGES = [
 ];
 
 /**
- * Bundled files that include code from elsewhere. Every line of such a file that looks like a
- * copyright notice must be the package's own or belong to one of the notices listed, so a
- * notice that appears with an upgrade stops this script instead of going unnoticed.
- * marker: a text inside the notice's comment; the whole comment is copied.
+ * Bundled files that include code from elsewhere, and what accounts for every attribution in
+ * them. `firstUnlistedNotice` stops this script at a line it cannot account for, so a library or
+ * a notice that arrives with an upgrade is looked at by a person instead of going unnoticed.
+ *
+ * file: the package's file that the game's bundler takes in.
+ * own: the holders the package names in the "@copyright" line of its own file headers. A comment
+ *   whose every @copyright line names one of them is the package's own work, whoever its @author
+ *   lines credit: it is covered by the package's notice in PACKAGES.
+ * notices: code from elsewhere, each with the notice the package ships for it.
+ *   marker: a text inside the notice's comment; the whole comment is copied.
+ *   file: where that comment is, when the bundled file does not carry it (a licence file that the
+ *     package's own bundler leaves out) or carries a copy of it. Default: the bundled file.
+ *   version: for a whole library, a pattern for the place where the BUNDLED file states the
+ *     library's version. It is printed, and it proves that the library is still in the bundle.
+ * credits: comments with an attribution tag that are neither the package's own nor a notice, each
+ *   with the reason it needs none. A comment passes only if it is word for word the `text`.
  */
 const INCLUDED = [
   {
     inside: 'phaser',
     file: 'dist/phaser.esm.js',
+    // Older headers say Photon Storm Ltd., the name Phaser was published under (those headers
+    // link to github.com/photonstorm/phaser). Some of Phaser's own headers also credit the author
+    // of code a file is based on (base64-arraybuffer, a stable sort, an R-tree, in three files):
+    // Phaser states its own copyright over those files and ships no other notice for them, so
+    // there is no text this script could copy.
+    own: ['Phaser Studio Inc.', 'Photon Storm Ltd.'],
     notices: [
       { title: 'Earcut', marker: 'Copyright (c) 2016, Mapbox' },
       { title: 'Simplify.js', marker: 'Copyright (c) 2017, Vladimir Agafonkin' },
       { title: 'psrdnoise', marker: 'Copyright (c) 2021 Stefan Gustavson and Ian McEwan' },
+      {
+        // The physics engine. Phaser's bundle holds the whole library and not its licence file.
+        title: 'Matter.js',
+        marker: 'Copyright (c) Liam Brummitt and contributors',
+        file: 'src/physics/matter-js/lib/license.js',
+        version: /\bMatter\.version = '(\d+\.\d+\.\d+)';/,
+      },
       { title: 'javascript-algorithms (in Matter.js)', marker: 'Copyright (c) Minko Gechev' },
       { title: 'SVG path conversion (in Matter.js)', marker: 'Copyright (c) Gavin Kistner' },
       { title: 'Polygon convexity test (in Matter.js)', marker: 'Copyright (c) Paul Bourke' },
+      {
+        // Matter.js's helper for concave shapes: one file, headed by an author and a licence, with
+        // its version in the line comment that follows. The package ships no fuller text for it.
+        title: 'poly-decomp',
+        marker: '@author       Stefan Hedman <schteppe@gmail.com>',
+        file: 'src/physics/matter-js/poly-decomp/index.js',
+        version: /\/\/\s+v(\d+\.\d+\.\d+)\s+module\.exports = \{\s+decomp: polygonDecomp,/,
+      },
+      // Two files of Phaser itself whose header names another copyright holder.
+      { title: 'Phaser.Math.Median', marker: '@copyright    2021 RoboWhale' },
+      { title: 'PhysicsEditor parser (in Phaser\'s Matter.js physics)', marker: '@copyright    2018 CodeAndWeb GmbH' },
+    ],
+    credits: [
+      {
+        why: "Phaser's heading for its adaptation of Simplify.js. The notice itself is the comment that follows it, listed above.",
+        text: '@author       Richard Davey <rich@phaser.io>\n@author       Vladimir Agafonkin\n@see          Based on Simplify.js mourner.github.io/simplify-js',
+      },
+      {
+        why: "A thank-you for a four-line byte-order check inside Phaser's own file (device/OS). No licence is named and there is nothing to copy.",
+        text: 'Check Little or Big Endian system.\n@author Matt DesLauriers (@mattdesl)',
+      },
+      {
+        why: "The same author, for a one-line test inside Phaser's own file (device/CanvasFeatures).",
+        text: ' Test to see if ImageData uses CanvasPixelArray or Uint8ClampedArray.\n @author Matt DesLauriers (@mattdesl)',
+      },
     ],
   },
   {
     inside: 'gameanalytics',
     file: 'dist/GameAnalytics.esm.js',
+    own: [],
     notices: [{ title: 'CryptoJS', marker: 'CryptoJS v3.1.2' }],
+    credits: [],
+  },
+  {
+    // Minified to one line with every comment removed: nothing to list today. It is named here so
+    // that a notice a later version keeps in the file (a "/*! @license" comment) stops the script.
+    inside: 'posthog-js',
+    file: 'dist/module.slim.no-external.js',
+    own: [],
+    notices: [],
+    credits: [],
   },
 ];
 
 /** A line that states a copyright in running text: "Copyright (c) ..." or "(c) 2009-2013 by ...". */
 const COPYRIGHT_LINE = /copyright \(c\)|\(c\) \d{4}/i;
+
+/** A tag of a header comment that attributes code: who wrote it, whose it is, under which licence. */
+const ATTRIBUTION_TAG = /@(license|author|copyright)\b/i;
 
 const RULE = '='.repeat(78);
 const THIN_RULE = '-'.repeat(78);
@@ -149,36 +215,109 @@ function commentText(lines, range) {
   return tidy(body.join('\n'));
 }
 
+const toLines = (text) => text.replace(/\r\n?/g, '\n').split('\n');
+
+/** Every line of every comment that holds one of the markers. */
+function coveredLines(lines, markers) {
+  const covered = new Set();
+  lines.forEach((line, index) => {
+    if (!markers.some((marker) => line.includes(marker))) return;
+    const range = commentAround(lines, index);
+    if (range) for (let i = range.first; i <= range.last; i++) covered.add(i);
+  });
+  return covered;
+}
+
+/** The comment states a copyright, and every copyright it states is one of the package's own holders. */
+function isOwnComment(text, own) {
+  const holders = text
+    .split('\n')
+    .map((line) => /^@copyright\s+[\d\s,-]*(.*)$/i.exec(line.trim()))
+    .filter((match) => match !== null)
+    .map((match) => match[1].trim());
+  return holders.length > 0 && holders.every((holder) => own.includes(holder));
+}
+
+/**
+ * The guard on a bundled file. Returns the first line that attributes code to someone and is
+ * not accounted for, as { line (counted from 1), text }, or null when there is none.
+ *
+ * Two kinds of line are looked at: a copyright stated in running text, and an @license, @author
+ * or @copyright tag. Such a line is accounted for when
+ *   - it lies in a comment that holds one of `markers` (a listed notice), or
+ *   - (a tag only) its comment is the package's own, see `own` in INCLUDED, or
+ *   - (a tag only) its comment is word for word one of `credits`.
+ * A tag outside any comment is never accounted for.
+ */
+export function firstUnlistedNotice(source, { markers = [], own = [], credits = [] } = {}) {
+  const lines = toLines(source);
+  const covered = coveredLines(lines, markers);
+  for (let index = 0; index < lines.length; index++) {
+    if (covered.has(index)) continue;
+    const line = lines[index];
+    if (!COPYRIGHT_LINE.test(line)) {
+      if (!ATTRIBUTION_TAG.test(line)) continue;
+      const range = commentAround(lines, index);
+      const text = range ? commentText(lines, range) : null;
+      if (text !== null && (isOwnComment(text, own) || credits.includes(text))) continue;
+    }
+    return { line: index + 1, text: line.trim().slice(0, 120) };
+  }
+  return null;
+}
+
+async function readPackageFile(name, file) {
+  try {
+    return await readFile(join(ROOT, 'node_modules', name, file), 'utf8');
+  } catch {
+    throw new LicenceError(`${name}/${file} cannot be read.`);
+  }
+}
+
+/** One notice of INCLUDED: found in its file, copied, and for a library given its version. */
+async function readNotice(group, owner, notice, bundle) {
+  const file = notice.file ?? group.file;
+  const lines = toLines(notice.file ? await readPackageFile(group.inside, notice.file) : bundle);
+  const at = lines.findIndex((line) => line.includes(notice.marker));
+  const range = at < 0 ? null : commentAround(lines, at);
+  if (!range) throw new LicenceError(`The notice "${notice.marker}" is no longer in a comment of ${group.inside}/${file}.`);
+
+  let title = notice.title;
+  if (notice.version) {
+    const stated = notice.version.exec(bundle);
+    if (!stated) {
+      throw new LicenceError(`${group.inside}/${group.file} no longer states the version of ${notice.title} where it did (${notice.version}). Is it still in the bundle?`);
+    }
+    title = `${notice.title} ${stated[1]}`;
+  }
+  const where = notice.file ? `named in a comment of its file ${notice.file}` : 'named in a comment of its bundled file';
+  return { title, inside: `${owner.name} ${owner.version}`, where, text: commentText(lines, range) };
+}
+
 async function readIncluded(group, packages) {
   const owner = packages.find((entry) => entry.name === group.inside);
   if (!owner) throw new LicenceError(`${group.inside} (which includes other code) is not in PACKAGES.`);
-  const path = join(ROOT, 'node_modules', group.inside, group.file);
-  let lines;
-  try {
-    lines = (await readFile(path, 'utf8')).replace(/\r\n?/g, '\n').split('\n');
-  } catch {
-    throw new LicenceError(`${group.inside}/${group.file} cannot be read.`);
+  const bundle = await readPackageFile(group.inside, group.file);
+  const found = await Promise.all(group.notices.map((notice) => readNotice(group, owner, notice, bundle)));
+
+  const lines = toLines(bundle);
+  for (const credit of group.credits) {
+    const head = credit.text.split('\n')[0].trim();
+    const present = lines.some((line, index) => {
+      if (!line.includes(head)) return false;
+      const range = commentAround(lines, index);
+      return range !== null && commentText(lines, range) === credit.text;
+    });
+    if (!present) throw new LicenceError(`A comment listed under credits is no longer in ${group.inside}/${group.file}; take it out of INCLUDED:\n  ${head}`);
   }
 
-  const covered = new Set();
-  const found = group.notices.map((notice) => {
-    const at = lines.findIndex((line) => line.includes(notice.marker));
-    const range = at < 0 ? null : commentAround(lines, at);
-    if (!range) throw new LicenceError(`The notice "${notice.marker}" is no longer in a comment of ${group.inside}/${group.file}.`);
-    // The same notice may head several parts of the file: every copy counts as covered.
-    lines.forEach((line, index) => {
-      if (!line.includes(notice.marker)) return;
-      const copy = commentAround(lines, index);
-      if (copy) for (let i = copy.first; i <= copy.last; i++) covered.add(i);
-    });
-    return { title: notice.title, inside: `${owner.name} ${owner.version}`, text: commentText(lines, range) };
+  const unlisted = firstUnlistedNotice(bundle, {
+    markers: group.notices.map((notice) => notice.marker),
+    own: group.own,
+    credits: group.credits.map((credit) => credit.text),
   });
-
-  const unknown = lines.findIndex((line, index) => COPYRIGHT_LINE.test(line) && !covered.has(index));
-  if (unknown >= 0) {
-    throw new LicenceError(
-      `${group.inside}/${group.file} line ${unknown + 1} states a copyright that INCLUDED does not list:\n  ${lines[unknown].trim().slice(0, 120)}`,
-    );
+  if (unlisted) {
+    throw new LicenceError(`${group.inside}/${group.file} line ${unlisted.line} attributes code to someone INCLUDED does not account for:\n  ${unlisted.text}`);
   }
   return found;
 }
@@ -204,6 +343,10 @@ function render(packages, included) {
     'A package "built into" another one arrives inside that package\'s bundled file. The version',
     'printed for it is the one installed beside it when this file was made; its notice is the same.',
     '',
+    'Code "inside" a package is code from elsewhere that the package\'s bundled file contains. It',
+    'is listed with the notice the package ships for it. Where that is only a few lines naming',
+    'an author and a licence, the package ships no fuller text.',
+    '',
     'Generated by scripts/gen-licences.mjs from the installed packages. Do not edit by hand.',
     '',
     'Contents',
@@ -218,7 +361,7 @@ function render(packages, included) {
     out.push(THIN_RULE, '', members[0].text);
   }
   for (const notice of included) {
-    out.push('', RULE, notice.title, `  Code inside ${notice.inside}, named in a comment of its bundled file.`, THIN_RULE, '', notice.text);
+    out.push('', RULE, notice.title, `  Code inside ${notice.inside}, ${notice.where}.`, THIN_RULE, '', notice.text);
   }
   return out.join('\n') + '\n';
 }
@@ -253,4 +396,5 @@ async function main() {
   return 1;
 }
 
-process.exitCode = await main();
+// Run as a script. A test that imports this file for `firstUnlistedNotice` writes nothing.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main();

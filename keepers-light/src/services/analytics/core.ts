@@ -10,9 +10,16 @@ import type { Analytics, Clock, KeyValueStore } from '../../contracts/services';
  * Two kinds of sink exist. Local sinks (the ring buffer, the development console) stay on this
  * device and always run. Remote sinks send data elsewhere: they run only while the player's
  * "anonymous statistics" setting is on AND the browser sends no privacy signal (Global Privacy
- * Control or Do Not Track). A remote sink's SDK is not even loaded until both hold, and a sink
- * that is loaded is told the moment either stops holding: its `setEnabled(false)` must leave
- * nothing waiting to be sent.
+ * Control or Do Not Track). While either fails, a remote sink is **allowed** nothing:
+ *
+ * - Its SDK file is not asked for until an event is tracked while it is allowed.
+ * - Loading the file starts nothing: `load()` hands over a factory, and the factory (which starts
+ *   the SDK) is called only for an event that is being handed over at a moment when the sink is
+ *   allowed. An SDK that starts reports the visit by itself, so a file that arrives after the
+ *   switch went off is kept and not started; it is started by the first event after statistics
+ *   are switched on again, never by the switch itself.
+ * - A sink that is built is told the moment the setting changes: its `setEnabled(false)` must
+ *   leave nothing waiting to be sent.
  */
 
 export type AnalyticsContext = Record<string, string | number | boolean>;
@@ -28,12 +35,22 @@ export interface AnalyticsSink {
   setEnabled?(on: boolean): void;
 }
 
+/**
+ * Builds a sink and starts whatever it wraps (an SDK's `init`). Called at most once, and for a
+ * remote sink only at a moment when it is allowed.
+ */
+export type SinkFactory = () => AnalyticsSink;
+
 export interface SinkSpec {
   name: string;
   /** Remote sinks obey setEnabled(false) and the browser's privacy signal. */
   remote: boolean;
-  /** Called at most once, the first time the sink is needed. May resolve later (a lazy SDK). */
-  load(): AnalyticsSink | Promise<AnalyticsSink>;
+  /**
+   * Fetches what the sink needs (a lazy SDK file) and hands over its factory. Called at most
+   * once, the first time an event is due to the sink. Must start nothing and send nothing: by the
+   * time a file arrives the player may have switched statistics off.
+   */
+  load(): SinkFactory | Promise<SinkFactory>;
 }
 
 export interface AnalyticsCoreDeps {
@@ -54,8 +71,15 @@ export const PENDING_CAPACITY = 100;
 
 interface Slot {
   spec: SinkSpec;
-  state: 'idle' | 'loading' | 'ready' | 'failed';
+  /**
+   * idle: the file was never asked for. loading: asked for, not here yet. loaded: the file is
+   * here (`factory`) and nothing is started. ready: the sink is built (`sink`). failed: the load
+   * or the factory threw; the sink is out for the visit.
+   */
+  state: 'idle' | 'loading' | 'loaded' | 'ready' | 'failed';
+  factory: SinkFactory | null;
   sink: AnalyticsSink | null;
+  /** Events tracked while the file is on its way. */
   pending: Array<{ event: LoggedEvent; context: AnalyticsContext }>;
 }
 
@@ -81,8 +105,8 @@ export function readEventLog(store: KeyValueStore): LoggedEvent[] {
   }
 }
 
-function isThenable(value: AnalyticsSink | Promise<AnalyticsSink>): value is Promise<AnalyticsSink> {
-  return typeof (value as Promise<AnalyticsSink>).then === 'function';
+function isThenable(value: SinkFactory | Promise<SinkFactory>): value is Promise<SinkFactory> {
+  return typeof (value as Promise<SinkFactory>).then === 'function';
 }
 
 export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
@@ -92,7 +116,7 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
   let ringDirty = false;
   let enabled = deps.enabled ?? true;
   let context: AnalyticsContext = {};
-  const slots: Slot[] = deps.sinks.map((spec) => ({ spec, state: 'idle', sink: null, pending: [] }));
+  const slots: Slot[] = deps.sinks.map((spec) => ({ spec, state: 'idle', factory: null, sink: null, pending: [] }));
 
   const allowed = (slot: Slot): boolean => !slot.spec.remote || (enabled && !deps.privacySignal);
 
@@ -104,21 +128,42 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
     }
   }
 
-  function ready(slot: Slot, sink: AnalyticsSink): void {
-    slot.sink = sink;
-    slot.state = 'ready';
-    const waiting = slot.pending;
-    slot.pending = [];
-    if (!allowed(slot)) {
-      guarded(() => sink.setEnabled?.(false));
-      return;
-    }
-    for (const item of waiting) guarded(() => sink.event(item.event, item.context));
-  }
-
   function fail(slot: Slot): void {
     slot.state = 'failed';
+    slot.factory = null;
     slot.pending = [];
+  }
+
+  /**
+   * Hands one event to the slot's sink, building the sink first if its file is here and it was
+   * never built. The only place a factory is called, and callers come here only while the slot
+   * is allowed: a remote sink is never started at a moment when it may not send.
+   */
+  function deliver(slot: Slot, event: LoggedEvent, eventContext: AnalyticsContext): void {
+    const factory = slot.factory;
+    if (slot.state === 'loaded' && factory) {
+      slot.factory = null;
+      try {
+        slot.sink = factory();
+        slot.state = 'ready';
+      } catch {
+        fail(slot);
+      }
+    }
+    const sink = slot.sink;
+    if (sink) guarded(() => sink.event(event, eventContext));
+  }
+
+  /** The slot's file is here. Nothing is started unless an event is waiting and may be sent. */
+  function arrived(slot: Slot, factory: SinkFactory): void {
+    slot.factory = factory;
+    slot.state = 'loaded';
+    const waiting = slot.pending;
+    slot.pending = [];
+    // Switched off while the file was on its way: the factory is kept, and the next event after
+    // statistics are switched on again builds the sink. (`waiting` is empty then: see setEnabled.)
+    if (!allowed(slot)) return;
+    for (const item of waiting) deliver(slot, item.event, item.context);
   }
 
   function ensureLoaded(slot: Slot): void {
@@ -128,11 +173,11 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
       const loaded = slot.spec.load();
       if (isThenable(loaded)) {
         loaded.then(
-          (sink) => ready(slot, sink),
+          (factory) => arrived(slot, factory),
           () => fail(slot),
         );
       } else {
-        ready(slot, loaded);
+        arrived(slot, loaded);
       }
     } catch {
       fail(slot);
@@ -142,12 +187,11 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
   function forward(slot: Slot, event: LoggedEvent): void {
     if (!allowed(slot)) return;
     ensureLoaded(slot);
-    const sink = slot.sink;
-    if (slot.state === 'ready' && sink) {
-      guarded(() => sink.event(event, context));
-    } else if (slot.state === 'loading') {
+    if (slot.state === 'loading') {
       slot.pending.push({ event, context });
       if (slot.pending.length > PENDING_CAPACITY) slot.pending.shift();
+    } else {
+      deliver(slot, event, context);
     }
   }
 
@@ -171,6 +215,8 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
       for (const slot of slots) {
         if (!slot.spec.remote) continue;
         if (!on) slot.pending = [];
+        // Only a sink that is built has anything to be told. One whose file is still on its way,
+        // or here and not started, hears nothing: switching on starts no SDK, the next event does.
         const sink = slot.sink;
         // Under the privacy signal a remote sink stays off whatever the setting says.
         if (sink && !deps.privacySignal) guarded(() => sink.setEnabled?.(on));

@@ -6,7 +6,8 @@ import type { SinkSpec } from './core';
  * The game's analytics, wired from build-time variables. With no keys set (the default, and every
  * build in this repository) there is no remote sink at all: events fill the local ring buffer and,
  * in development, the console. The SDK of a remote sink is a separate chunk that is fetched only
- * when its keys are set, statistics are on and the browser sends no privacy signal.
+ * when its keys are set, statistics are on and the browser sends no privacy signal; fetching it
+ * starts nothing (see `SinkSpec.load` in ./core).
  */
 
 export interface AnalyticsDeps {
@@ -41,7 +42,7 @@ export function privacySignal(source?: PrivacySignals): boolean {
 const consoleSink: SinkSpec = {
   name: 'console',
   remote: false,
-  load: () => ({
+  load: () => () => ({
     event(event, context): void {
       console.debug(`[analytics] ${event.name}`, event.props, context);
     },
@@ -58,7 +59,7 @@ export function createAnalytics(deps: AnalyticsDeps): Analytics {
     sinks.push({
       name: 'posthog',
       remote: true,
-      load: async () => (await import('./posthog')).loadPosthogSink({ key: posthogKey, host, playerId: deps.playerId }),
+      load: async () => (await import('./posthog')).loadPosthog({ key: posthogKey, host, playerId: deps.playerId }),
     });
   }
 
@@ -68,7 +69,7 @@ export function createAnalytics(deps: AnalyticsDeps): Analytics {
     sinks.push({
       name: 'gameanalytics',
       remote: true,
-      load: async () => (await import('./gameanalytics')).loadGameAnalyticsSink({ gameKey, secretKey, playerId: deps.playerId }),
+      load: async () => (await import('./gameanalytics')).loadGameAnalytics({ gameKey, secretKey, playerId: deps.playerId }),
     });
   }
 

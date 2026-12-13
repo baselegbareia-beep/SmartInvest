@@ -1,6 +1,6 @@
 import { GAME } from '../../config/game';
 import type { EventName, EventProps, LoggedEvent } from '../../contracts/events';
-import type { AnalyticsContext, AnalyticsSink } from './core';
+import type { AnalyticsContext, AnalyticsSink, SinkFactory } from './core';
 
 /**
  * GameAnalytics. Level events become progression events (Start / Complete / Fail with the mode
@@ -30,6 +30,19 @@ export interface GameAnalyticsLike {
   /** Ends the SDK's session and sends what is queued. */
   onStop?(): void;
   onResume?(): void;
+}
+
+/**
+ * Two calls into classes inside the SDK (both public in its type declarations). The methods of
+ * `GameAnalyticsLike` only queue what they are asked. The SDK runs that queue every 100 ms and
+ * lets it stand still while its init call is unanswered, which takes as long as the connection
+ * takes: a switch that has to wait in it comes after whatever the SDK sends in between.
+ */
+export interface GameAnalyticsInner {
+  /** `state.GAState.setEnabledEventSubmission`: the flag every send checks, set at once. */
+  setEnabledEventSubmission(on: boolean): void;
+  /** `threading.GAThreading.flush`: runs what is queued now instead of at the next 100 ms. */
+  runQueue(): void;
 }
 
 /** gameanalytics.EGAProgressionStatus */
@@ -152,11 +165,29 @@ export function gaCustomFields(event: LoggedEvent, context: Readonly<AnalyticsCo
   return fields;
 }
 
-export function createGameAnalyticsSink(sdk: GameAnalyticsLike, options: { gameKey: string; secretKey: string; playerId: string }): AnalyticsSink {
+export interface GameAnalyticsOptions {
+  gameKey: string;
+  secretKey: string;
+  playerId: string;
+}
+
+/**
+ * Starts the SDK (`initialize`) and wraps it. A started SDK reports by itself: its init call
+ * leaves here, and a session-start event follows the answer. So the analytics core calls this
+ * only at a moment when statistics may be sent, and what follows keeps "off" final from then on.
+ */
+export function createGameAnalyticsSink(sdk: GameAnalyticsLike, options: GameAnalyticsOptions, inner: GameAnalyticsInner): AnalyticsSink {
   sdk.setEnabledInfoLog?.(false);
   sdk.configureBuild(`web ${GAME.version}`);
   sdk.configureUserId(options.playerId);
   sdk.initialize(options.gameKey, options.secretKey);
+  // The init call leaves now, while statistics are on, and not up to 100 ms later, when they may
+  // have been switched off again.
+  try {
+    inner.runQueue();
+  } catch {
+    /* the SDK's own timer runs the queue */
+  }
   // flush() stops the SDK's session (that is how it sends at once); the next event resumes it.
   let stopped = false;
 
@@ -177,14 +208,31 @@ export function createGameAnalyticsSink(sdk: GameAnalyticsLike, options: { gameK
       sdk.onStop?.();
     },
     setEnabled(on): void {
-      sdk.setEnabledEventSubmission?.(on);
+      // The flag itself first: with it down, the session-start event that follows the init
+      // call's answer is not sent, nor anything queued or stored. The SDK's own call is kept as
+      // well; it says the same once the queue reaches it, and is all there is if the inner class
+      // should ever be missing.
+      try {
+        inner.setEnabledEventSubmission(on);
+      } finally {
+        sdk.setEnabledEventSubmission?.(on);
+      }
     },
   };
 }
 
-export async function loadGameAnalyticsSink(options: { gameKey: string; secretKey: string; playerId: string }): Promise<AnalyticsSink> {
-  const module = await import('gameanalytics');
+/**
+ * Fetches the SDK's file and hands over the factory that starts it. The file alone sends nothing:
+ * it sets the SDK up, and the SDK makes no request before `initialize`, which is in the factory.
+ */
+export async function loadGameAnalytics(options: GameAnalyticsOptions): Promise<SinkFactory> {
+  const { gameanalytics: ga } = await import('gameanalytics');
   // The SDK's class of static methods lives in the exported namespace (the default export is its
   // command-queue function, whatever the type declarations say).
-  return createGameAnalyticsSink(module.gameanalytics.GameAnalytics as unknown as GameAnalyticsLike, options);
+  const sdk = ga.GameAnalytics as unknown as GameAnalyticsLike;
+  const inner: GameAnalyticsInner = {
+    setEnabledEventSubmission: (on) => ga.state.GAState.setEnabledEventSubmission(on),
+    runQueue: () => ga.threading.GAThreading.flush(),
+  };
+  return () => createGameAnalyticsSink(sdk, options, inner);
 }

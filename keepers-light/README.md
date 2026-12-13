@@ -73,6 +73,12 @@ Night 1 is the UTC day of `GAME.launchEpochUtcMs` in `src/config/game.ts`, which
 `src/data/dailies.json` holds the pre-generated puzzles of nights 1 to 400, so every player gets
 the same board whatever version they run.
 
+Mirrors arrive on night 8, fog on night 15 and bridges on night 22 (`GAME.mechanicDebutNight`),
+each on a small island; a player who joins later gets that small island first, as a lesson,
+before a daily puzzle that carries a mechanic they have not met, so the puzzle itself stays the
+same for everyone. (If the dailies are ever generated again before launch, nights 8, 15 and 22
+must stay small boards that carry their mechanic; `tests/unit/meta/lessons.test.ts` checks it.)
+
 **Before a public launch:** set the epoch to the Monday of launch week, then
 `npm run gen:dailies` and commit the file (the boards do not depend on the epoch, so the hash
 pinned in `tests/unit/core/data.test.ts` stays as it is). **After launch** published nights must

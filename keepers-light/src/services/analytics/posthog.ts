@@ -1,4 +1,4 @@
-import type { AnalyticsSink } from './core';
+import type { AnalyticsSink, SinkFactory } from './core';
 
 /**
  * PostHog, set up so that an event leaves with the game's own properties and nothing else.
@@ -126,6 +126,7 @@ interface OwnEvent {
   properties: Record<string, unknown>;
 }
 
+/** Starts the client (`init`) and wraps it. The analytics core calls this only while statistics may be sent. */
 export function createPosthogSink(client: PosthogLike, options: PosthogOptions): AnalyticsSink {
   let on = true;
   /** The game's event being captured right now: the hook runs inside `capture`, synchronously. */
@@ -161,8 +162,13 @@ export function createPosthogSink(client: PosthogLike, options: PosthogOptions):
   };
 }
 
-export async function loadPosthogSink(options: PosthogOptions): Promise<AnalyticsSink> {
+/**
+ * Fetches the client's file and hands over the factory that starts it. The file alone starts
+ * nothing: it defines a client that does not run until `init`, and `init` is in the factory.
+ */
+export async function loadPosthog(options: PosthogOptions): Promise<SinkFactory> {
   // The slim build that never downloads further scripts: nothing but capture is needed.
   const module = await import('posthog-js/dist/module.slim.no-external');
-  return createPosthogSink(module.default as unknown as PosthogLike, options);
+  const client = module.default as unknown as PosthogLike;
+  return () => createPosthogSink(client, options);
 }
