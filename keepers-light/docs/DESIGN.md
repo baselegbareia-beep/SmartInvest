@@ -167,8 +167,17 @@ mount the DOM shell, mount the canvas, show the first board. Fire `load_time` wh
 is interactive, then `session_start` (and `notif_open` when the visit came from a reminder) once
 `platform.init()` has settled as well: in the same task on the web and in the artifact build,
 later on a slow portal, where `load_time`, `ftue_step_1` or a quick `level_start` may come first.
-A page hidden or closed before that sends `session_start` with what is known, then `session_end`:
-never two `session_start`s for one page load, never a `session_end` without one. After
+A page hidden or closed before that, with its first board ready, sends `session_start` with what
+is known, then `session_end`: never two `session_start`s for one page load, never a `session_end`
+without one. A page that starts in the background (a restored tab, a link opened in a new tab) is
+told so before the canvas starts: `main.ts` calls `app.pageHidden()` when
+`document.visibilityState` is `hidden`, so the controller learns of visibility in one way only.
+Such a page, like any page whose first board becomes ready while it is hidden, has shown nobody
+anything. It sends `load_time` and waits: its `session_start` goes out when it is first shown (and
+`platform.init()` has settled), that showing is the page load's one session however long it
+waited, never a second one, and play time and `duration_s` count from it. A page closed unseen has
+neither begun nor ended a session. If another copy has saved meanwhile, it reloads once when it is
+shown (section 8, Two copies). After
 `session_start` the source parameters are removed from the address. Nothing may delay the first
 board: no awaited network call, no sheet before it is visible.
 
@@ -188,7 +197,9 @@ lessons it calls for, or the friend's challenge the game was opened with) and **
 untouched, no nagging). If `ftue.enabled` is false the boards are skipped and the prologue is
 simply present in the journal; the first board is then tonight's puzzle, or the lesson it calls for.
 The first night is over when this sheet is answered or closed. A page reloaded before that opens
-on the lit third board with the sheet over it, and `ftue_step_5` is not sent again.
+on the lit third board with the sheet over it, and `ftue_step_5` is not sent again. A friend's
+link that is followed while this sheet is open changes the sheet in place: from then on its main
+button reads **Open your friend's island** and opens it.
 
 **Tonight.** Load night `n` (restoring an unfinished line), or first the lesson it calls for
 (Lessons, below). For every mechanic on the board the
@@ -272,7 +283,8 @@ A link followed while the game is open is read at once. On the Night Watch tab, 
 and no line in progress, the friend's island is shown straight away; anywhere else it waits in
 Night Watch with a badge and the toast "A friend sent you an island. It is waiting in Night
 Watch." The same link can be followed again later. During the first night it waits for the
-prologue sheet.
+prologue sheet, whose main button then reads **Open your friend's island**, also when the link
+arrives while that sheet is already open. No badge is set and no toast is shown or kept for later.
 
 **Streak.** Counted in nights with a lit daily. Missing a night spends a freeze automatically
 (`streak_freeze_used`, a calm toast on return). Two freezes at most; one is earned back at every
@@ -313,7 +325,8 @@ confirmed. A lesson that was begun is abandoned as `skipped` (**Skip to tonight'
 once when copying was refused and the note appeared. Whichever of these it was, `portal` is
 reported in its place when the link in the text is the portal's own invite link.
 `session_end`: page hidden or
-closed; flush sinks. `settings_change`: one per changed setting, including the reminder switch and
+closed; flush sinks. A stale copy (section 8, Two copies) flushes the sinks only and leaves the
+stored event log alone. `settings_change`: one per changed setting, including the reminder switch and
 the lamp glass; a calendar entry switches nothing on and sends none; the statistics switch is
 applied before its own change is reported, so "off" stays on the device and "on" is the first
 thing a sink hears. `journal_page_view` is not sent for a sheet that shows no page (the
@@ -349,6 +362,15 @@ before an update toast, and comes back when a board is lit on a stale copy (that
 saved, and the notice says so). Where the browser does not reload within two seconds, the copy
 carries on and shows the notice. Storage that was cleared, a write the browser refused and the
 in-memory fallback are not staleness.
+A copy that was loaded in the background and is stale when it is first shown reloads once in the
+same way and shows no notice. A stale copy does not write the stored event log either: when it is
+hidden or closed it calls `Analytics.flush({ localLog: false })`, so the sinks still hear its
+`session_end` and the log in storage stays the other copy's (after an erase there, the new
+player's alone). A notice that stays (this one or the update toast, `durationMs: 0`) never hides
+the last control of a scrolling tab: while one is shown, More and the Journal carry the class
+`is-under-notice` and end with extra room as high as the part the notice covers (`--notice-room`,
+measured by `src/ui/index.ts` after each render and on resize, kept while a sheet moves the notice
+to the top, none where the notice lies beside the view).
 
 *Erase progress* (in More) starts the game over: a new anonymous player id, first night, daily
 puzzles, streak, journal, discoveries, Night Watch run, lamp glass, statistics and wellbeing
@@ -358,9 +380,17 @@ the record that the reminder was offered and how it was answered, the time of th
 question, and where the first visit came from. It is the player's explicit wish, so it is written
 even from a stale copy, which is then no longer stale. The local event log is emptied
 (`Analytics.forget`) and the page reloads, so that every later event belongs to the new player;
-from the erase until the reload nothing is reported. Where the save is not kept between page loads
-(storage refused) there is no reload, since it would undo the settings: the page goes on as the
-new player.
+from the erase until the reload nothing is reported. Nothing a statistics service kept in the
+browser outlives the erase. `forget()` removes every `localStorage` entry whose name begins with
+`GA::` (GameAnalytics keeps its player id, session count and unsent events there) and writes the
+mark `kl.erased.v1`. The next page load removes such entries again before any service is started,
+because the closing page's SDK may write some after the erase, and clears the mark. PostHog runs
+with `persistence: 'memory'` and keeps nothing in the browser. The page load that follows an erase
+says so once with a toast, unless it opens on a bare first night, which is its own confirmation
+(`main.ts` reads the mark before the services are created and passes it as `AppDeps.erased`).
+Where the save is not kept between page loads (storage refused) there is no reload, since it would
+undo the settings: the page goes on as the new player and shows that toast itself, on the same
+condition.
 
 **Analytics.** A facade with sinks. `local`: ring buffer of the last 200 events (for the debug
 panel and tests), always on. `console`: in development. `posthog` and `gameanalytics`: only when
@@ -385,10 +415,16 @@ starts it, never the switch itself, and events tracked before the switch went of
 later. A GameAnalytics SDK that is already running is switched through its own flag at once and
 not through its queue, which stands still while its first call is unanswered; that first call
 leaves the moment the SDK is started. So nothing follows a switch-off: no first call, no
-session-start event, no queued event. `forget()` empties the local log and its stored copy.
+session-start event, no queued event. `flush()` writes the local log to storage and has the sinks
+send; `flush({ localLog: false })` has the sinks send and leaves the stored log alone (a stale
+copy, see Two copies). `forget()` empties the local log and its stored copy, removes the
+statistics services' own entries from the browser's storage and leaves the erase mark; creating
+the facade settles a mark it finds, before any sink can start (see Erase progress).
 
 *The privacy text in More* is assembled from what this copy can really do. No remote sink: the
-game sends nothing at all. A remote sink: which islands were started and finished, how long they
+game sends nothing at all. Inside a portal (`platform.id` is `crazygames`) that would not be true
+of the page, so the sentence reads "The game itself sends no statistics from this copy. Whatever
+the switch above says, every count the game keeps stays in this browser." A remote sink: which islands were started and finished, how long they
 took, taps on the controls and the kind of link that opened the game; with them a random number
 that stands for this copy of the game, the version of the game, how long it took to load, any
 error it ran into, and whether it is installed and can show reminders here. With PostHog alone:
@@ -400,7 +436,14 @@ address, which the game neither sends nor stores; that the switch is above and t
 sending Global Privacy Control or Do Not Track is treated as having switched it off; "They are
 switched off now, so nothing is sent." when the switch is off; one sentence about the settings
 file when `fetchesFile` is true (it does not say where the file is hosted: that can be any static
-host). Where reminders cannot work, no sentence mentions them.
+host). Inside a portal one paragraph follows the statistics sentences and comes before the
+settings-file sentence (`MORE.privacyPortal`): the portal runs code of its own on the page; the
+game tells it when the game starts loading and has loaded, when an island is being played, and
+when tonight's island is lit or a rare lantern's glass is won; it asks the portal for the links to
+send to a friend and says what each is for (the kind of share and, for a challenge, the island);
+what the portal itself collects is described in its privacy policy. The paragraph names everything
+the game hands to the portal's SDK: a new SDK call needs a new clause.
+Where reminders cannot work, no sentence mentions them.
 
 **Remote config and experiments.** Effective tunables = defaults, then the cached remote file,
 then the player's experiment variants. The remote file (`VITE_REMOTE_CONFIG_URL`, a static JSON)
@@ -424,7 +467,10 @@ always/afterDaily; `watch.rareLanternChance` 0.05 to 1; `watch.rareLanternMinSol
 service worker), `crazygames` (SDK loading/gameplay/happytime hooks, portal mute, portal invite
 link; no service worker), `artifact` (a sandboxed preview: no service worker, no notifications, no
 downloads). Every SDK call is feature-detected and wrapped; a missing or changed SDK never breaks
-the game.
+the game. `Platform.shareUrl(kind, watchCode?)` returns a `ShareLink { url, portal }`: `url` is
+empty where there is no link to hand out, and `portal` is true only for a link the portal's SDK
+returned (`inviteLink`). The public-address fallback and every web or preview link are the game's
+own (`portal: false`).
 The CrazyGames SDK tag is `async`: the first board never waits for the portal's script. `init()`
 waits at most 4 s for the script and 4 s for the SDK's own start; an SDK that arrives later is
 still attached and told the current state. What the portal hands over late (an invite code, the
@@ -474,7 +520,11 @@ kept in the save (`firstSource`) and goes out with every `session_start` as `fir
 player can be counted by where they first came from; once read, the source is removed from the
 address, so a reload is not counted as another visit from a reminder or a campaign.
 On CrazyGames the link is the portal's invite link with `source` and `watch` as invite parameters,
-or the public address when the portal gives none; never the frame's own address.
+or the public address when the portal gives none; never the frame's own address. Which of the two
+it is, is the platform's word (`ShareLink.portal`), never guessed from the look of the link: each
+of the four shares reports `share_click` with method `portal` for an invite link, whichever button
+sent it and also when the copy was refused, and with the real method (`web_share`, `clipboard`,
+`manual`) for the public address.
 
 **Licence notices.** More, under About, has a disclosure **Open-source licences**, closed by
 default. On first opening the app reads `licenses.txt` beside the game (`BrowserPort.readText`,

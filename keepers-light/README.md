@@ -49,7 +49,7 @@ board is solvable by an independent solver and that the same seed gives the same
 | Command | Output | For |
 |---|---|---|
 | `npm run build` | `dist/` | the web: an installable PWA with a service worker, playable offline |
-| `npm run build:crazygames` | `dist-crazygames/` | the CrazyGames portal: SDK script tag, no service worker |
+| `npm run build:crazygames` | `dist-crazygames/` | the CrazyGames portal: SDK script tag, no service worker; the privacy text in More says that the portal's own code runs on the page |
 | `npm run build:artifact` | `dist-artifact/` | sandboxed frames and strict hosts: no service worker, no outside address at all; with no public address it offers neither "Challenge a friend" nor "Share the game", and shared results carry no link |
 
 Every path in a build is relative, so a build can be served from any folder. For itch.io, zip the

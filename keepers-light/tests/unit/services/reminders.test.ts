@@ -269,7 +269,7 @@ function fakePlatform(capabilities: Partial<PlatformCapabilities>): Platform {
     id: 'web',
     capabilities: { serviceWorker: false, notifications: false, fileDownload: false, externalLinks: true, webShare: false, ...capabilities },
     // A reminder's link is not a share link: it must never be built from this.
-    shareUrl: () => 'https://example.org/kl/?source=share_game',
+    shareUrl: () => ({ url: 'https://example.org/kl/?source=share_game', portal: false }),
   } as unknown as Platform;
 }
 
