@@ -18,15 +18,31 @@ and licence (CC0 only), and load them through `src/services/sfx.ts`.
 
 ## Third-party code and fonts that ship in the game
 
-| Package | Version | Licence | Used for |
-|---|---|---|---|
-| phaser | 4.2.1 | MIT | Canvas rendering, input, tweens, particles |
-| lit-html | 3.3.3 | BSD-3-Clause | DOM templates of the interface |
-| @fontsource-variable/fraunces (Fraunces) | 5.3.2 | SIL Open Font License 1.1 | Title and journal text |
-| @fontsource-variable/figtree (Figtree) | 5.3.1 | SIL Open Font License 1.1 | Interface text |
-| workbox-core, workbox-precaching, workbox-window | 7.4.1 | MIT | Offline cache of the web build |
-| posthog-js | 1.458.9 | Apache-2.0 and MIT | Optional analytics sink. Loaded only when a key is configured at build time. |
-| gameanalytics | 5.1.0 | MIT | Optional analytics sink. Loaded only when keys are configured at build time. |
+The notices themselves travel with the game: `public/licenses.txt` is copied into every build and
+holds, for each package below, its version, its licence and its full notice text. The file is
+generated from `node_modules` by `node scripts/gen-licences.mjs`; `--check` (and the unit test
+`tests/unit/services/licences.test.ts`) fails when it is stale.
+
+| Package | Version | Licence | Used for | In which build |
+|---|---|---|---|---|
+| phaser | 4.2.1 | MIT | Canvas rendering, input, tweens, particles | all three |
+| eventemitter3 | 5.0.4 | MIT | Built into Phaser (its event emitter) | all three |
+| lit-html | 3.3.3 | BSD-3-Clause | DOM templates of the interface | all three |
+| @fontsource-variable/fraunces (Fraunces) | 5.3.2 | SIL Open Font License 1.1 | Title and journal text | all three |
+| @fontsource-variable/figtree (Figtree) | 5.3.1 | SIL Open Font License 1.1 | Interface text | all three |
+| workbox-core, workbox-precaching, workbox-routing, workbox-strategies | 7.4.1 | MIT | The service worker (`src/sw.ts` imports workbox-precaching, which brings the other three) | web |
+| posthog-js | 1.458.9 | Apache-2.0 and MIT | Optional analytics sink: a separate file, fetched only when a key is configured at build time and statistics are on | web, CrazyGames |
+| @posthog/core, @posthog/browser-common, @posthog/types | 1.73.1, 0.16.4, 1.428.2 | MIT | Built into posthog-js | web, CrazyGames |
+| fflate | 0.4.x | MIT | Built into posthog-js (compression) | web, CrazyGames |
+| gameanalytics | 5.1.0 | MIT | Optional analytics sink: a separate file, fetched only when keys are configured at build time and statistics are on | web, CrazyGames |
+
+Code that these packages include from elsewhere and name only in a comment of their bundled file
+is listed at the end of `public/licenses.txt` with the notice found there: Earcut (ISC),
+Simplify.js (BSD 2-Clause), psrdnoise (MIT) and three short attributions of the Matter.js physics
+code inside Phaser; CryptoJS 3.1.2 inside gameanalytics. The generator stops when a bundled file
+states a copyright it does not know, so a notice that arrives with an upgrade cannot be missed.
+
+The sandboxed preview build never contains an analytics file, whatever keys are set.
 
 ## Tools used to build and test (not shipped)
 
@@ -38,6 +54,14 @@ and licence (CC0 only), and load them through `src/services/sfx.ts`.
 | vitest | 5.1.2 | MIT |
 | @playwright/test | 1.63.0 | Apache-2.0 |
 | tsx | 4.x | MIT |
+| workbox-build | 7.4.1 | MIT |
+| workbox-window | 7.4.1 | MIT |
+
+`workbox-build` runs inside vite-plugin-pwa at build time. `workbox-window` is installed but no
+source file imports it (the page registers its worker itself, see `src/services/platform/web.ts`),
+so nothing of it ships.
 
 Versions are the ones in `package-lock.json` when this log was written. When a dependency is added
-or upgraded, update this file in the same change.
+or upgraded, update this file in the same change, check which packages the builds now contain
+(the source maps of a build name them), bring the lists in `scripts/gen-licences.mjs` in line and
+run it.

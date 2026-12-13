@@ -103,8 +103,16 @@ export function casualWins(level: Omit<Level, 'grade'>, playouts: number = PLAYO
   return finish(casualWinsSteps(level, playouts));
 }
 
-/** casualWins(), a piece at a time (see steps.ts): a pause after every PLAYOUTS_PER_PIECE playouts. */
-export function* casualWinsSteps(level: Omit<Level, 'grade'>, playouts: number = PLAYOUTS): Steps<number> {
+/**
+ * casualWins(), a piece at a time (see steps.ts): a pause after every PLAYOUTS_PER_PIECE playouts.
+ *
+ * `least` and `most` are for a caller that only needs the count when it lands inside a window (the
+ * generator, which runs the walker on every attempt and throws most attempts away). The walker
+ * stops as soon as the count can no longer end inside the window, and what it returns then is
+ * outside the window on the side where the full count would have been. A count inside the window
+ * is always the full, exact count.
+ */
+export function* casualWinsSteps(level: Omit<Level, 'grade'>, playouts: number = PLAYOUTS, least: number = 0, most: number = playouts): Steps<number> {
   const board = new Board(asLevel(level));
   const line = new Line(board);
   const rng = mulberry32(hash32(level.seed, PLAYOUT_SALT));
@@ -114,6 +122,8 @@ export function* casualWinsSteps(level: Omit<Level, 'grade'>, playouts: number =
   let wins = 0;
 
   for (let playout = 0; playout < playouts; playout++) {
+    // Wins only go up, and by at most one a playout: past `most`, or too far below `least`, the window is out of reach.
+    if (wins > most || wins + (playouts - playout) < least) return wins;
     if (playout > 0 && playout % PLAYOUTS_PER_PIECE === 0) yield;
     while (line.pop() !== null) {
       /* back to the keeper for the next playout */

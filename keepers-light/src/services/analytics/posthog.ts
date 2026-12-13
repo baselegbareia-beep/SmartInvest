@@ -10,17 +10,20 @@ import type { AnalyticsSink } from './core';
  * What an event carries is decided by an allow-list, not a deny list. The client adds some forty
  * properties of its own to every event (the page address, the address the session began on, the
  * referrer, the user agent, the screen, the time zone, and whatever a later version invents).
- * Its `before_send` hook, the last step before an event is handed to the network, rebuilds each
- * event here from the properties the game itself passed plus the names in `POSTHOG_KEPT`, so an
- * unknown property is dropped by default. Every event also says `$geoip_disable`, which asks the
- * service not to derive a place from the address the request came from.
+ * Its `before_send` hook rebuilds each event here from the properties the game itself passed plus
+ * the names in `POSTHOG_KEPT`, so an unknown property is dropped by default. Every event also
+ * says `$geoip_disable`, which asks the service not to derive a place from the address the
+ * request came from. (The request itself still comes from that address and names the site's
+ * origin in its Referer header, as every request a page makes does.)
  *
- * Switching statistics off stops sending at once, in two layers:
+ * Switching statistics off stops sending at once. The hook cannot do that alone: the client runs
+ * it when an event is captured, not when a request goes out, so it never sees what is already
+ * waiting. Two things together do:
  * - Events are not batched (`request_batching: false`): the client sends each one as it is
  *   captured, so it never holds a queue that a later flush or a page unload could still send.
- * - While off, the hook drops whatever reaches it, and the client's own `__loaded` flag is
- *   lowered. Every request the client makes, a retry of one that failed included, passes one
- *   dispatcher that drops requests while that flag is down.
+ * - While off, the sink captures nothing, the hook drops whatever else reaches it, and the
+ *   client's own `__loaded` flag is lowered. Every request the client makes, a retry of one that
+ *   failed included, passes one dispatcher that drops requests while that flag is down.
  * The client's own opt-out is not used: it would write a marker to localStorage.
  */
 
@@ -56,7 +59,7 @@ export const DEFAULT_POSTHOG_HOST = 'https://eu.i.posthog.com';
 export const POSTHOG_KEPT: readonly string[] = ['token', 'distinct_id', '$lib', '$lib_version'];
 
 /** Set on every event: never build a person profile, never look the request's address up. */
-export const POSTHOG_FORCED: Readonly<Record<string, boolean>> = { $process_person_profile: false, $geoip_disable: true };
+const POSTHOG_FORCED: Readonly<Record<string, boolean>> = { $process_person_profile: false, $geoip_disable: true };
 
 /** A game property may not pose as one of the client's: those names are the allow-list's to set. */
 function isOwnName(name: string): boolean {
@@ -128,10 +131,11 @@ export function createPosthogSink(client: PosthogLike, options: PosthogOptions):
   /** The game's event being captured right now: the hook runs inside `capture`, synchronously. */
   let own: OwnEvent | null = null;
 
-  // An event the client makes up by itself (none is configured, a later version might) reaches
-  // the hook with no capture of the game's under way, and is dropped like anything else unknown.
+  // Only an event the game is capturing right now passes. One the client makes up by itself
+  // (none is configured, a later version might) or anything that reaches the hook while
+  // statistics are off finds no capture of the game's under way, and is dropped.
   const beforeSend: PosthogHook = (captured) => {
-    if (!on || own === null || captured === null || captured.event !== own.name) return null;
+    if (own === null || captured === null || captured.event !== own.name) return null;
     return posthogOutgoing(captured, own.properties);
   };
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { casualWins, countForcedSteps, difficultyOf, gradeLevel, PLAYOUTS, SOLUTION_CAP, tierOf, TIERS } from '../../../src/core/difficulty';
+import { casualWins, casualWinsSteps, countForcedSteps, difficultyOf, gradeLevel, PLAYOUTS, SOLUTION_CAP, tierOf, TIERS } from '../../../src/core/difficulty';
+import type { Steps } from '../../../src/core/steps';
 import { drawn } from './helpers';
 
 describe('tiers', () => {
@@ -67,6 +68,83 @@ describe('the casual walker', () => {
 
   it('runs fewer playouts when asked', () => {
     expect(casualWins(drawn(['K..', '...']), 10)).toBe(10);
+  });
+});
+
+describe('the casual walker with a window (the generator only needs the count when it could matter)', () => {
+  /** Runs the work to its end and counts its pieces. */
+  function inPieces(steps: Steps<number>): { wins: number; pieces: number } {
+    let pieces = 1;
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return { wins: step.value, pieces };
+      pieces++;
+    }
+  }
+
+  const open = ['K....', '.....', '.....', '.....', '.....'];
+  // Boards across the range: never won, rarely, sometimes, often, always.
+  const boards = [
+    drawn(['.K.', '...', '...']),
+    drawn(['K..', '.\\.', '...'], { seed: 3 }),
+    ...[5, 6, 7, 8].map((seed) => drawn(open, { seed })),
+    drawn(['K.....', '......', '......', '......'], { seed: 11 }),
+    drawn(['K..', '...']),
+  ];
+  const full = boards.map((board) => casualWins(board));
+
+  it('the boards of this test cover the range of counts', () => {
+    expect(Math.min(...full)).toBe(0);
+    expect(Math.max(...full)).toBe(PLAYOUTS);
+    expect(new Set(full).size).toBeGreaterThanOrEqual(5);
+  });
+
+  it('without a window, or with the widest one, the count is the full count', () => {
+    boards.forEach((board, i) => {
+      expect(inPieces(casualWinsSteps(board)).wins).toBe(full[i]);
+      expect(inPieces(casualWinsSteps(board, PLAYOUTS, 0, PLAYOUTS)).wins).toBe(full[i]);
+    });
+  });
+
+  it('a count inside the window is exact; outside, the answer is outside on the same side and never past the full count', () => {
+    boards.forEach((board, i) => {
+      const wins = full[i]!;
+      const windows: [number, number][] = [
+        [wins, wins],
+        [Math.min(PLAYOUTS, wins + 1), PLAYOUTS],
+        [0, Math.max(0, wins - 1)],
+      ];
+      for (let least = 0; least <= PLAYOUTS; least += 13) {
+        for (let most = least; most <= PLAYOUTS; most += 17) windows.push([least, most]);
+      }
+      for (const [least, most] of windows) {
+        const got = inPieces(casualWinsSteps(board, PLAYOUTS, least, most)).wins;
+        const label = `board ${i} (${wins} wins), window ${least}..${most}`;
+        if (wins >= least && wins <= most) expect(got, label).toBe(wins);
+        else if (wins > most) {
+          expect(got, label).toBeGreaterThan(most);
+          expect(got, label).toBeLessThanOrEqual(wins);
+        } else {
+          expect(got, label).toBeLessThan(least);
+          expect(got, label).toBeLessThanOrEqual(wins);
+        }
+      }
+    });
+  });
+
+  it('stops as soon as the window is out of reach: one win past `most`, or too many losses to reach `least`', () => {
+    const always = drawn(['K..', '...']);
+    const never = drawn(['.K.', '...', '...']);
+    const whole = inPieces(casualWinsSteps(always)).pieces;
+    expect(whole).toBe(PLAYOUTS / 8);
+
+    // 200 wins of 200: past a ceiling of 19 after 20 playouts.
+    expect(inPieces(casualWinsSteps(always, PLAYOUTS, 6, 19))).toEqual({ wins: 20, pieces: 3 });
+    // 0 wins: a floor of 60 is out of reach once 141 playouts are lost.
+    expect(inPieces(casualWinsSteps(never, PLAYOUTS, 60, 180))).toEqual({ wins: 0, pieces: 18 });
+    // A window nothing can leave never stops the walker.
+    expect(inPieces(casualWinsSteps(never, PLAYOUTS, 0, 0)).pieces).toBe(whole);
+    expect(inPieces(casualWinsSteps(always, PLAYOUTS, PLAYOUTS, PLAYOUTS)).pieces).toBe(whole);
   });
 });
 

@@ -264,11 +264,12 @@ describe('what the worker reads back', () => {
 
 // --- The service, against a browser made of fakes -----------------------------------------------
 
-function fakePlatform(capabilities: Partial<PlatformCapabilities>, shareUrl = 'https://example.org/kl/'): Platform {
+function fakePlatform(capabilities: Partial<PlatformCapabilities>): Platform {
   return {
     id: 'web',
     capabilities: { serviceWorker: false, notifications: false, fileDownload: false, externalLinks: true, webShare: false, ...capabilities },
-    shareUrl: () => shareUrl,
+    // A reminder's link is not a share link: it must never be built from this.
+    shareUrl: () => 'https://example.org/kl/?source=share_game',
   } as unknown as Platform;
 }
 
@@ -367,7 +368,7 @@ describe('createReminders', () => {
   });
 
   it('offers a calendar file where only downloads work, and asks the browser for nothing', async () => {
-    const reminders = createReminders({ platform: fakePlatform({ fileDownload: true }) });
+    const reminders = createReminders({ platform: fakePlatform({ fileDownload: true }), address: () => 'https://example.org/kl/' });
     expect(reminders.capability()).toBe('calendar');
     await expect(reminders.enable(19, 30)).resolves.toBe('enabled');
     const file = reminders.calendarFile(19, 30);
@@ -376,6 +377,18 @@ describe('createReminders', () => {
     expect(lines).toContain('RRULE:FREQ=DAILY');
     expect(lines.some((line) => /^DTSTART:\d{8}T193000$/.test(line))).toBe(true);
     expect(lines).toContain('URL:https://example.org/kl/?source=notification');
+  });
+
+  it('links a calendar entry to the public address, marked as a reminder and never as a share', async () => {
+    vi.stubEnv('VITE_PUBLIC_URL', 'https://play.example/kl/');
+    try {
+      const reminders = createReminders({ platform: fakePlatform({ fileDownload: true }) });
+      const text = (await reminders.calendarFile(8, 0)?.text()) ?? '';
+      expect(unfold(text)).toContain('URL:https://play.example/kl/?source=notification');
+      expect(text).not.toContain('share_');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('reports calendar until the browser has confirmed periodic sync, then best effort', async () => {

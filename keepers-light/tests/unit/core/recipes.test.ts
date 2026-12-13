@@ -16,6 +16,7 @@ import {
   watchSeed,
   weekdayOf,
 } from '../../../src/core/recipes';
+import { fingerprint } from './helpers';
 
 const ALL: Mechanic[] = ['mirror', 'fog', 'bridge'];
 
@@ -144,6 +145,10 @@ describe('daily recipes', () => {
     expect(dailyRecipe(1).strict).toBeUndefined();
   });
 
+  it('never hold a tier out: the second wanted tier of a night becomes acceptable after two attempts, as ever', () => {
+    for (let night = 1; night <= 800; night++) expect(dailyRecipe(night).tierPatience, `night ${night}`).toBeUndefined();
+  });
+
   it('cap the casual walker at 180 wins of 200 on every night, debut nights included', () => {
     expect(MAX_CASUAL_WINS).toBe(180);
     for (let night = 1; night <= 800; night++) expect(dailyRecipe(night).maxWins, `night ${night}`).toBe(MAX_CASUAL_WINS);
@@ -164,13 +169,76 @@ describe('Night Watch recipes', () => {
     expect(WATCH_PACK_BOARDS).toBe(17);
   });
 
-  it('saw: easy, easy, a little harder, hard, breather, with the breather one size smaller', () => {
+  const boxOf = (r: { w: number; h: number }): string => `${r.w}x${r.h}`;
+  /** Lowest and highest coverage a slot asks for in a lap, over many runs. */
+  const coverageRange = (lap: number, pos: number, mechanics: Mechanic[], accept: (mechanicsOnBoard: number) => boolean = () => true): [number, number] => {
+    let low = 100;
+    let high = 0;
+    for (let seedBase = 1; seedBase <= 600; seedBase++) {
+      const r = watchRecipe(key(17 + lap * 5 + pos, { seedBase, mechanics }));
+      if (!accept(Number(r.mirrors > 0) + Number(r.fog > 0) + Number(r.bridges > 0))) continue;
+      low = Math.min(low, r.coverage);
+      high = Math.max(high, r.coverage);
+    }
+    return [low, high];
+  };
+
+  it('saw: three easy boards, one hard, then a breather one size smaller (plan-8)', () => {
     for (let lap = 0; lap < 12; lap++) {
       const recipes = [0, 1, 2, 3, 4].map((pos) => watchRecipe(key(17 + lap * 5 + pos)));
-      expect(recipes.map((r) => r.tiers[0])).toEqual(['easy', 'easy', 'medium', 'hard', 'gentle']);
+      expect(recipes.map((r) => r.tiers)).toEqual([
+        ['easy', 'gentle'],
+        ['easy', 'gentle'],
+        ['easy', 'gentle'],
+        ['hard', 'medium'],
+        ['gentle', 'easy'],
+      ]);
       const box = lap < 2 ? '5x5' : lap < 5 ? '5x6' : '6x6';
       const smaller = lap < 2 ? '4x5' : lap < 5 ? '5x5' : '5x6';
-      expect(recipes.map((r) => `${r.w}x${r.h}`)).toEqual([box, box, box, box, smaller]);
+      expect(recipes.map(boxOf)).toEqual([box, box, box, box, smaller]);
+    }
+  });
+
+  it('saw: the peak holds out for hard as long as there are attempts, and no other board of the lap does', () => {
+    for (let lap = 0; lap < 12; lap++) {
+      for (const mechanics of [[], ['fog'], ALL] as Mechanic[][]) {
+        const recipes = [0, 1, 2, 3, 4].map((pos) => watchRecipe(key(17 + lap * 5 + pos, { mechanics })));
+        expect(recipes.map((r) => r.attempts)).toEqual([64, 64, 64, 64, 64]);
+        expect(recipes.map((r) => r.tierPatience)).toEqual([undefined, undefined, undefined, 64, undefined]);
+      }
+    }
+  });
+
+  it('saw: the three easy boards take a fuller island each, inside the band where the box stays easy', () => {
+    const bands: [number, [number, number][]][] = [
+      [0, [[64, 72], [68, 76], [72, 80]]],
+      [3, [[60, 67], [63, 70], [66, 73]]],
+      [7, [[60, 66], [62, 68], [64, 70]]],
+    ];
+    for (const [lap, expected] of bands) {
+      for (const mechanics of [[], ALL] as Mechanic[][]) {
+        expect([0, 1, 2].map((pos) => coverageRange(lap, pos, mechanics)), `lap ${lap}`).toEqual(expected);
+      }
+    }
+  });
+
+  it('saw: the breather takes the lightest island of its smaller box', () => {
+    expect([0, 3, 7].map((lap) => coverageRange(lap, 4, ALL))).toEqual([[76, 88], [64, 72], [60, 67]]);
+  });
+
+  it('saw: the peak takes an open island, a little less land the more mechanics it carries, and never the whole box', () => {
+    const bands: [number, [number, number][]][] = [
+      [0, [[82, 90], [84, 92], [82, 90]]],
+      [3, [[82, 90], [80, 88], [76, 84]]],
+      [7, [[80, 88], [76, 84], [72, 80]]],
+    ];
+    for (const [lap, expected] of bands) {
+      expect([0, 1, 2].map((count) => coverageRange(lap, 3, ALL, (onBoard) => onBoard === count)), `lap ${lap}`).toEqual(expected);
+      expect(coverageRange(lap, 3, []), `lap ${lap}, base rules`).toEqual(expected[0]);
+    }
+    for (let index = 20; index < 2000; index += 5) {
+      const r = watchRecipe(key(index, { seedBase: index * 31 }));
+      expect(r.w * r.h - landTarget(r.w, r.h, r.coverage), `board ${index}`).toBeGreaterThanOrEqual(2);
     }
   });
 
@@ -186,6 +254,18 @@ describe('Night Watch recipes', () => {
       }));
       expect(sizes).toEqual(new Set([lap < 2 ? '5x5' : lap < 5 ? '5x6' : '6x6']));
     }
+  });
+
+  it('linear: the other arm of the experiment is exactly what it was (pinned recipes, forty attempts, nothing held out)', () => {
+    const recipes = [];
+    for (let mask = 0; mask < 8; mask++) {
+      for (let index = 17; index < 117; index++) {
+        recipes.push(watchRecipe({ seedBase: 0x51ed0000 + mask * 977, index, mechanics: mechanicsFromMask(mask), curve: 'linear' }));
+      }
+    }
+    expect(recipes.every((r) => r.attempts === 40 && r.tierPatience === undefined)).toBe(true);
+    expect(recipes[0]).toEqual({ w: 5, h: 5, coverage: 72, lanterns: 3, mirrors: 0, fog: 0, bridges: 0, tiers: ['easy', 'gentle'], attempts: 40, maxWins: 180 });
+    expect(fingerprint(JSON.stringify(recipes))).toBe(4072317581);
   });
 
   it('never grow past a 6x6 box', () => {

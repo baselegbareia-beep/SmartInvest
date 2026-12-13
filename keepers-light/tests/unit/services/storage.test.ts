@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { createClock } from '../../../src/services/clock';
-import { createMemoryStore, createStore, createStoreOver, storageWorks } from '../../../src/services/storage';
+import { STORED_KEYS, createMemoryStore, createStore, createStoreOver, storageWorks } from '../../../src/services/storage';
 import type { StorageLike } from '../../../src/services/storage';
 
 function fakeStorage(): StorageLike & { values: Map<string, string>; failWrites: boolean } {
@@ -111,6 +111,85 @@ describe('createStoreOver', () => {
     };
     expect(store.get('k')).toBeNull();
     expect(() => store.remove('k')).not.toThrow();
+  });
+});
+
+describe('a storage that can be read but not written', () => {
+  const futureKey = `${GAME.storage.save}.future`;
+
+  function readOnly(): ReturnType<typeof fakeStorage> {
+    const storage = fakeStorage();
+    storage.values.set(GAME.storage.save, '{"version":1,"streak":9}');
+    storage.values.set(futureKey, '{"version":9}');
+    storage.values.set(GAME.storage.eventLog, '[]');
+    storage.values.set(GAME.storage.remoteConfig, '{"tunables":{}}');
+    storage.values.set(GAME.storage.debug, '{"dayOffset":2}');
+    storage.values.set('someone.elses.key', 'not ours');
+    storage.failWrites = true;
+    return storage;
+  }
+
+  it('knows every key the game keeps', () => {
+    expect([...STORED_KEYS].sort()).toEqual([...Object.values(GAME.storage), futureKey].sort());
+  });
+
+  it('starts the visit from the real save, and says that nothing new will be kept', () => {
+    const storage = readOnly();
+    const store = createStoreOver(() => storage);
+    expect(store.persistent).toBe(false);
+    expect(store.get(GAME.storage.save)).toBe('{"version":1,"streak":9}');
+    expect(store.get(futureKey)).toBe('{"version":9}');
+    expect(store.get(GAME.storage.eventLog)).toBe('[]');
+    expect(store.get(GAME.storage.remoteConfig)).toBe('{"tunables":{}}');
+    expect(store.get(GAME.storage.debug)).toBe('{"dayOffset":2}');
+    // Only the game's own keys are carried over.
+    expect(store.get('someone.elses.key')).toBeNull();
+  });
+
+  it('keeps the visit\'s changes in memory and leaves what is on disk alone', () => {
+    const storage = readOnly();
+    const store = createStoreOver(() => storage);
+    expect(store.set(GAME.storage.save, '{"version":1,"streak":10}')).toBe(false);
+    expect(store.get(GAME.storage.save)).toBe('{"version":1,"streak":10}');
+    store.remove(GAME.storage.eventLog);
+    expect(store.get(GAME.storage.eventLog)).toBeNull();
+    expect(storage.values.get(GAME.storage.save)).toBe('{"version":1,"streak":9}');
+    expect(storage.values.get(GAME.storage.eventLog)).toBe('[]');
+  });
+
+  it('carries over what can be read when some keys cannot', () => {
+    const storage = readOnly();
+    const read = storage.getItem.bind(storage);
+    storage.getItem = (key) => {
+      if (key === GAME.storage.eventLog) throw new DOMException('denied', 'SecurityError');
+      return read(key);
+    };
+    const store = createStoreOver(() => storage);
+    expect(store.persistent).toBe(false);
+    expect(store.get(GAME.storage.save)).toBe('{"version":1,"streak":9}');
+    expect(store.get(GAME.storage.eventLog)).toBeNull();
+  });
+
+  it('starts empty when nothing can be read either', () => {
+    const blocked: StorageLike = {
+      getItem() {
+        throw new DOMException('denied', 'SecurityError');
+      },
+      setItem() {
+        throw new DOMException('denied', 'SecurityError');
+      },
+      removeItem() {
+        throw new DOMException('denied', 'SecurityError');
+      },
+    };
+    const store = createStoreOver(() => blocked);
+    expect(store.persistent).toBe(false);
+    expect(store.get(GAME.storage.save)).toBeNull();
+  });
+
+  it('lets the clock continue from the stored day offset', () => {
+    const store = createStoreOver(readOnly);
+    expect(createClock(store).dayOffset()).toBe(2);
   });
 });
 

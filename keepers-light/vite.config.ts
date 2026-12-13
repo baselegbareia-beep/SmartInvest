@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from 'vite';
 import type { Plugin, PluginOption } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { crazyGamesTagAttributes } from './src/services/platform/crazygamesTag';
 
 /**
  * Three builds from one source, chosen with --mode:
@@ -12,8 +13,6 @@ import { VitePWA } from 'vite-plugin-pwa';
  * Every URL in the output is relative (`base: './'`): the game is served from sub-paths and from
  * sandboxed frames.
  */
-
-const CRAZYGAMES_SDK = 'https://sdk.crazygames.com/crazygames-sdk-v3.js';
 
 /** Build variables the code reads. Unset ones become '' so the code behind them is dropped. */
 const ENV_NAMES = [
@@ -31,13 +30,14 @@ const OUT_DIR: Record<string, string> = { crazygames: 'dist-crazygames', artifac
 const BACKGROUND = '#0b1420';
 
 /**
- * The portal's SDK as a plain script in the head: it has run (or failed to load) before the
- * game's module script starts, wherever in the head the tag lands.
+ * The portal's SDK as an `async` script in the head: the page and the game's own script never
+ * wait for the portal's host. The game's adapter (src/services/platform/crazygames.ts) finds the
+ * tag by its id and waits for the script's own load or error instead.
  */
 function crazyGamesSdk(): Plugin {
   return {
     name: 'kl-crazygames-sdk',
-    transformIndexHtml: () => [{ tag: 'script', attrs: { src: CRAZYGAMES_SDK }, injectTo: 'head' }],
+    transformIndexHtml: () => [{ tag: 'script', attrs: crazyGamesTagAttributes(), injectTo: 'head' }],
   };
 }
 
@@ -89,7 +89,8 @@ function pwa(): PluginOption {
       ],
     },
     injectManifest: {
-      globPatterns: ['**/*.{html,js,css,woff2,png,svg}'],
+      // txt: the licence notices (public/licenses.txt) open offline like the rest of the game.
+      globPatterns: ['**/*.{html,js,css,woff2,png,svg,txt}'],
       globIgnores: [
         // The analytics SDKs are fetched only by players who have statistics on.
         '**/sdk-*.js',

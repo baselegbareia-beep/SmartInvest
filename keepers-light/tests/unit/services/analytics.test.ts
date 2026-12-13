@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { GAME } from '../../../src/config/game';
 import type { EventName, EventProps, LevelRef, LoggedEvent } from '../../../src/contracts/events';
@@ -5,9 +6,10 @@ import type { Analytics, Clock } from '../../../src/contracts/services';
 import { createAnalytics, privacySignal } from '../../../src/services/analytics';
 import { PENDING_CAPACITY, RING_CAPACITY, createAnalyticsCore, readEventLog } from '../../../src/services/analytics/core';
 import type { AnalyticsContext, AnalyticsSink, SinkSpec } from '../../../src/services/analytics/core';
-import { GA_PROGRESSION, createGameAnalyticsSink, gaPart, mapToGameAnalytics } from '../../../src/services/analytics/gameanalytics';
+import { GA_FIELD_LIMITS, GA_PROGRESSION, createGameAnalyticsSink, gaCustomFields, gaPart, mapToGameAnalytics } from '../../../src/services/analytics/gameanalytics';
 import type { GameAnalyticsLike } from '../../../src/services/analytics/gameanalytics';
-import { DEFAULT_POSTHOG_HOST, createPosthogSink, posthogConfig } from '../../../src/services/analytics/posthog';
+import { DEFAULT_POSTHOG_HOST, POSTHOG_KEPT, createPosthogSink, posthogConfig } from '../../../src/services/analytics/posthog';
+import type { PosthogEvent, PosthogHook, PosthogLike } from '../../../src/services/analytics/posthog';
 import { createMemoryStore } from '../../../src/services/storage';
 
 function fixedClock(start = 1_000): Clock & { advance(ms: number): void } {
@@ -308,6 +310,87 @@ describe('the analytics facade', () => {
   });
 });
 
+describe('the session number, the built-in sinks and forgetting', () => {
+  it('stamps events tracked after setSession with the new number, locally and in every sink', () => {
+    const remote = recorder('posthog', true);
+    const { analytics } = core([remote.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.setSession(5);
+    analytics.track('map_view', { houses_lit: 2 });
+    expect(analytics.recent().map((event) => event.session)).toEqual([4, 5]);
+    expect(remote.events.map((item) => item.event.session)).toEqual([4, 5]);
+  });
+
+  it('names the remote sinks built in, whatever the switch says', () => {
+    const local = recorder('console', false);
+    const posthog = recorder('posthog', true);
+    const gameanalytics = recorder('gameanalytics', true);
+    const { analytics } = core([local.spec, posthog.spec, gameanalytics.spec], { enabled: false });
+    expect(analytics.remoteSinks()).toEqual(['posthog', 'gameanalytics']);
+    // sinks() keeps meaning "where events go right now".
+    expect(analytics.sinks()).toEqual(['local', 'console']);
+    analytics.setEnabled(true);
+    expect(analytics.remoteSinks()).toEqual(['posthog', 'gameanalytics']);
+    expect(analytics.sinks()).toEqual(['local', 'console', 'posthog', 'gameanalytics']);
+    analytics.setEnabled(false);
+    expect(analytics.remoteSinks()).toEqual(['posthog', 'gameanalytics']);
+  });
+
+  it('names no remote sink under the browser\'s privacy signal, or where none is built in', () => {
+    const posthog = recorder('posthog', true);
+    expect(core([posthog.spec], { privacySignal: true }).analytics.remoteSinks()).toEqual([]);
+    expect(core([recorder('console', false).spec]).analytics.remoteSinks()).toEqual([]);
+    expect(core([]).analytics.remoteSinks()).toEqual([]);
+  });
+
+  it('keeps naming a built-in sink whose SDK failed to load', () => {
+    const broken: SinkSpec = {
+      name: 'posthog',
+      remote: true,
+      load(): AnalyticsSink {
+        throw new Error('blocked');
+      },
+    };
+    const { analytics } = core([broken]);
+    analytics.track('map_view', { houses_lit: 1 });
+    expect(analytics.sinks()).toEqual(['local']);
+    expect(analytics.remoteSinks()).toEqual(['posthog']);
+  });
+
+  it('forget empties the local log and removes its stored copy', () => {
+    const { analytics, store } = core([]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.flush();
+    expect(readEventLog(store)).toHaveLength(2);
+
+    analytics.forget();
+    expect(analytics.recent()).toEqual([]);
+    expect(store.get(GAME.storage.eventLog)).toBeNull();
+    // Nothing of the old log comes back with the next write.
+    analytics.flush();
+    expect(store.get(GAME.storage.eventLog)).toBeNull();
+  });
+
+  it('logs as usual after forget', () => {
+    const { analytics, store } = core([]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.forget();
+    analytics.track('map_view', { houses_lit: 7 });
+    analytics.flush();
+    expect(analytics.recent().map((event) => event.props)).toEqual([{ houses_lit: 7 }]);
+    expect(readEventLog(store).map((event) => event.props)).toEqual([{ houses_lit: 7 }]);
+  });
+
+  it('forgets events that were tracked but not yet written', () => {
+    const { analytics, store } = core([]);
+    analytics.track('map_view', { houses_lit: 1 });
+    analytics.forget();
+    analytics.flush();
+    expect(store.get(GAME.storage.eventLog)).toBeNull();
+  });
+});
+
 describe('createAnalytics', () => {
   it('has only local sinks when no keys are configured', () => {
     const quiet = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
@@ -321,6 +404,30 @@ describe('createAnalytics', () => {
 
   it('reads no privacy signal where there is no navigator setting', () => {
     expect(privacySignal()).toBe(false);
+  });
+
+  it('takes Global Privacy Control and Do Not Track as the signal, and nothing else', () => {
+    expect(privacySignal({ globalPrivacyControl: true })).toBe(true);
+    expect(privacySignal({ doNotTrack: '1' })).toBe(true);
+    expect(privacySignal({ doNotTrack: 'yes' })).toBe(true);
+    expect(privacySignal({ globalPrivacyControl: false, doNotTrack: '0' })).toBe(false);
+    expect(privacySignal({ doNotTrack: null })).toBe(false);
+    expect(privacySignal({ doNotTrack: 'unspecified' })).toBe(false);
+    expect(privacySignal({})).toBe(false);
+  });
+
+  it('reads no signal from a browser that refuses the question', () => {
+    const refusing = {
+      get globalPrivacyControl(): boolean {
+        throw new Error('blocked');
+      },
+    };
+    expect(privacySignal(refusing)).toBe(false);
+  });
+
+  it('names no remote sink in a build without keys', () => {
+    const analytics = createAnalytics({ store: createMemoryStore(), clock: fixedClock(), platform: 'web', playerId: 'p', session: 1 });
+    expect(analytics.remoteSinks()).toEqual([]);
   });
 });
 
@@ -351,7 +458,7 @@ describe('the GameAnalytics mapping', () => {
 
   it('maps everything else to design events, with a value where one exists', () => {
     const cases: Array<[LoggedEvent, string, number | undefined]> = [
-      [logged('session_start', { session_n: 3, days_since_install: 2, platform: 'web', installed: false, source: 'share' }), 'session_start:share', 3],
+      [logged('session_start', { session_n: 3, days_since_install: 2, platform: 'web', installed: false, source: 'share_daily', first_source: 'direct' }), 'session_start:share_daily', 3],
       [logged('session_end', { duration_s: 120, levels_completed: 2, levels_started: 3 }), 'session_end', 120],
       [logged('ftue_step_3', { t_ms: 8200 }), 'ftue_step_3', 8200],
       [logged('restart', { ...level, time_s: 4, progress_pct: 60 }), 'restart:daily', 60],
@@ -385,7 +492,96 @@ describe('the GameAnalytics mapping', () => {
     expect(call).toEqual({ kind: 'design', id: 'settings_change:glass:sea_green_2', value: undefined });
   });
 
-  it('configures the SDK once and sends each call with the context as custom fields', () => {
+  describe('custom fields', () => {
+    const context = { app_version: '0.1.0', platform: 'web', ab_juice: 'full' };
+    const carried = { session: 1, ...context };
+
+    it('level_start keeps the whole level reference', () => {
+      expect(gaCustomFields(logged('level_start', level), context)).toEqual({
+        mode: 'daily',
+        id: 'daily-12',
+        difficulty: 40,
+        tier: 'medium',
+        seed: 7,
+        cells: 20,
+        mechanics: 'base',
+        ...carried,
+      });
+    });
+
+    it('level_complete keeps time, moves, undos, hints, stars and attempts', () => {
+      const event = logged('level_complete', { ...level, time_s: 31, moves: 22, undos: 2, hints: 1, stars: 3, attempts: 4 });
+      expect(gaCustomFields(event, context)).toEqual({ ...level, time_s: 31, moves: 22, undos: 2, hints: 1, stars: 3, attempts: 4, ...carried });
+    });
+
+    it('leaves a count of zero out, because the SDK cannot carry it', () => {
+      const event = logged('level_complete', { ...level, time_s: 31, moves: 22, undos: 0, hints: 0, stars: 3, attempts: 1 });
+      const fields = gaCustomFields(event, context);
+      expect(fields).toEqual({ ...level, time_s: 31, moves: 22, stars: 3, attempts: 1, ...carried });
+      expect(fields).not.toHaveProperty('undos');
+      expect(fields).not.toHaveProperty('hints');
+    });
+
+    it('level_abandon keeps time, progress and the reason', () => {
+      const event = logged('level_abandon', { ...level, mode: 'watch', id: 'watch-7', time_s: 12, progress_pct: 45, reason: 'skipped' });
+      expect(gaCustomFields(event, context)).toEqual({ ...level, mode: 'watch', id: 'watch-7', time_s: 12, progress_pct: 45, reason: 'skipped', ...carried });
+    });
+
+    it('daily_complete keeps day, attempts, stars, time, streak and weekday', () => {
+      const event = logged('daily_complete', { day: 12, attempts: 1, stars: 2, time_s: 44, streak: 5, weekday: 3 });
+      expect(gaCustomFields(event, context)).toEqual({ day: 12, attempts: 1, stars: 2, time_s: 44, streak: 5, weekday: 3, ...carried });
+    });
+
+    it('carries the session number of the event', () => {
+      expect(gaCustomFields({ ...logged('map_view', { houses_lit: 4 }), session: 9 }, {})).toEqual({ houses_lit: 4, session: 9 });
+    });
+
+    it('turns a boolean into a word and lets the event win over the context', () => {
+      const event = logged('session_start', { session_n: 3, days_since_install: 2, platform: 'web', installed: false, source: 'share_daily', first_source: 'direct' });
+      expect(gaCustomFields(event, { platform: 'artifact', app_version: '0.1.0' })).toEqual({
+        session_n: 3,
+        days_since_install: 2,
+        platform: 'web',
+        installed: 'false',
+        source: 'share_daily',
+        first_source: 'direct',
+        session: 1,
+        app_version: '0.1.0',
+      });
+      expect(gaCustomFields(logged('load_time', { ms: 840, cached: true }), {})).toEqual({ ms: 840, cached: 'true', session: 1 });
+    });
+
+    it('stays inside the limits of the SDK', () => {
+      const long = 'm'.repeat(GA_FIELD_LIMITS.textLength + 40);
+      const fields = gaCustomFields(logged('error', { message: long, where: '' }), {
+        'bad key': 'x',
+        ['k'.repeat(GA_FIELD_LIMITS.keyLength + 1)]: 'x',
+        nan: Number.NaN,
+        endless: Number.POSITIVE_INFINITY,
+        ok_1: 'kept',
+      });
+      expect(fields).toEqual({ message: 'm'.repeat(GA_FIELD_LIMITS.textLength), session: 1, ok_1: 'kept' });
+
+      const crowded: Record<string, number> = {};
+      for (let i = 0; i < 80; i++) crowded[`ctx_${i}`] = i + 1;
+      const capped = gaCustomFields(logged('level_start', level), crowded);
+      expect(Object.keys(capped)).toHaveLength(GA_FIELD_LIMITS.count);
+      // The event's own properties and the session come first; the context fills what is left.
+      expect(capped).toMatchObject({ ...level, session: 1, ctx_0: 1 });
+      expect(capped).not.toHaveProperty('ctx_79');
+    });
+
+    it('matches the limits the installed SDK enforces', () => {
+      const sdk = readFileSync('node_modules/gameanalytics/dist/GameAnalytics.esm.js', 'utf8');
+      expect(sdk).toContain(`MAX_CUSTOM_FIELDS_COUNT = ${GA_FIELD_LIMITS.count};`);
+      expect(sdk).toContain(`MAX_CUSTOM_FIELDS_KEY_LENGTH = ${GA_FIELD_LIMITS.keyLength};`);
+      expect(sdk).toContain(`MAX_CUSTOM_FIELDS_VALUE_STRING_LENGTH = ${GA_FIELD_LIMITS.textLength};`);
+      // The reason a zero is left out: the SDK omits every falsy value.
+      expect(sdk).toContain('if (!key || !value)');
+    });
+  });
+
+  it('configures the SDK once and sends each call with its custom fields', () => {
     const calls: unknown[][] = [];
     const sdk: GameAnalyticsLike = {
       setEnabledInfoLog: (on) => void calls.push(['setEnabledInfoLog', on]),
@@ -408,13 +604,14 @@ describe('the GameAnalytics mapping', () => {
     calls.length = 0;
 
     const context = { app_version: '0.1.0', platform: 'web', ab_juice: 'full' };
+    const carried = { session: 1, ...context };
     sink.event(logged('level_start', level), context);
     sink.event(logged('map_view', { houses_lit: 4 }), context);
     sink.event(logged('wellbeing_survey', { answer: 'yes' }), context);
     expect(calls).toEqual([
-      ['progression', GA_PROGRESSION.start, 'daily', 'daily-12', undefined, undefined, context],
-      ['design', 'map_view', 4, context],
-      ['design', 'wellbeing_survey:yes', undefined, context],
+      ['progression', GA_PROGRESSION.start, 'daily', 'daily-12', undefined, undefined, { ...level, ...carried }],
+      ['design', 'map_view', 4, { houses_lit: 4, ...carried }],
+      ['design', 'wellbeing_survey:yes', undefined, { answer: 'yes', ...carried }],
     ]);
     calls.length = 0;
 
@@ -423,13 +620,134 @@ describe('the GameAnalytics mapping', () => {
     sink.flush?.();
     sink.event(logged('map_view', { houses_lit: 5 }), context);
     sink.setEnabled?.(false);
-    expect(calls).toEqual([['onStop'], ['onResume'], ['design', 'map_view', 5, context], ['submission', false]]);
+    expect(calls).toEqual([['onStop'], ['onResume'], ['design', 'map_view', 5, { houses_lit: 5, ...carried }], ['submission', false]]);
   });
 });
 
+/** What posthog-js 1.458.9 adds to an event by itself, plus a name no version has used yet. */
+const CLIENT_PROPERTIES: Record<string, unknown> = {
+  $os: 'Android',
+  $browser: 'Chrome',
+  $browser_version: 131,
+  $device_type: 'Mobile',
+  $timezone: 'Europe/Berlin',
+  $timezone_offset: -60,
+  $browser_language: 'de-DE',
+  $screen_height: 844,
+  $screen_width: 390,
+  $viewport_height: 760,
+  $viewport_width: 390,
+  $current_url: 'https://example.org/kl/?from=dana#watch-1E000-2G003-RJ0Z',
+  $host: 'example.org',
+  $pathname: '/kl/',
+  $referrer: 'https://forum.example.test/private/thread/4711?user=dana',
+  $referring_domain: 'forum.example.test',
+  $raw_user_agent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8)',
+  $session_entry_url: 'https://example.org/kl/?from=dana#watch-1E000-2G003-RJ0Z',
+  $session_entry_referrer: 'https://forum.example.test/private/thread/4711?user=dana',
+  $session_entry_referring_domain: 'forum.example.test',
+  $session_entry_host: 'example.org',
+  $session_entry_pathname: '/kl/',
+  $initial_current_url: 'https://example.org/kl/',
+  $initial_referrer: 'https://forum.example.test/',
+  $session_id: 'session-uuid',
+  $window_id: 'window-uuid',
+  $device_id: 'device-uuid',
+  $insert_id: 'insert-id',
+  $time: 1.5,
+  $lib: 'web',
+  $lib_version: '1.458.9',
+  $is_identified: false,
+  $process_person_profile: true,
+  $lib_rate_limit_remaining_tokens: 99,
+  $invented_by_a_later_version: 'anything',
+};
+
+/**
+ * A stand-in that behaves like posthog-js 1.458.9 wherever the sink relies on it: `capture` does
+ * nothing before `init`; it adds the client's own properties and runs `before_send` at capture
+ * time (not when a request goes out); the event is then queued for a later batch, or sent at
+ * once when `request_batching` is false; every request, a retry included, passes one dispatcher
+ * that drops it while `__loaded` is false.
+ */
+function fakePosthog(): {
+  client: PosthogLike & { __loaded: boolean };
+  delivered: PosthogEvent[];
+  captured: string[];
+  config(): Record<string, unknown>;
+  setOnline(online: boolean): void;
+  /** The client's timers: send the waiting batch, try failed requests again. */
+  runTimers(): void;
+} {
+  const delivered: PosthogEvent[] = [];
+  const captured: string[] = [];
+  let config: Record<string, unknown> = {};
+  let token = '';
+  let online = true;
+  let batch: PosthogEvent[] = [];
+  let retries: PosthogEvent[] = [];
+
+  function dispatch(event: PosthogEvent): void {
+    if (!client.__loaded) return;
+    if (online) delivered.push(event);
+    else retries.push(event);
+  }
+
+  const client = {
+    __loaded: false,
+    init(key: string, next: Record<string, unknown>): void {
+      token = key;
+      config = next;
+      client.__loaded = true;
+    },
+    capture(event: string, properties: Record<string, unknown> = {}): void {
+      if (!client.__loaded) return;
+      captured.push(event);
+      const distinctId = (config.bootstrap as { distinctID: string }).distinctID;
+      const built = {
+        uuid: `uuid-${captured.length}`,
+        event,
+        properties: { ...properties, ...CLIENT_PROPERTIES, token, distinct_id: distinctId },
+        $set: { $browser: 'Chrome' },
+        $set_once: { $initial_referrer: 'https://forum.example.test/' },
+        timestamp: new Date(5_000),
+      };
+      const hook = config.before_send as PosthogHook | undefined;
+      const outgoing = hook ? hook(built) : built;
+      if (!outgoing) return;
+      if (config.request_batching === false) dispatch(outgoing);
+      else batch.push(outgoing);
+    },
+  };
+
+  return {
+    client,
+    delivered,
+    captured,
+    config: () => config,
+    setOnline: (next) => void (online = next),
+    runTimers(): void {
+      const waiting = [...batch, ...retries];
+      batch = [];
+      retries = [];
+      waiting.forEach(dispatch);
+    },
+  };
+}
+
 describe('the PostHog sink', () => {
+  const sessionStart: LoggedEvent = {
+    name: 'session_start',
+    props: { session_n: 2, days_since_install: 1, platform: 'web', installed: true, source: 'share_watch', first_source: 'direct' },
+    at: 5,
+    session: 2,
+  };
+  const context = { app_version: '0.1.0', platform: 'artifact', ab_juice: 'full' };
+  const options = { key: 'phc_test', playerId: 'anon-1' };
+
   it('initialises for the minimum of data', () => {
-    const config = posthogConfig('https://ph.example', 'anon-1');
+    const hook: PosthogHook = (captured) => captured;
+    const config = posthogConfig('https://ph.example', 'anon-1', hook);
     expect(config).toMatchObject({
       api_host: 'https://ph.example',
       autocapture: false,
@@ -441,36 +759,155 @@ describe('the PostHog sink', () => {
       advanced_disable_flags: true,
       persistence: 'memory',
       person_profiles: 'never',
+      save_referrer: false,
+      save_campaign_params: false,
+      respect_dnt: true,
+      request_batching: false,
       bootstrap: { distinctID: 'anon-1', isIdentifiedID: false },
     });
-    expect(config.property_denylist).toEqual(expect.arrayContaining(['$current_url', '$referrer', '$raw_user_agent']));
+    expect(config.before_send).toBe(hook);
+    // The deny list is gone: what leaves is decided by the allow-list in the hook.
+    expect(config).not.toHaveProperty('property_denylist');
   });
 
-  it('captures events with context, props and the session, and sends on flush', () => {
-    const calls: unknown[][] = [];
-    const client = {
-      init: (token: string, config: Record<string, unknown>) => void calls.push(['init', token, config.api_host, config.bootstrap]),
-      capture: (event: string, properties?: Record<string, unknown>) => void calls.push(['capture', event, properties]),
-      _handle_unload: () => void calls.push(['unload']),
-    };
-    const sink = createPosthogSink(client, { key: 'phc_test', playerId: 'anon-1' });
-    expect(calls).toEqual([['init', 'phc_test', DEFAULT_POSTHOG_HOST, { distinctID: 'anon-1', isIdentifiedID: false }]]);
-    calls.length = 0;
+  it('starts the client with the key, the host and the anonymous id', () => {
+    const fake = fakePosthog();
+    createPosthogSink(fake.client, options);
+    expect(fake.config()).toMatchObject({ api_host: DEFAULT_POSTHOG_HOST, bootstrap: { distinctID: 'anon-1', isIdentifiedID: false } });
 
-    sink.event({ name: 'session_start', props: { session_n: 2, days_since_install: 1, platform: 'web', installed: true, source: 'installed' }, at: 5, session: 2 }, { app_version: '0.1.0', platform: 'artifact', ab_juice: 'full' });
-    sink.flush?.();
-    expect(calls).toEqual([
-      // An event's own property wins over a context property of the same name.
-      ['capture', 'session_start', { app_version: '0.1.0', platform: 'web', ab_juice: 'full', session_n: 2, days_since_install: 1, installed: true, source: 'installed', session: 2 }],
-      ['unload'],
-    ]);
+    const elsewhere = fakePosthog();
+    createPosthogSink(elsewhere.client, { ...options, host: 'https://us.i.posthog.com' });
+    expect(elsewhere.config().api_host).toBe('https://us.i.posthog.com');
   });
 
-  it('honours a configured host and works with a client that has no unload hook', () => {
-    let host: unknown;
-    const client = { init: (_token: string, config: Record<string, unknown>) => void (host = config.api_host), capture: () => undefined };
-    const sink = createPosthogSink(client, { key: 'k', host: 'https://us.i.posthog.com', playerId: 'p' });
-    expect(host).toBe('https://us.i.posthog.com');
-    expect(() => sink.flush?.()).not.toThrow();
+  it('sends an event with the game\'s own properties, four of the client\'s and nothing else', () => {
+    const fake = fakePosthog();
+    const sink = createPosthogSink(fake.client, options);
+    sink.event(sessionStart, context);
+
+    // Sent as it is captured: nothing waits for the client's timers.
+    expect(fake.delivered).toHaveLength(1);
+    expect(fake.delivered[0]).toStrictEqual({
+      uuid: 'uuid-1',
+      event: 'session_start',
+      timestamp: new Date(5_000),
+      properties: {
+        // The game's own: the context, the event's properties (which win), the session.
+        app_version: '0.1.0',
+        ab_juice: 'full',
+        platform: 'web',
+        session_n: 2,
+        days_since_install: 1,
+        installed: true,
+        source: 'share_watch',
+        first_source: 'direct',
+        session: 2,
+        // The client's: the project key, the anonymous id, the library and its version.
+        token: 'phc_test',
+        distinct_id: 'anon-1',
+        $lib: 'web',
+        $lib_version: '1.458.9',
+        // Forced: no person profile, no place derived from the request.
+        $process_person_profile: false,
+        $geoip_disable: true,
+      },
+    });
+    expect(POSTHOG_KEPT).toEqual(['token', 'distinct_id', '$lib', '$lib_version']);
+  });
+
+  it('lets nothing that names the page, the referrer or the device through', () => {
+    const fake = fakePosthog();
+    const sink = createPosthogSink(fake.client, options);
+    sink.event(sessionStart, context);
+    const text = JSON.stringify(fake.delivered);
+    for (const leak of ['example.org', 'forum.example.test', 'watch-1E000', 'dana', 'Mozilla', 'Android', 'Europe/Berlin', 'session-uuid', 'device-uuid', '$set']) {
+      expect(text, leak).not.toContain(leak);
+    }
+  });
+
+  it('does not let a game property pose as one of the client\'s', () => {
+    const fake = fakePosthog();
+    const sink = createPosthogSink(fake.client, options);
+    sink.event({ name: 'map_view', props: { houses_lit: 3 }, at: 5, session: 2 }, { $current_url: 'https://example.org/', token: 'forged', distinct_id: 'forged', $geoip_disable: false });
+    expect(fake.delivered[0]?.properties).toStrictEqual({
+      houses_lit: 3,
+      session: 2,
+      token: 'phc_test',
+      distinct_id: 'anon-1',
+      $lib: 'web',
+      $lib_version: '1.458.9',
+      $process_person_profile: false,
+      $geoip_disable: true,
+    });
+  });
+
+  it('drops an event the client makes up by itself', () => {
+    const fake = fakePosthog();
+    createPosthogSink(fake.client, options);
+    fake.client.capture('$pageleave');
+    fake.client.capture('$identify', { $anon_distinct_id: 'x' });
+    expect(fake.captured).toEqual(['$pageleave', '$identify']);
+    expect(fake.delivered).toEqual([]);
+  });
+
+  it('capture, switch off: nothing is delivered, not even what was waiting for another try', () => {
+    const fake = fakePosthog();
+    const sink = createPosthogSink(fake.client, options);
+
+    // The request for this event fails (no connection): the client keeps it to try again.
+    fake.setOnline(false);
+    sink.event(sessionStart, context);
+    expect(fake.delivered).toEqual([]);
+
+    sink.setEnabled?.(false);
+    fake.setOnline(true);
+    fake.runTimers();
+    expect(fake.delivered).toEqual([]);
+
+    // Captured while off: it never reaches the client.
+    sink.event({ name: 'map_view', props: { houses_lit: 1 }, at: 6, session: 2 }, context);
+    fake.runTimers();
+    expect(fake.captured).toEqual(['session_start']);
+    expect(fake.delivered).toEqual([]);
+  });
+
+  it('carries on with later events when statistics are switched on again', () => {
+    const fake = fakePosthog();
+    const sink = createPosthogSink(fake.client, options);
+    sink.setEnabled?.(false);
+    sink.event({ name: 'map_view', props: { houses_lit: 1 }, at: 6, session: 2 }, context);
+    sink.setEnabled?.(true);
+    sink.event({ name: 'map_view', props: { houses_lit: 2 }, at: 7, session: 2 }, context);
+    fake.runTimers();
+    expect(fake.delivered.map((event) => event.properties.houses_lit)).toEqual([2]);
+  });
+
+  it('never marks a client as started that did not start, and still keeps events from it while off', () => {
+    const calls: string[] = [];
+    const client: PosthogLike = { init: () => undefined, capture: (event) => void calls.push(event) };
+    const sink = createPosthogSink(client, options);
+    sink.setEnabled?.(false);
+    expect(client.__loaded).toBeUndefined();
+    // No flag to lower on this client: the sink itself holds the event back.
+    sink.event({ name: 'map_view', props: { houses_lit: 1 }, at: 6, session: 2 }, context);
+    expect(calls).toEqual([]);
+    sink.setEnabled?.(true);
+    expect(client.__loaded).toBeUndefined();
+    sink.event({ name: 'map_view', props: { houses_lit: 2 }, at: 7, session: 2 }, context);
+    expect(calls).toEqual(['map_view']);
+  });
+
+  it('relies only on what the installed client really does', () => {
+    // The dispatcher every request passes (queue, retry and unload alike) drops while not loaded.
+    const dispatcher = readFileSync('node_modules/posthog-js/lib/src/request-dispatch.js', 'utf8');
+    expect(dispatcher).toMatch(/function sendRequest\(instance, options, onResponse\) \{[\s\S]{0,900}?if \(!instance\.__loaded\) \{[\s\S]{0,200}?return;/);
+    // The flag, the hook and the switch for batching are part of the client's declared surface.
+    expect(readFileSync('node_modules/posthog-js/dist/module.slim.no-external.d.ts', 'utf8')).toContain('__loaded: boolean;');
+    const settings = readFileSync('node_modules/@posthog/types/dist/posthog-config.d.ts', 'utf8');
+    expect(settings).toContain('before_send?: BeforeSendFn');
+    expect(settings).toContain('request_batching: boolean;');
+    // ...and are in the file the game loads.
+    const bundle = readFileSync('node_modules/posthog-js/dist/module.slim.no-external.js', 'utf8');
+    for (const name of ['__loaded', 'before_send', 'request_batching', '$geoip_disable']) expect(bundle, name).toContain(name);
   });
 });

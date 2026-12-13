@@ -30,6 +30,35 @@
         text-align: center;
       }
     </style>
+    <script>
+      // One of the game's own files could not be loaded (a host that blocks it): say so instead of
+      // showing an empty night. Only for a script or stylesheet this page refers to by a relative
+      // address, and only while the game has not drawn anything. The sentence is BOOT.failed
+      // (src/content/strings.ts); a unit test keeps the two equal.
+      addEventListener(
+        'error',
+        function (event) {
+          var el = event.target;
+          var tag = el && el.tagName;
+          var address =
+            tag === 'SCRIPT' ? el.getAttribute('src') : tag === 'LINK' && /^(stylesheet|modulepreload)$/.test(el.rel) ? el.getAttribute('href') : null;
+          if (!address || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(address)) return;
+          (function show() {
+            if (!document.body) return document.addEventListener('DOMContentLoaded', show);
+            var app = document.getElementById('app');
+            if ((app && app.firstChild) || document.getElementById('kl-failed')) return;
+            var note = document.createElement('p');
+            note.id = 'kl-failed';
+            note.setAttribute('role', 'alert');
+            note.textContent = "Keeper's Light could not start in this browser. Reloading the page may help; your progress is not affected.";
+            note.style.cssText =
+              'position:fixed;inset:0;margin:0;padding:2rem 1.25rem;display:grid;place-items:center;text-align:center;font:1rem/1.5 system-ui,sans-serif;z-index:1000;background:#0b1420';
+            document.body.appendChild(note);
+          })();
+        },
+        true
+      );
+    </script>
   </head>
   <body>
     <div id="app"></div>

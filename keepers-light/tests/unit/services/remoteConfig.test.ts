@@ -61,25 +61,34 @@ describe('applyOverrides', () => {
     ['ftue.enabled', false],
     ['ftue.idleHintMs', 0],
     ['ftue.idleHintMs', 8000],
+    ['ftue.idleHintMs', 20_000],
     ['juice', 'minimal'],
     ['watch.curve', 'linear'],
     ['watch.access', 'afterDaily'],
-    ['watch.rareLanternChance', 0],
+    ['watch.rareLanternChance', 0.05],
     ['watch.rareLanternChance', 1],
     ['watch.rareLanternChance', 0.25],
     ['watch.rareLanternMinSolved', 0],
+    ['watch.rareLanternMinSolved', 30],
     ['daily.reward', 'lantern'],
     ['share.wording', 'b'],
     ['streak.mode', 'none'],
-    ['streak.maxFreezes', 0],
+    ['streak.maxFreezes', 1],
+    ['streak.maxFreezes', 10],
     ['streak.freezeEveryNights', 1],
-    ['streak.repairMaxMissedNights', 14],
-    ['wellbeing.breakReminderMinutes', 0],
-    ['wellbeing.surveyIntervalDays', 60],
-    ['wellbeing.surveyMinDailies', 3],
-    ['reminders.minDailiesBeforePrompt', 5],
-    ['reminders.promptCooldownDays', 30],
-    ['hint.steps', 5],
+    ['streak.freezeEveryNights', 30],
+    ['streak.repairMaxMissedNights', 1],
+    ['streak.repairMaxMissedNights', 365],
+    ['wellbeing.breakReminderMinutes', 10],
+    ['wellbeing.breakReminderMinutes', 240],
+    ['wellbeing.surveyIntervalDays', 28],
+    ['wellbeing.surveyIntervalDays', 35],
+    ['wellbeing.surveyMinDailies', 1],
+    ['wellbeing.surveyMinDailies', 30],
+    ['reminders.minDailiesBeforePrompt', 3],
+    ['reminders.minDailiesBeforePrompt', 365],
+    ['hint.steps', 1],
+    ['hint.steps', 20],
   ];
 
   const ignored: Array<[string, unknown, string]> = [
@@ -91,25 +100,82 @@ describe('applyOverrides', () => {
     ['ftue.enabled', 'false', 'string for a boolean'],
     ['ftue.enabled', 0, 'number for a boolean'],
     ['ftue.idleHintMs', '5000', 'string for a number'],
-    ['ftue.idleHintMs', -1, 'negative duration'],
     ['ftue.idleHintMs', 2.5, 'fraction of a millisecond'],
-    ['ftue.idleHintMs', 600_000, 'beyond the bound'],
     ['juice', 'maximal', 'unknown word'],
     ['juice', true, 'boolean for a word'],
     ['watch.curve', 'SAW', 'wrong case'],
     ['watch.access', 'never', 'unknown word'],
-    ['watch.rareLanternChance', 1.01, 'chance above 1'],
-    ['watch.rareLanternChance', -0.1, 'chance below 0'],
     ['watch.rareLanternChance', Number.NaN, 'not a number'],
     ['watch.rareLanternChance', Number.POSITIVE_INFINITY, 'not finite'],
-    ['watch.rareLanternMinSolved', -3, 'negative count'],
     ['watch.rareLanternMinSolved', 1.5, 'fractional count'],
-    ['streak.maxFreezes', -1, 'negative count'],
-    ['streak.freezeEveryNights', 0, 'a freeze every zero nights'],
-    ['hint.steps', 0, 'a hint that shows nothing'],
     ['hint.steps', null, 'null'],
     ['share.wording', 'c', 'unknown word'],
+    ['reminders.promptCooldownDays', 30, 'no longer a tunable: the offer is made once'],
   ];
+
+  /**
+   * The bounds that keep the player-first rules: [path, lowest accepted, highest accepted, the
+   * step below and above]. A value outside is dropped and the default stays; it is never pulled
+   * to the nearest bound.
+   */
+  const bounds: Array<[string, number, number, number]> = [
+    ['ftue.idleHintMs', 0, 20_000, 1],
+    ['watch.rareLanternChance', 0.05, 1, 0.01],
+    ['watch.rareLanternMinSolved', 0, 30, 1],
+    ['streak.maxFreezes', 1, 10, 1],
+    ['streak.freezeEveryNights', 1, 30, 1],
+    ['streak.repairMaxMissedNights', 1, 365, 1],
+    ['wellbeing.breakReminderMinutes', 10, 240, 1],
+    ['wellbeing.surveyIntervalDays', 28, 35, 1],
+    ['wellbeing.surveyMinDailies', 1, 30, 1],
+    ['reminders.minDailiesBeforePrompt', 3, 365, 1],
+    ['hint.steps', 1, 20, 1],
+  ];
+
+  it('has a floor and a ceiling for every number, and tests both', () => {
+    const numeric = Object.entries(TUNABLE_RULES)
+      .filter(([, rule]) => rule.kind === 'number')
+      .map(([path]) => path);
+    expect(bounds.map(([path]) => path).sort()).toEqual(numeric.sort());
+    for (const [path, min, max] of bounds) expect(TUNABLE_RULES[path], path).toMatchObject({ kind: 'number', min, max });
+  });
+
+  it.each(bounds)('%s: the floor %d and the ceiling %d are accepted', (path, min, max) => {
+    expect(valueAt(applyOverrides(DEFAULT_TUNABLES, { [path]: min }), path)).toBe(min);
+    expect(valueAt(applyOverrides(DEFAULT_TUNABLES, { [path]: max }), path)).toBe(max);
+  });
+
+  it.each(bounds)('%s: a value below the floor is dropped, not raised to it', (path, min, _max, step) => {
+    const below = min - step;
+    expect(applyOverrides(DEFAULT_TUNABLES, { [path]: below })).toEqual(DEFAULT_TUNABLES);
+    expect(validOverrides({ [path]: below })).toEqual({});
+  });
+
+  it.each(bounds)('%s: a value above the ceiling is dropped, not lowered to it', (path, _min, max, step) => {
+    const above = max + step;
+    expect(applyOverrides(DEFAULT_TUNABLES, { [path]: above })).toEqual(DEFAULT_TUNABLES);
+    expect(validOverrides({ [path]: above })).toEqual({});
+  });
+
+  it('cannot switch a promise to the player off', () => {
+    const hostile = {
+      'reminders.minDailiesBeforePrompt': 0,
+      'streak.maxFreezes': 0,
+      'streak.repairMaxMissedNights': 0,
+      'streak.freezeEveryNights': 365,
+      'wellbeing.surveyIntervalDays': 0,
+      'wellbeing.breakReminderMinutes': 0,
+      'wellbeing.surveyMinDailies': 10_000,
+      'watch.rareLanternChance': 0,
+      'watch.rareLanternMinSolved': 10_000,
+      'hint.steps': 0,
+    };
+    expect(applyOverrides(DEFAULT_TUNABLES, hostile)).toEqual(DEFAULT_TUNABLES);
+    // The same check stands between the cached remote file and a session.
+    const store = createMemoryStore();
+    store.set(GAME.storage.remoteConfig, JSON.stringify({ tunables: hostile }));
+    expect(createRemoteConfig({ store, playerId: 'p', sticky: {}, url: '' }).tunables).toEqual(DEFAULT_TUNABLES);
+  });
 
   it.each(accepted)('accepts %s = %j', (path, value) => {
     const result = applyOverrides(DEFAULT_TUNABLES, { [path]: value });
@@ -266,6 +332,14 @@ describe('createRemoteConfig', () => {
     expect(EXPERIMENTS.every((experiment) => !experiment.enabled)).toBe(true);
     expect(config.variants).toEqual({});
     expect(config.assignments).toEqual({});
+  });
+
+  it('says whether this copy fetches a settings file', () => {
+    const base = { store: createMemoryStore(), playerId: 'p', sticky: {} };
+    expect(createRemoteConfig({ ...base, url: '' }).fetchesFile).toBe(false);
+    expect(createRemoteConfig({ ...base, url: 'https://config.example/kl.json' }).fetchesFile).toBe(true);
+    // The default comes from VITE_REMOTE_CONFIG_URL, which the tests do not set.
+    expect(createRemoteConfig(base).fetchesFile).toBe(false);
   });
 
   it('applies the cached remote file over the defaults', () => {

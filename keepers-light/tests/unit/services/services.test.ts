@@ -10,6 +10,8 @@ describe('createServices', () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
   });
 
   it('assembles every service where the browser offers nothing at all (plain Node)', async () => {
@@ -28,6 +30,9 @@ describe('createServices', () => {
     // The shipped experiments are all disabled: a known earlier assignment is kept, an unknown one dropped.
     expect(assignments).toEqual({ juice: 'minimal' });
     expect(services.reminders.capability()).toBe('none');
+    // No key and no settings address in this build: nothing can ever leave the device.
+    expect(services.analytics.remoteSinks()).toEqual([]);
+    expect(services.config.fetchesFile).toBe(false);
     await expect(services.platform.init()).resolves.toBeUndefined();
     await expect(services.config.refresh()).resolves.toBeUndefined();
 
@@ -57,5 +62,36 @@ describe('createServices', () => {
     expect(services.analytics.sinks()).toEqual(['local', 'console']);
     expect(services.analytics.recent()).toHaveLength(1);
     quiet.mockRestore();
+  });
+
+  describe('a build made with keys and a settings address', () => {
+    function keyed(analyticsEnabled: boolean): ReturnType<typeof createServices>['services'] {
+      // The settings file is fetched by a timer a few seconds in: it must not fire in a test.
+      vi.useFakeTimers();
+      vi.stubEnv('VITE_POSTHOG_KEY', 'phc_test');
+      vi.stubEnv('VITE_GA_GAME_KEY', 'game');
+      vi.stubEnv('VITE_GA_SECRET_KEY', 'secret');
+      vi.stubEnv('VITE_REMOTE_CONFIG_URL', 'https://config.example.test/kl.json');
+      const store = createMemoryStore();
+      return createServices({ store, clock: createClock(store), playerId: 'anon-3', session: 1, sticky: {}, analyticsEnabled }).services;
+    }
+
+    it('says what it can send and fetch, also while statistics are switched off', () => {
+      const quiet = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+      const services = keyed(false);
+      expect(services.analytics.remoteSinks()).toEqual(['posthog', 'gameanalytics']);
+      expect(services.analytics.sinks()).toEqual(['local', 'console']);
+      expect(services.config.fetchesFile).toBe(true);
+      quiet.mockRestore();
+    });
+
+    it('names no remote sink for a browser that sends a privacy signal', () => {
+      for (const navigator of [{ globalPrivacyControl: true }, { doNotTrack: '1' }]) {
+        vi.stubGlobal('navigator', navigator);
+        const services = keyed(true);
+        expect(services.analytics.remoteSinks()).toEqual([]);
+        expect(services.analytics.sinks()).toEqual(['local', 'console']);
+      }
+    });
   });
 });

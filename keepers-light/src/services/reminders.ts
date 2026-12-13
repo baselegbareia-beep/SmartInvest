@@ -1,4 +1,5 @@
 import type { Clock, Platform, ReminderCapability, ReminderState, Reminders } from '../contracts/services';
+import { publicAddress } from './platform/shared';
 import { REMINDER_BODY, REMINDER_MIN_INTERVAL_MS, REMINDER_TAG, REMINDER_TITLE, clearWorkerState, writeWorkerState } from './reminderState';
 import type { WorkerReminderState } from './reminderState';
 
@@ -147,6 +148,11 @@ export interface RemindersDeps {
   platform: Platform;
   /** The game's clock; its debug day offset is passed on to the worker. */
   clock?: Clock;
+  /**
+   * The address a calendar entry opens. Default: the game's public address. It is not a share
+   * link: a visit through it is marked as coming from the reminder, not from a share.
+   */
+  address?: () => string;
 }
 
 export function createReminders(deps: RemindersDeps): Reminders {
@@ -302,7 +308,7 @@ export function createReminders(deps: RemindersDeps): Reminders {
     calendarFile(hour, minute): Blob | null {
       if (capability() !== 'calendar') return null;
       try {
-        const text = buildCalendarFile(hour, minute, reminderLink(platform.shareUrl()), Date.now());
+        const text = buildCalendarFile(hour, minute, reminderLink((deps.address ?? publicAddress)()), Date.now());
         return new Blob([text], { type: 'text/calendar;charset=utf-8' });
       } catch {
         return null;

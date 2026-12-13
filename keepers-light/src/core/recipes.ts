@@ -24,6 +24,12 @@ export interface Recipe {
   /** Rejection-sampling limit. */
   attempts: number;
   /**
+   * Attempts that pass before each further wanted tier becomes acceptable. Absent: 2, so the
+   * tiers after the first shape the mix. Set to `attempts`, the first tier is held out for as long
+   * as there are attempts and the others are only what is kept when none of them gave it.
+   */
+  tierPatience?: number;
+  /**
    * The most playouts the casual walker may win (out of PLAYOUTS in difficulty.ts). A board above
    * it is a corridor: the generator passes it over while any attempt produces something else.
    * Absent: no limit.
@@ -222,15 +228,26 @@ interface WatchSlot {
   smaller: boolean;
   /** At most one mechanic on this board. */
   light: boolean;
+  /** Steps up the easy band of the box (EASY_ISLANDS): a fuller island, the same tier. */
+  fuller: number;
+  /** The one hard board of the lap: `hard` is held out for; `medium` is what is kept when no attempt gave it. */
+  peak: boolean;
 }
 
-/** The saw: easy, easy, a little harder, hard, breather. */
+/**
+ * The saw: three easy boards, one hard, then a breather.
+ *
+ * The three easy boards are not the same board three times: the first is the lightest (the
+ * smallest island of the three, one mechanic at most), the second and third may carry two
+ * mechanics and each has a slightly fuller island than the one before. All three want `easy`.
+ * The fourth is the peak. The fifth is one size smaller, light, and wants `gentle`.
+ */
 const SAW: readonly WatchSlot[] = [
-  { tiers: ['easy', 'gentle'], smaller: false, light: true },
-  { tiers: ['easy', 'gentle'], smaller: false, light: false },
-  { tiers: ['medium', 'easy'], smaller: false, light: false },
-  { tiers: ['hard', 'medium'], smaller: false, light: false },
-  { tiers: ['gentle', 'easy'], smaller: true, light: true },
+  { tiers: ['easy', 'gentle'], smaller: false, light: true, fuller: 0, peak: false },
+  { tiers: ['easy', 'gentle'], smaller: false, light: false, fuller: 1, peak: false },
+  { tiers: ['easy', 'gentle'], smaller: false, light: false, fuller: 2, peak: false },
+  { tiers: ['hard', 'medium'], smaller: false, light: false, fuller: 0, peak: true },
+  { tiers: ['gentle', 'easy'], smaller: true, light: true, fuller: 0, peak: false },
 ];
 
 /** Boxes from small to large; a lap's box is capped at 6x6 so a board stays 30 to 90 seconds long. */
@@ -247,13 +264,70 @@ function watchBoxIndex(lap: number): number {
   return 3;
 }
 
+interface CoverageBand {
+  /** Coverage is drawn from base + fuller * step .. base + fuller * step + spread - 1 by a hash of the key. */
+  base: number;
+  spread: number;
+  step: number;
+}
+
+/**
+ * Where the easy boards of the saw (and its breather) take their islands from, per box of
+ * WATCH_BOXES. The casual walker lights a board easily only when the island leaves it few ways to
+ * go wrong, and a larger box needs a more broken island for that: measured over 300 attempts per
+ * point, the share of attempts in the wanted range (60 to 180 wins of 200) falls below one in
+ * seven above 80% in a 5x5 box, above 74% in 5x6 and above 70% in 6x6, with or without mechanics.
+ * Every band ends at or under those marks, so forty attempts all but always hold an easy board.
+ */
+const EASY_ISLANDS: readonly CoverageBand[] = [
+  { base: 76, spread: 13, step: 0 },
+  { base: 64, spread: 9, step: 4 },
+  { base: 60, spread: 8, step: 3 },
+  { base: 60, spread: 7, step: 2 },
+];
+
+/**
+ * The coverage base of the peak, per box of WATCH_BOXES (the 4x5 box never holds a peak) and per
+ * number of mechanics on the board; nine points of spread on top. Mechanics make an open island
+ * harder for the walker much faster than they make a broken one harder, so a board with more of
+ * them takes a little less land, or most attempts would be `expert`. No band reaches the full box:
+ * a peak always has a coast to read.
+ */
+const PEAK_ISLANDS: readonly (readonly [number, number, number])[] = [
+  [82, 84, 82],
+  [82, 84, 82],
+  [82, 80, 76],
+  [80, 76, 72],
+];
+const PEAK_SPREAD = 9;
+
+function sawCoverage(slot: WatchSlot, box: number, mechanics: number, style: number): number {
+  if (slot.peak) return PEAK_ISLANDS[box]![mechanics]! + (style % PEAK_SPREAD);
+  const band = EASY_ISLANDS[box]!;
+  return band.base + slot.fuller * band.step + (style % band.spread);
+}
+
 function linearTiers(lap: number, step: number): DifficultyTier[] {
   if (lap < 2) return ['easy', 'gentle'];
   if (lap < 6) return ['medium', 'easy'];
   return step % 2 === 0 ? ['medium', 'easy'] : ['hard', 'medium'];
 }
 
+/** Easier boards want a more broken island (more forced steps); a large box needs it more. */
+function linearCoverage(aim: DifficultyTier, w: number, h: number, style: number): number {
+  const base = (aim === 'hard' ? 80 : aim === 'medium' ? 76 : 70) - (w * h >= 36 ? 4 : 0) + (w * h <= 20 ? 6 : 0);
+  return base + (style % 13);
+}
+
 const WATCH_ATTEMPTS = 40;
+/**
+ * The saw looks further than the linear curve, because a board of the wrong tier breaks the
+ * rhythm of the lap. The worst cases are a 6x6 box for the easy boards and base rules in a 5x5
+ * box for the peak: about one attempt in seven gives the wanted tier there, and at that rate
+ * sixty-four attempts miss it about once in twenty thousand boards. The extra attempts are only
+ * ever spent on the few boards that need them.
+ */
+const SAW_ATTEMPTS = 64;
 
 /**
  * The recipe of a generated Night Watch board (index 17 and later; earlier indices come from the
@@ -263,38 +337,37 @@ export function watchRecipe(key: WatchKey): Recipe {
   const k = normalizeWatchKey(key);
   const step = Math.max(0, k.index - WATCH_PACK_BOARDS);
   const lap = Math.floor(step / 5);
-  const pos = step % 5;
-  const saw = k.curve === 'saw';
-  const slot: WatchSlot = saw ? SAW[pos]! : { tiers: linearTiers(lap, step), smaller: false, light: false };
-  const [w, h] = WATCH_BOXES[watchBoxIndex(lap) - (slot.smaller ? 1 : 0)]!;
+  const slot: WatchSlot | null = k.curve === 'saw' ? SAW[step % 5]! : null;
+  const box = watchBoxIndex(lap) - (slot?.smaller ? 1 : 0);
+  const [w, h] = WATCH_BOXES[box]!;
+  const tiers = slot ? slot.tiers.slice() : linearTiers(lap, step);
 
   const style = hash32(WATCH_STYLE_SALT, k.seedBase, k.index);
-  // Easier boards want a more broken island (more forced steps); a large box needs it more.
-  const aim = slot.tiers[0]!;
-  const coverageBase = (aim === 'hard' ? 80 : aim === 'medium' ? 76 : 70) - (w * h >= 36 ? 4 : 0) + (w * h <= 20 ? 6 : 0);
-  const coverage = coverageBase + (style % 13);
-  const land = landTarget(w, h, coverage);
 
   // About one board in four has no mechanic; the others one or two of those the player knows.
   const roll = (style >>> 8) % 8;
   let mechanics: Mechanic[] = [];
   if (k.mechanics.length > 0 && roll >= 2) {
-    const wanted = slot.light || roll < 5 ? 1 : 2;
+    const wanted = slot?.light || roll < 5 ? 1 : 2;
     const from = (style >>> 12) % k.mechanics.length;
     const rotated = k.mechanics.slice(from).concat(k.mechanics.slice(0, from)).slice(0, wanted);
     mechanics = MECHANIC_ORDER.filter((m) => rotated.includes(m));
   }
 
-  return {
+  const coverage = slot ? sawCoverage(slot, box, mechanics.length, style) : linearCoverage(tiers[0]!, w, h, style);
+  const land = landTarget(w, h, coverage);
+  const recipe: Recipe = {
     w,
     h,
     coverage,
     lanterns: Math.min(5, lanternsFor(land)),
     ...mechanicCounts(mechanics, land, style >>> 16),
-    tiers: slot.tiers.slice(),
-    attempts: WATCH_ATTEMPTS,
+    tiers,
+    attempts: slot ? SAW_ATTEMPTS : WATCH_ATTEMPTS,
     maxWins: MAX_CASUAL_WINS,
   };
+  if (slot?.peak) recipe.tierPatience = recipe.attempts;
+  return recipe;
 }
 
 export function watchSeed(key: WatchKey): number {
