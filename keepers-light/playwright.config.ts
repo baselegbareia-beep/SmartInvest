@@ -1,0 +1,88 @@
+import { defineConfig, devices } from '@playwright/test';
+import { ADDRESS, DEAD_PROXY, PORTS } from './tests/e2e/helpers/addresses';
+
+/**
+ * End-to-end tests of the built game in Chromium (pre-installed: never run `playwright install`).
+ * `npm run test:e2e` type-checks, builds and serves everything it needs by itself.
+ *
+ * Nothing may leave this machine, in any project:
+ *  1. The browser has a dead proxy for every host but 127.0.0.1. A request that escapes a route
+ *     handler (a beacon, a keep-alive fetch while a page closes) dies here. Chromium would
+ *     otherwise take its proxy from the environment, where a `--host-resolver-rules` flag does
+ *     not stop a request.
+ *  2. Every request to another host is answered from a route on the context and counted
+ *     (tests/e2e/helpers/fixtures.ts); a test that did not expect one fails.
+ *  3. Service workers are blocked, except in the one PWA test, so no cache leaks between tests.
+ *
+ * Four projects:
+ *  - `sealed` runs first and proves the three rules above. If it fails, nothing else runs.
+ *  - `phone` (the default: touch, 390 x 844) and `desktop` (the keyboard tests) run in parallel.
+ *  - `alone` holds the tests that measure time (frames, restart, first board). It is the
+ *    `teardown` of `sealed`, which is Playwright's way of saying "after everything else, whatever
+ *    the outcome", and it has one file, so its tests run one at a time with the machine to
+ *    themselves.
+ */
+
+const reuse = process.env.KL_E2E_REUSE === '1';
+
+/** A Pixel-class phone. The scale factor is 1 to keep the software renderer quick; the game caps it at 2 anyway. */
+const phone = { ...devices['Pixel 7'], viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 };
+
+export default defineConfig({
+  testDir: 'tests/e2e',
+  outputDir: 'test-results',
+  fullyParallel: true,
+  forbidOnly: process.env.CI !== undefined,
+  // A test that needs a second try is a test that fails at random: none is given.
+  retries: 0,
+  workers: process.env.KL_E2E_WORKERS ? Number(process.env.KL_E2E_WORKERS) : 3,
+  reporter: [['list']],
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
+  use: {
+    baseURL: ADDRESS.web,
+    // Traces only when debugging one test: `playwright test -g "..." --trace on`.
+    trace: 'off',
+    proxy: DEAD_PROXY,
+    // The browser's own proxy as well, for contexts a test makes with `browser.newContext`.
+    launchOptions: { proxy: DEAD_PROXY },
+    serviceWorkers: 'block',
+    timezoneId: 'UTC',
+    locale: 'en-GB',
+  },
+  projects: [
+    { name: 'sealed', testMatch: 'sealed.spec.ts', teardown: 'alone', use: phone },
+    {
+      name: 'phone',
+      testIgnore: ['sealed.spec.ts', '**/*.desktop.spec.ts', 'alone/**'],
+      dependencies: ['sealed'],
+      use: phone,
+    },
+    {
+      name: 'desktop',
+      testMatch: '**/*.desktop.spec.ts',
+      dependencies: ['sealed'],
+      use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } },
+    },
+    { name: 'alone', testMatch: 'alone/*.spec.ts', fullyParallel: false, use: phone },
+  ],
+  webServer: [
+    {
+      // The game under test: type-checked, built into its own folder, served as built.
+      // --bypass-lock: Vite refuses a second preview server for one project otherwise.
+      command:
+        'node_modules/.bin/tsc --noEmit && node_modules/.bin/vite build --outDir dist-e2e --emptyOutDir && ' +
+        `node_modules/.bin/vite preview --outDir dist-e2e --host 127.0.0.1 --port ${PORTS.web} --strictPort --bypass-lock`,
+      url: ADDRESS.web,
+      reuseExistingServer: reuse,
+      timeout: 180_000,
+    },
+    {
+      // The portal build, the sandboxed preview and a build with made-up statistics keys.
+      command: 'node_modules/.bin/tsx tests/e2e/helpers/servers.ts',
+      url: ADDRESS.preview,
+      reuseExistingServer: reuse,
+      timeout: 180_000,
+    },
+  ],
+});
