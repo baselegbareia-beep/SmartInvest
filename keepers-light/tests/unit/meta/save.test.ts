@@ -15,6 +15,7 @@ import {
   SAVE_WRITE_INTERVAL_MS,
 } from '../../../src/meta/save';
 import { recordSurvey } from '../../../src/meta/wellbeing';
+import { cpuMs } from '../cpuTime';
 import { DAY, manualScheduler, memoryStore, seededRandom, type MemoryStore } from './helpers';
 
 const NOW = Date.UTC(2026, 11, 12, 20, 0);
@@ -685,9 +686,9 @@ describe('parseSave: lists are capped', () => {
     for (let i = 0; i < 50_000; i++) results[`bad-${i}`] = { stars: 3 };
     (stored.daily as Record<string, unknown>).results = results;
     const raw = JSON.stringify(stored);
-    const started = performance.now();
+    const started = cpuMs();
     const result = parseSave(raw, NOW, seededRandom(1));
-    expect(performance.now() - started).toBeLessThan(2000);
+    expect(cpuMs() - started).toBeLessThan(2000);
     expect(result.repairs.length).toBeLessThanOrEqual(40);
     expect(result.save.stats.daysPlayed).toHaveLength(400);
     expect(result.save.daily.results).toEqual({});

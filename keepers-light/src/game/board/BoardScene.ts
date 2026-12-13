@@ -9,7 +9,7 @@ import { guard } from '../shared/guard';
 import { AtlasCache } from './atlas';
 import { BoardLayer } from './BoardLayer';
 import { ghostRoute } from './ghost';
-import { hintLifetime, hintStays } from './hintLife';
+import { carriedHint, hintLifetime, hintStays } from './hintLife';
 import { cueTime } from './juice';
 import type { BoardLayout } from './layout';
 import { cellCentreX, cellCentreY, computeLayout, sameScale } from './layout';
@@ -283,6 +283,9 @@ export class BoardScene extends Phaser.Scene {
 
     const run = options.run;
     this.playable = !options.review && !run.complete;
+    // The same run back on screen keeps the step-back mark it left with; the layer built below draws
+    // it from the line as it is now, and from here it lives by hintStays like any other.
+    this.hint = carriedHint(options.hint, this.playable, run.line.length);
     this.firstMove = false;
     this.wasStuck = run.stuck;
     // A line that comes back already doomed shows it at once, and quietly: the cue belongs to the move, not to the reload.

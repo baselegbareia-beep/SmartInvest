@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { unpackLevel } from '../../../src/core/codec';
 import { computeHint } from '../../../src/core/hint';
 import type { Hint } from '../../../src/core/types';
-import { HINT_FORWARD_MS, hintLifetime, hintStays } from '../../../src/game/board/hintLife';
+import { carriedHint, HINT_FORWARD_MS, hintLifetime, hintStays } from '../../../src/game/board/hintLife';
 import { runOf } from './helpers';
 import { bodyOf, codeOf, countOf, sourceOf } from './source';
 
@@ -74,6 +74,57 @@ describe('hintStays: what a change of the line does to the hint on show', () => 
 });
 
 /**
+ * Review finding R3-2 (results/review-fixcheck-round3.md): a return to the board's tab loads the
+ * same run again, and open() cleared the step-back mark, so the player lost the mark they had
+ * asked for while its caption stayed. The app now carries the mark back in BoardOptions.hint, and
+ * carriedHint decides which of it the board opens with.
+ */
+describe('carriedHint: the mark a board opens with when the same run comes back (R3-2)', () => {
+  it('a step-back mark the line still needs comes back, as a copy of its own', () => {
+    const back: Hint = { kind: 'step_back', keepLength: 2, cells: [12, 13] };
+    const carried = carriedHint(back, true, 6);
+    expect(carried).toEqual(back);
+    expect(carried).not.toBe(back);
+    if (carried?.kind !== 'step_back') return;
+    expect(carried.cells).not.toBe(back.cells);
+    // While the line is still past the marked tile, whatever its length now.
+    expect(carriedHint(back, true, 3)).toEqual(back);
+  });
+
+  it('a mark the line no longer needs does not: the head is on the marked tile, or behind it', () => {
+    expect(carriedHint(BACK, true, 2)).toBeNull();
+    expect(carriedHint(BACK, true, 1)).toBeNull();
+  });
+
+  it('a way on is a glance and never comes back', () => {
+    expect(carriedHint(FORWARD, true, 1)).toBeNull();
+    expect(carriedHint(FORWARD, true, 5)).toBeNull();
+  });
+
+  it('a board that cannot be played takes none: finished, or shown for looking back', () => {
+    expect(carriedHint(BACK, false, 6)).toBeNull();
+  });
+
+  it('no mark given, no mark', () => {
+    expect(carriedHint(null, true, 6)).toBeNull();
+    expect(carriedHint(undefined, true, 6)).toBeNull();
+  });
+
+  it("follows a real line: after an Undo short of the mark it comes back unchanged (the layer draws the shorter tail), after one onto the mark it does not", () => {
+    const level = unpackLevel({ id: 'old-2', w: 4, h: 4, rows: ['....', 'K~~.', 'o..o', '....'], sol: 'NEEESSSWNWSWN', seed: 9, grade: [0, 12, 176, 200, 5, 0, 9] });
+    const run = runOf(level, [4, 8, 9, 10, 11, 15]);
+    const hint = computeHint(run, 3);
+    expect(hint).toMatchObject({ kind: 'step_back', keepLength: 2 });
+    if (!hint) return;
+    run.undo('button');
+    expect(run.line.length).toBe(5);
+    expect(carriedHint(hint, !run.complete, run.line.length)).toEqual(hint);
+    while (run.line.length > 2) run.undo('button');
+    expect(carriedHint(hint, !run.complete, run.line.length)).toBeNull();
+  });
+});
+
+/**
  * The scene and the layer cannot run without the engine, so the statements that make them use the
  * two functions are read as text (see ./source.ts).
  */
@@ -88,7 +139,7 @@ describe('where the lifetime of a hint is wired in (playtest-2)', () => {
 
   it('the scene has no clock of its own for either kind of hint', () => {
     expect(code).not.toMatch(/HINT_BACK_MS|HINT_FORWARD_MS/);
-    expect(code).toMatch(/import \{ hintLifetime, hintStays \} from '\.\/hintLife';/);
+    expect(code).toMatch(/import \{ carriedHint, hintLifetime, hintStays \} from '\.\/hintLife';/);
   });
 
   it('taking tiles off asks whether the hint stays, instead of clearing it', () => {
@@ -110,6 +161,35 @@ describe('where the lifetime of a hint is wired in (playtest-2)', () => {
     expect(restart).toMatch(/this\.undone\(removed, 'restart'\);/);
     const open = codeOf(bodyOf(scene, /\n  private open\(entrance: BoardOptions\['entrance'\]\): void \{/));
     expect(open).toMatch(/this\.clearHint\(\);/);
+  });
+
+  it('a board that opens takes the mark carried back to it (R3-2): after the old hint is cleared, before its layer is built', () => {
+    const open = codeOf(bodyOf(scene, /\n  private open\(entrance: BoardOptions\['entrance'\]\): void \{/));
+    const carried = 'this.hint = carriedHint(options.hint, this.playable, run.line.length);';
+    expect(countOf(open, /this\.hint = carriedHint\(options\.hint, this\.playable, run\.line\.length\);/g)).toBe(1);
+    expect(open.indexOf('this.clearHint();')).toBeGreaterThan(-1);
+    expect(open.indexOf('this.clearHint();')).toBeLessThan(open.indexOf(carried));
+    // Judged against the board it opens: whether it can be played is known first.
+    expect(open.indexOf('this.playable = !options.review && !run.complete;')).toBeGreaterThan(-1);
+    expect(open.indexOf('this.playable = !options.review && !run.complete;')).toBeLessThan(open.indexOf(carried));
+    expect(open.indexOf(carried)).toBeLessThan(open.indexOf('this.layer = this.build();'));
+    // The new layer draws the scene's hint as it is built, from the line as it is now.
+    const build = codeOf(bodyOf(scene, /\n  private build\(\): BoardLayer \{/));
+    expect(build).toMatch(/if \(this\.hint\) layer\.showHint\(this\.hint\);/);
+    expect(build.indexOf('new BoardLayer(')).toBeLessThan(build.indexOf('layer.showHint(this.hint)'));
+    // The ring and the dimmed tail are placed on the line the run has now: after an Undo short of the mark, a shorter tail.
+    const layer = sourceOf('src/game/board/BoardLayer.ts');
+    const show = codeOf(bodyOf(layer, /\n  showHint\(hint: Hint\): void \{/));
+    expect(show).toMatch(/const path = this\.run\.line\.path;/);
+    expect(show).toMatch(/const keep = Math\.min\(path\.length, Math\.max\(1, Math\.floor\(hint\.keepLength\)\)\);\s*this\.dimFrom = keep;/);
+  });
+
+  it('a mark carried back starts no clock, makes no sound and does not go through showHint', () => {
+    const open = codeOf(bodyOf(scene, /\n  private open\(entrance: BoardOptions\['entrance'\]\): void \{/));
+    expect(open).not.toMatch(/hintTimer|delayedCall|hintLifetime|showHint|sfx|haptics/);
+    // carriedHint is asked in one place only, and the board options are read nowhere else for a hint.
+    expect(countOf(code, /carriedHint\(/g)).toBe(1);
+    expect(countOf(code, /options\.hint\b/g)).toBe(1);
   });
 
   it('the layer keeps a dimmed tail dim while it draws back, and leaves the ring to the scene', () => {

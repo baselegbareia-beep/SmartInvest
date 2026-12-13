@@ -8,6 +8,7 @@ import { solveFrom, type SolveOptions, type SolveResult } from '../../../src/cor
 import type { Level } from '../../../src/core/types';
 import dailiesFile from '../../../src/data/dailies.json';
 import packFile from '../../../src/data/first-nights.json';
+import { cpuMs } from '../cpuTime';
 import { drawn } from './helpers';
 
 const pack: Level[] = (packFile as { boards: PackedLevel[] }).boards.map(unpackLevel);
@@ -212,14 +213,14 @@ describe('computeHint is quick enough to answer a tap', () => {
       for (let seed = 1; seed <= 8; seed++) {
         const run = wander(level, seed * 613 + level.seed, seed * 5);
         if (run.complete) continue;
-        const t0 = performance.now();
+        const t0 = cpuMs();
         computeHint(run, 3);
-        times.push(performance.now() - t0);
+        times.push(cpuMs() - t0);
       }
     }
     times.sort((a, b) => a - b);
     const at = (q: number): number => times[Math.min(times.length - 1, Math.floor(times.length * q))]!;
-    console.info(`computeHint on 6x7 boards (${times.length} lines): median ${at(0.5).toFixed(2)} ms, p95 ${at(0.95).toFixed(2)} ms, slowest ${times[times.length - 1]!.toFixed(2)} ms`);
+    console.info(`computeHint CPU time on 6x7 boards (${times.length} lines): median ${at(0.5).toFixed(2)} ms, p95 ${at(0.95).toFixed(2)} ms, slowest ${times[times.length - 1]!.toFixed(2)} ms`);
     expect(times.length).toBeGreaterThan(400);
     expect(at(0.95)).toBeLessThan(50);
     expect(times[times.length - 1]!).toBeLessThan(150);

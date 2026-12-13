@@ -9,25 +9,35 @@ import { axisOf, isSolution, mechanicsOf, mirrorFor } from '../../../src/core/ru
 import { solve } from '../../../src/core/solver';
 import type { Dir, Level } from '../../../src/core/types';
 import { generateWatchLevel } from '../../../src/core/watchBoard';
+import { cpuMs } from '../cpuTime';
 import { fingerprint } from './helpers';
 
 interface Made {
   label: string;
   recipe: Recipe;
   level: Level;
+  /** CPU time the generation took, in milliseconds (cpuMs). */
   ms: number;
 }
 
 function timed(label: string, recipe: Recipe, seed: number): Made {
-  const t0 = performance.now();
+  const t0 = cpuMs();
   const level = generateLevel(recipe, seed, label);
-  return { label, recipe, level, ms: performance.now() - t0 };
+  return { label, recipe, level, ms: cpuMs() - t0 };
 }
 
 /** Night Watch indexes that cover both 5x5 laps, a 5x6 lap and a 6x6 lap, every position of the saw. */
 const WATCH_INDEXES = [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 42, 43, 44, 45, 46];
 
 const made: Made[] = [];
+
+/**
+ * Making the 530 boards takes some seconds of work, and on a busy machine several times that of
+ * waiting. Vitest's own limit for a hook (10 s) is a wall-clock budget nobody chose; it skipped
+ * every test of this file under load. The time budget the generator answers to is the test below,
+ * which measures the work.
+ */
+const MAKING_LIMIT_MS = 120_000;
 
 beforeAll(() => {
   for (let night = 1; night <= 140; night++) made.push(timed(`daily-${night}`, dailyRecipe(night), dailySeed(night)));
@@ -40,7 +50,7 @@ beforeAll(() => {
       }
     }
   }
-});
+}, MAKING_LIMIT_MS);
 
 function dirOf(w: number, from: number, to: number): Dir {
   const d = to - from;
@@ -204,7 +214,13 @@ describe('generated boards', () => {
     }
   });
 
-  it('stay inside the time budget: 6x6 recipes under 60 ms at the median and 400 ms at the 95th percentile', () => {
+  /**
+   * The product budget for 6x6 recipes is 60 ms at the median and 400 ms at the 95th percentile.
+   * Generation now takes about a sixth of that, so a generator three times slower would still
+   * pass those numbers. The test holds it to about twice the CPU time it takes today (about 9 ms
+   * and 55 ms here): a real slowdown fails it while the product budget is still far off.
+   */
+  it('stay inside the time budget: 6x6 recipes under 20 ms of CPU time at the median and 120 ms at the 95th percentile', () => {
     const times = made
       .filter(({ recipe }) => recipe.w === 6 && recipe.h === 6)
       .map(({ ms }) => ms)
@@ -212,12 +228,12 @@ describe('generated boards', () => {
     const all = made.map(({ ms }) => ms).sort((a, b) => a - b);
     const at = (list: number[], q: number): number => list[Math.min(list.length - 1, Math.floor(list.length * q))]!;
     console.info(
-      `generateLevel, 6x6 recipes (${times.length}): median ${at(times, 0.5).toFixed(1)} ms, p95 ${at(times, 0.95).toFixed(1)} ms, slowest ${times[times.length - 1]!.toFixed(1)} ms; ` +
+      `generateLevel CPU time, 6x6 recipes (${times.length}): median ${at(times, 0.5).toFixed(1)} ms, p95 ${at(times, 0.95).toFixed(1)} ms, slowest ${times[times.length - 1]!.toFixed(1)} ms; ` +
         `all ${all.length} boards: median ${at(all, 0.5).toFixed(1)} ms, p95 ${at(all, 0.95).toFixed(1)} ms, slowest ${all[all.length - 1]!.toFixed(1)} ms`,
     );
     expect(times.length).toBeGreaterThanOrEqual(80);
-    expect(at(times, 0.5)).toBeLessThan(60);
-    expect(at(times, 0.95)).toBeLessThan(400);
+    expect(at(times, 0.5)).toBeLessThan(20);
+    expect(at(times, 0.95)).toBeLessThan(120);
   });
 });
 

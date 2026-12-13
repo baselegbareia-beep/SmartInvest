@@ -26,3 +26,15 @@ export function hintLifetime(hint: Hint): number | null {
 export function hintStays(hint: Hint, grew: boolean, length: number): boolean {
   return hint.kind === 'step_back' && !grew && length > hint.keepLength;
 }
+
+/**
+ * The mark a board opens with when the app carries one back (BoardOptions.hint: the same run put
+ * back on screen after another tab), or null. Only a step-back mark the line still needs is drawn
+ * again, by the same rule as after an Undo: the line, as it is now, is still past the marked tile.
+ * A way on is a glance and never comes back; a finished or review board takes no hint at all.
+ * The result is the scene's own copy.
+ */
+export function carriedHint(hint: Hint | null | undefined, playable: boolean, length: number): Hint | null {
+  if (!hint || hint.kind !== 'step_back' || !playable || !hintStays(hint, false, length)) return null;
+  return { kind: 'step_back', keepLength: hint.keepLength, cells: hint.cells.slice() };
+}

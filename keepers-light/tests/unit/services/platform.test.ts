@@ -484,12 +484,14 @@ describe('the CrazyGames platform', () => {
 
   it('attaches an SDK whose own init() finishes after the time limit', async () => {
     const { sdk, calls } = fakeSdk();
-    sdk.init = () => pause(120);
+    let settled = false;
+    sdk.init = () => pause(120).then(() => void (settled = true));
     const platform = createCrazyGamesPlatform({ locate: () => sdk, ...quick });
     platform.gameplayStart();
-    const started = Date.now();
     await platform.init();
-    expect(Date.now() - started).toBeLessThan(110);
+    // init() stopped at its own limit (60 ms), before the SDK's init (120 ms) settled. Asked by
+    // order and not by the clock: a busy machine runs both timers late, never out of order.
+    expect(settled).toBe(false);
     expect(calls).toEqual([]);
     await pause(150);
     expect(calls).toEqual(['gameplayStart']);

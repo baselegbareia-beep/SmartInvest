@@ -190,7 +190,8 @@ describe('a caption said again (ui-11)', () => {
 /**
  * playtest-2: the step-back words live exactly as long as the canvas keeps its mark
  * (GameView.showHint): until the line is no longer than the hint's keepLength, or grows, or the
- * board is restarted or loaded again. The pond board: 0 K 2 / 3 4 5, the line K 4 3 0 is stuck.
+ * board is restarted or replaced (a return to its tab is not: see R3-2 below). The pond board:
+ * 0 K 2 / 3 4 5, the line K 4 3 0 is stuck.
  */
 describe('the step-back caption and its mark', () => {
   /** A hint that marks the second tile of the line (keepLength 2), as the real one does for a longer line. */
@@ -244,24 +245,29 @@ describe('the step-back caption and its mark', () => {
     }
   });
 
-  it('goes when the board is loaded again: after another tab, and on a new board', async () => {
-    const world = createWorld({ seed: veteran });
-    world.view.step(4);
-    world.press('hint');
-    world.dispatch({ type: 'tab', tab: 'journal' });
-    world.dispatch({ type: 'tab', tab: 'tonight' });
-    expect(world.view.run.line.length).toBe(2);
-    expect(caption(world).text).toBe('');
-
+  it('goes when the board is replaced: a new board carries no mark', async () => {
+    const world = createWorld({ seed: veteran, computeHint: markOnSecond });
     world.dispatch({ type: 'tab', tab: 'watch' });
     await world.settle();
-    world.view.step(4);
+    world.view.play(POND_STUCK);
     world.press('hint');
     expect(caption(world).text).toBe(CAPTIONS.hintStepBack);
+    const marked = world.view.run;
     world.press('skip_watch');
     await world.settle();
+    expect(world.view.run).not.toBe(marked);
     expect(world.view.run.line.length).toBe(1);
+    expect(world.view.board.hint).toBeNull();
     expect(caption(world).text).toBe('');
+
+    // Nor does tonight's board after a reload: the mark is not saved.
+    world.dispatch({ type: 'tab', tab: 'tonight' });
+    world.view.play(POND_STUCK);
+    world.press('hint');
+    const again = world.reload();
+    expect(again.view.run.line.length).toBe(4);
+    expect(again.view.boards.map((board) => board.hint ?? null)).toEqual([null]);
+    expect(caption(again).text).toBe(CAPTIONS.stuck);
   });
 
   it('gives way to a refusal and is back once the refusal has gone, while the mark is still there', () => {
@@ -272,6 +278,174 @@ describe('the step-back caption and its mark', () => {
     expect(caption(world).text).toBe(CAPTIONS.fog);
     world.press('undo');
     expect(caption(world).text).toBe(CAPTIONS.hintStepBack);
+  });
+});
+
+/**
+ * Review finding R3-2 (results/review-fixcheck-round3.md): a return to the board's tab loads the
+ * board again (present -> showBoard -> GameView.loadBoard), and the mark went while its words
+ * stayed, then (after FIX-LAST) went with them: the player lost the mark they had asked for while
+ * the line was unchanged. Putting the same run back on screen is not replacing it: the mark goes
+ * back with it (BoardOptions.hint) and its words stay, and nothing is told or counted again.
+ */
+describe('the step-back mark across a return to its tab (R3-2)', () => {
+  const markOnSecond = (run: LevelRun): Hint | null =>
+    run.line.path.every((cell, index) => run.level.solution[index] === cell)
+      ? { kind: 'forward', cells: run.level.solution.slice(run.line.length, run.line.length + 3) }
+      : { kind: 'step_back', keepLength: 2, cells: [9, 8] };
+
+  const stepBackWords = { text: CAPTIONS.hintStepBack, tone: 'notice', spoken: true, said: 1 };
+
+  /** Tonight's pond board with the line K 4 3 0 and its step-back mark (keep K 4). */
+  function marked(): { world: World; hint: Hint } {
+    const world = createWorld({ seed: veteran, computeHint: markOnSecond });
+    world.view.play(POND_STUCK);
+    world.press('hint');
+    const hint = world.view.hints.at(-1);
+    if (!hint) throw new Error('No hint was shown');
+    expect(hint).toEqual({ kind: 'step_back', keepLength: 2, cells: [9, 8] });
+    return { world, hint };
+  }
+
+  async function away(world: World, tab: 'journal' | 'more' | 'island' | 'watch' | 'tonight', back: 'tonight' | 'watch' = 'tonight'): Promise<void> {
+    world.dispatch({ type: 'tab', tab });
+    await world.settle();
+    world.dispatch({ type: 'tab', tab: back });
+    await world.settle();
+  }
+
+  it('comes back with its board after the Journal, More, the Island and Night Watch, and its words stay', async () => {
+    for (const tab of ['journal', 'more', 'island', 'watch'] as const) {
+      const { world, hint } = marked();
+      const run = world.view.run;
+      const loads = world.view.boards.length;
+      await away(world, tab);
+
+      expect(world.view.run, tab).toBe(run);
+      expect(world.view.run.line.path, tab).toEqual([1, ...POND_STUCK]);
+      expect(world.view.board.hint, tab).toEqual(hint);
+      expect(world.view.board.entrance, tab).toBe('restore');
+      expect(caption(world), tab).toEqual(stepBackWords);
+      // Only the return itself loads tonight's board again; the other play tab's board never carries this mark.
+      const later = world.view.boards.slice(loads);
+      expect(later.filter((board) => board.run === run), tab).toHaveLength(1);
+      expect(later.filter((board) => board.run !== run).map((board) => board.hint ?? null), tab).toEqual(tab === 'watch' ? [null] : []);
+    }
+  });
+
+  it('nothing is told or counted again: no hint_used, no hint on the run, no showHint, the serial stays', async () => {
+    const { world } = marked();
+    const shown = world.view.hints.length;
+    const used = world.analytics.count('hint_used');
+    const run = world.view.run;
+    const saidBefore = caption(world).said;
+    for (const tab of ['journal', 'more', 'island', 'watch'] as const) await away(world, tab);
+
+    expect(world.view.hints).toHaveLength(shown);
+    expect(world.analytics.count('hint_used')).toBe(used);
+    expect(run.hints).toBe(1);
+    expect(caption(world).said).toBe(saidBefore);
+    expect(world.states.map((state) => state.play.caption.said).every((said) => said <= saidBefore)).toBe(true);
+  });
+
+  it('a mark on a Night Watch board comes back the same way after tonight\'s puzzle', async () => {
+    const world = createWorld({ seed: veteran, computeHint: markOnSecond });
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    world.view.play(POND_STUCK);
+    world.press('hint');
+    const hint = world.view.hints.at(-1);
+    const run = world.view.run;
+    await away(world, 'tonight', 'watch');
+    expect(world.view.run).toBe(run);
+    expect(world.view.board.hint).toEqual(hint);
+    expect(caption(world)).toEqual(stepBackWords);
+    // Tonight's board, at the start and on the visit meanwhile, had none.
+    expect(world.view.boards.filter((board) => board.run !== run).map((board) => board.hint ?? null)).toEqual([null, null]);
+  });
+
+  it('after an Undo that stops short of the marked tile it comes back too, and the board draws the shorter tail from the line', async () => {
+    const { world, hint } = marked();
+    world.press('undo');
+    expect(world.view.run.line.length).toBe(3);
+    expect(caption(world)).toEqual(stepBackWords);
+    for (const tab of ['journal', 'watch'] as const) {
+      await away(world, tab);
+      expect(world.view.board.hint, tab).toEqual(hint);
+      expect(world.view.run.line.path, tab).toEqual([1, 4, 3]);
+      expect(caption(world), tab).toEqual(stepBackWords);
+    }
+    // Back on the marked tile after the return: mark and words go as always.
+    world.press('undo');
+    expect(caption(world).text).toBe('');
+    await away(world, 'journal');
+    expect(world.view.board.hint).toBeNull();
+    expect(caption(world).text).toBe('');
+  });
+
+  it('once it has gone (Undo onto the marked tile, a step forward, Restart) a return brings back neither the mark nor its words', async () => {
+    const ways: [string, (world: World) => void][] = [
+      [
+        'undo onto the mark',
+        (world) => {
+          world.press('undo');
+          world.press('undo');
+          expect(world.view.run.line.length).toBe(2);
+        },
+      ],
+      [
+        'a step forward',
+        (world) => {
+          world.press('undo');
+          world.view.step(0);
+          expect(world.view.run.line.path).toEqual([1, 4, 3, 0]);
+        },
+      ],
+      ['restart by the button', (world) => world.press('restart')],
+      ['restart by the key', (world) => world.app.shortcut('restart')],
+    ];
+    for (const [name, go] of ways) {
+      for (const tab of ['journal', 'watch'] as const) {
+        const { world } = marked();
+        go(world);
+        expect(caption(world).text, name).not.toBe(CAPTIONS.hintStepBack);
+        await away(world, tab);
+        expect(world.view.board.hint, `${name}, ${tab}`).toBeNull();
+        expect(caption(world).text, `${name}, ${tab}`).not.toBe(CAPTIONS.hintStepBack);
+      }
+    }
+  });
+
+  it('a way on is never carried back', async () => {
+    const world = createWorld({ seed: veteran, computeHint: markOnSecond });
+    world.view.step(0);
+    world.press('hint');
+    expect(world.view.hints.at(-1)?.kind).toBe('forward');
+    for (const tab of ['journal', 'watch'] as const) {
+      await away(world, tab);
+      expect(world.view.board.hint, tab).toBeNull();
+    }
+  });
+
+  it('asks the line as it is, not the last word from the board: a line back on the marked tile takes no mark', async () => {
+    for (const tab of ['journal', 'watch'] as const) {
+      const { world } = marked();
+      // Taken back without the board's undo event, as if it had been lost on the way.
+      world.view.run.rewindTo(2);
+      expect(caption(world), tab).toEqual(stepBackWords);
+      await away(world, tab);
+      expect(world.view.run.line.path, tab).toEqual([1, 4]);
+      expect(world.view.board.hint, tab).toBeNull();
+      expect(caption(world).text, tab).not.toBe(CAPTIONS.hintStepBack);
+    }
+  });
+
+  it('a board that is lit by the time it is shown again takes no mark', () => {
+    const { world } = marked();
+    // The debug panel's solve replaces the line without the board's events, then shows the board again.
+    world.app.testApi().solve();
+    expect(world.view.run.complete).toBe(true);
+    expect(world.view.board.hint).toBeNull();
   });
 });
 

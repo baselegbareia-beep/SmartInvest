@@ -193,9 +193,10 @@ const HOME = 'https://play.example/games/keepers-light/';
 /**
  * Runs the page's own script, as written in index.html, against a stand-in for the window and
  * the document. `parsed: false` is the moment a file in the head fails: there is no body yet.
- * `observer: false` is a browser without MutationObserver.
+ * `observer: false` is a browser without MutationObserver. `domException`, when given, stands in
+ * for the global DOMException (left out: the real one): an old browser has none, or an object.
  */
-function servedPage(options: { parsed?: boolean; url?: string; observer?: boolean } = {}) {
+function servedPage(options: { parsed?: boolean; url?: string; observer?: boolean; domException?: unknown } = {}) {
   const body = element('BODY');
   const app = body.appendChild(element('DIV', { id: 'app' }));
   const onWindow: Listener[] = [];
@@ -242,8 +243,13 @@ function servedPage(options: { parsed?: boolean; url?: string; observer?: boolea
       if (watcher.connected && watcher.watched.some((entry) => entry.target === target)) watcher.callback();
     }
   };
-  const run = new Function('addEventListener', 'document', 'MutationObserver', script) as (add: typeof addEventListener, doc: typeof document, observer: unknown) => void;
-  run(addEventListener, document, options.observer === false ? undefined : FakeObserver);
+  const run = new Function('addEventListener', 'document', 'MutationObserver', 'DOMException', script) as (
+    add: typeof addEventListener,
+    doc: typeof document,
+    observer: unknown,
+    domException: unknown,
+  ) => void;
+  run(addEventListener, document, options.observer === false ? undefined : FakeObserver, 'domException' in options ? options.domException : DOMException);
 
   return {
     app,
@@ -445,7 +451,7 @@ describe('the note the page shows when a script of the game cannot be read or st
   });
 
   it('says "could not start" when a file of the game throws while it starts', () => {
-    for (const file of ['assets/index-B1x2y3z4.js', 'assets/phaser-BD9WVfHR.js', 'index.html?e2e=1', '']) {
+    for (const file of ['assets/index-B1x2y3z4.js', 'assets/phaser-BD9WVfHR.js', 'assets/index-B1x2y3z4.js?v=2', 'assets/genWorker-DrOwTbxk.js#x']) {
       const served = servedPage();
       served.stop(`${HOME}${file}`, 'Uncaught Error: boom in entry', thrown('Error', 'boom in entry'));
       expect(served.notes(), file).toHaveLength(1);
@@ -466,7 +472,14 @@ describe('the note the page shows when a script of the game cannot be read or st
   it("takes a file for the game's own by the directory the page is served from, whatever the page is called", () => {
     const cases: [string, string, boolean][] = [
       [PAGE_URL, `${HOME}assets/index.js`, true],
-      [PAGE_URL, `${HOME}index.html`, true],
+      [PAGE_URL, `${HOME}other.html`, true],
+      [PAGE_URL, `${HOME}sub/index.html`, true],
+      // The page itself, whatever its query and fragment: that is code without a file of its own (R3-1).
+      [PAGE_URL, `${HOME}index.html`, false],
+      [PAGE_URL, PAGE_URL, false],
+      [PAGE_URL, `${HOME}index.html?other=2`, false],
+      ['https://play.example/kl/', 'https://play.example/kl/', false],
+      ['https://play.example/kl/?e2e=1#x', 'https://play.example/kl/?e2e=1', false],
       [PAGE_URL, 'https://play.example/games/other-game/assets/index.js', false],
       [PAGE_URL, 'https://play.example/assets/index.js', false],
       [PAGE_URL, 'https://play.example.evil.example/games/keepers-light/assets/index.js', false],
@@ -506,20 +519,106 @@ describe('the note the page shows when a script of the game cannot be read or st
     }
   });
 
-  it('takes code without an address for its own, except the error browsers hide for a script of another site', () => {
-    const own = servedPage();
-    own.stop('', "Uncaught TypeError: Cannot read properties of null (reading 'x')", thrown('TypeError', "Cannot read properties of null (reading 'x')"));
-    expect(own.notes()[0]?.textContent).toBe(BOOT.failed);
-
-    const missing = servedPage();
-    missing.stop(undefined, 'Uncaught Error: boom');
-    expect(missing.notes()[0]?.textContent).toBe(BOOT.failed);
+  /**
+   * Review finding R3-1 (results/review-fixcheck-round3.md): code without a file of its own (an
+   * inline script, eval, a timer given a string, which an extension's main-world script or the
+   * page's host adds) is reported with no address, or with the page's own, and it put up "could not
+   * start" while the game loaded. The game has no such code: only its files count.
+   */
+  it('stays silent for code without a file of its own: no address, a missing one, the page itself, and the error browsers hide for another site', () => {
+    const typeError = thrown('TypeError', "Cannot read properties of null (reading 'x')");
+    for (const file of ['', undefined, null, 404, PAGE_URL, `${HOME}index.html`, `${HOME}index.html?e2e=1`]) {
+      for (const [message, error] of [
+        ["Uncaught TypeError: Cannot read properties of null (reading 'x')", typeError],
+        ['Uncaught Error: an extension tripped', thrown('Error', 'an extension tripped')],
+        ['Uncaught Error: boom', undefined],
+        // A script with a syntax error added by an extension or the host: not the game's, so not "too old" either.
+        ["Uncaught SyntaxError: Unexpected token ';'", thrown('SyntaxError', "Unexpected token ';'")],
+        ["SyntaxError: Unexpected token ';'", undefined],
+      ] as const) {
+        const served = servedPage();
+        served.stop(file, message, error);
+        expect(served.notes(), `${String(file)}: ${message}`).toEqual([]);
+      }
+    }
 
     for (const message of ['Script error.', 'Script error', 'script error.']) {
       const hidden = servedPage();
       hidden.stop('', message);
       expect(hidden.notes(), message).toEqual([]);
     }
+    // Nothing is left waiting either: a later failure of the game's own still has its say.
+    const later = servedPage();
+    later.stop('', 'Uncaught Error: an extension tripped', thrown('Error', 'an extension tripped'));
+    later.stop(`${HOME}assets/index-B1x2y3z4.js`, 'Uncaught Error: boom in entry', thrown('Error', 'boom in entry'));
+    expect(later.notes().map((note) => note.textContent)).toEqual([BOOT.failed]);
+  });
+
+  /**
+   * R3-1, the other half: `document.querySelector('a:has-text(x)')` throws a DOMException named
+   * SyntaxError, and its words contain "SyntaxError". It is a selector the browser refused, not a
+   * script it could not read: never the too-old sentence.
+   */
+  describe('a DOMException named SyntaxError', () => {
+    const SELECTOR = "Failed to execute 'querySelector' on 'Document': 'a:has-text(x)' is not a valid selector.";
+    const refused = (): DOMException => new DOMException(SELECTOR, 'SyntaxError');
+
+    it('from a file of the game: "could not start", not "too old"', () => {
+      const served = servedPage();
+      served.stop(`${HOME}assets/index-B1x2y3z4.js`, `Uncaught SyntaxError: ${SELECTOR}`, refused());
+      expect(served.notes().map((note) => note.textContent)).toEqual([BOOT.failed]);
+    });
+
+    it('without a file, or from the page itself: nothing', () => {
+      for (const file of ['', PAGE_URL]) {
+        const served = servedPage();
+        served.stop(file, `Uncaught SyntaxError: ${SELECTOR}`, refused());
+        expect(served.notes(), file).toEqual([]);
+      }
+    });
+
+    it('a real SyntaxError from a file of the game still says "too old"', () => {
+      for (const error of [new SyntaxError("Unexpected token '.'"), thrown('SyntaxError', "Unexpected token '.'")]) {
+        const served = servedPage();
+        served.stop(`${HOME}assets/index-B1x2y3z4.js`, "Uncaught SyntaxError: Unexpected token '.'", error);
+        expect(served.notes().map((note) => note.textContent)).toEqual([BOOT.tooOld]);
+      }
+    });
+
+    it('a browser that hands over the words alone is taken at them, as before', () => {
+      const served = servedPage();
+      served.stop(`${HOME}assets/index-B1x2y3z4.js`, `Uncaught SyntaxError: ${SELECTOR}`);
+      expect(served.notes().map((note) => note.textContent)).toEqual([BOOT.tooOld]);
+    });
+
+    it('a browser without a DOMException constructor does not stumble over the question', () => {
+      for (const missing of [undefined, {}]) {
+        const real = servedPage({ domException: missing });
+        real.stop(`${HOME}assets/index-B1x2y3z4.js`, "Uncaught SyntaxError: Unexpected token '.'", thrown('SyntaxError', "Unexpected token '.'"));
+        expect(real.notes().map((note) => note.textContent)).toEqual([BOOT.tooOld]);
+        const other = servedPage({ domException: missing });
+        other.stop(`${HOME}assets/index-B1x2y3z4.js`, 'Uncaught Error: boom', thrown('Error', 'boom'));
+        expect(other.notes().map((note) => note.textContent)).toEqual([BOOT.failed]);
+      }
+    });
+
+    it('rejected: "could not start" when its trace names a file of the game, nothing otherwise, never "too old"', () => {
+      const named = refused();
+      Object.defineProperty(named, 'stack', { value: `SyntaxError: ${SELECTOR}\n    at ${HOME}assets/index-B1x2y3z4.js:1:7` });
+      const fromGame = servedPage();
+      fromGame.reject(named);
+      expect(fromGame.notes().map((note) => note.textContent)).toEqual([BOOT.failed]);
+
+      const bare = refused();
+      Object.defineProperty(bare, 'stack', { value: '' });
+      const page = refused();
+      Object.defineProperty(page, 'stack', { value: `SyntaxError: ${SELECTOR}\n    at ${PAGE_URL.replace(/#.*$/, '')}:3:9` });
+      for (const reason of [bare, page]) {
+        const served = servedPage();
+        served.reject(reason);
+        expect(served.notes(), reason.stack).toEqual([]);
+      }
+    });
   });
 
   it('stays silent for an error event that says nothing', () => {
@@ -618,6 +717,10 @@ describe('the note the page shows when an import of the game fails (quality-3)',
       { name: 'SyntaxError', message: "Unexpected token '.'", stack: '', fileName: 'moz-extension://1b2c3d4e/inject.js' },
       { name: 'Error', message: 'boom', stack: `Error: boom\n    at blob:${HOME}1b2c3d4e:1:6` },
       { name: 'Error', message: 'boom', stack: 'Error: boom\n    at https://play.example/games/other-game/assets/index.js:1:7' },
+      // An inline script on the page (R3-1): Firefox and Safari name the page itself, with line and column.
+      { name: 'Error', message: 'boom', stack: `@${HOME}index.html?e2e=1:3:9\n`, fileName: `${HOME}index.html?e2e=1` },
+      { name: 'TypeError', message: 'boom', stack: `global code@${HOME}index.html:3:9`, sourceURL: `${HOME}index.html` },
+      { name: 'Error', message: 'Importing a module script failed.', stack: `@${HOME}index.html:3:9` },
       // No address, and nothing that speaks of a script: a request that failed, an answer that was not JSON.
       { name: 'TypeError', message: 'Failed to fetch', stack: 'TypeError: Failed to fetch' },
       { name: 'SyntaxError', message: 'Unexpected token \'<\', "<!DOCTYPE "... is not valid JSON', stack: '' },

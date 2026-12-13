@@ -36,27 +36,41 @@
       //  - a file of the game could not be loaded (a host that blocks it): a script or style sheet
       //    this page refers to by a relative address;
       //  - a script of the game could not be read, or stopped while it was starting: an error or a
-      //    failed import in a file from this page's own directory. An error from anywhere else (a
-      //    browser extension, a portal's script) is not the game's and shows nothing;
+      //    failed import in a file of the game, which is a file from this page's own directory other
+      //    than the page itself. Code that has no file of its own (an inline script, eval, a timer
+      //    given a string: what a browser extension or the page's host adds) is reported without an
+      //    address or with the page's, and the game has none of it; an error from anywhere else (a
+      //    portal's script) is not the game's either. Neither shows anything;
       //  - the browser knows no modules at all: the script at the end of the page reports that.
       // A script that cannot be read means a browser that is too old, and reloading does not help
-      // there, so that case has its own sentence. Both sentences are BOOT's in
-      // src/content/strings.ts; a unit test keeps the copies equal. Old JavaScript on purpose: this
-      // has to run where the game cannot.
+      // there, so that case has its own sentence. A DOMException named SyntaxError (a selector the
+      // browser refused) is not such a script. Both sentences are BOOT's in src/content/strings.ts;
+      // a unit test keeps the copies equal. Old JavaScript on purpose: this has to run where the
+      // game cannot.
       (function () {
         var FAILED = "Keeper's Light could not start in this browser. Reloading the page may help; your progress is not affected.";
         var TOO_OLD = "Keeper's Light needs a newer browser than this one. Your progress is not affected.";
-        // The directory this page is served from: the address of every file of the game begins with it.
-        var home = document.URL.replace(/[?#].*$/, '').replace(/[^\/]*$/, '');
+        // This page's address, and the directory it is served from, both without query and fragment:
+        // the address of every file of the game begins with the directory.
+        var page = document.URL.replace(/[?#].*$/, '');
+        var home = page.replace(/[^\/]*$/, '');
 
+        // A file of the game: under this page's directory, and not the page itself. An address taken
+        // from a trace ends in its line and column (":12:5"), which do not count, nor do query and fragment.
         function own(address) {
-          return home.slice(-1) === '/' && address.indexOf(home) === 0;
+          var file = address.replace(/[?#].*$/, '').replace(/(:\d+)+$/, '');
+          return home.slice(-1) === '/' && file.indexOf(home) === 0 && file !== page;
         }
 
-        // A script the browser could not read, as opposed to data it could not read.
+        // A script the browser could not read, as opposed to data it could not read. With an error
+        // object only a real SyntaxError counts, not a DOMException of that name; a browser that
+        // hands over the message alone is taken at its words.
         function unreadable(error, message) {
-          var text = (error && error.name === 'SyntaxError' ? 'SyntaxError: ' + error.message : '') + message;
-          return /SyntaxError/.test(text) && !/JSON/i.test(text);
+          if (error && typeof error === 'object') {
+            var domException = typeof DOMException === 'function' && error instanceof DOMException;
+            return error.name === 'SyntaxError' && !domException && !/JSON/i.test(error.message + ' ' + message);
+          }
+          return /SyntaxError/.test(message) && !/JSON/i.test(message);
         }
 
         // `lasting`: the note stays even if the game draws after all (without its style sheet it is no game).
@@ -101,17 +115,18 @@
             }
             var message = event.message;
             if (typeof message !== 'string' || !message) return;
-            var file = typeof event.filename === 'string' ? event.filename : '';
-            // Without an address it is code that has no file. The one exception is the error of
-            // another site's script, which browsers hide behind these two words.
-            if (file ? !own(file) : /^Script error\.?$/i.test(message)) return;
+            // Only an error in a file of the game is the game's. No address (code without a file, or
+            // another site's script that browsers hide behind "Script error.") and the page's own
+            // address (an inline script) are not.
+            if (!own(typeof event.filename === 'string' ? event.filename : '')) return;
             show(unreadable(event.error, message) ? TOO_OLD : FAILED);
           },
           true
         );
 
-        // An import that failed says where in its words or in its trace. When it names no address
-        // at all, only a script that could not be read or the browser's own word "module" counts.
+        // An import that failed says where in its words or in its trace, and the first address named
+        // must be a file of the game (an inline script's trace names the page). When it names no
+        // address at all, only a script that could not be read or the browser's own word "module" counts.
         addEventListener('unhandledrejection', function (event) {
           var reason = event.reason;
           if (!reason || typeof reason.message !== 'string') return;

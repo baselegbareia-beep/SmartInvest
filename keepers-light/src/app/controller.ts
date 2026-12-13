@@ -20,7 +20,7 @@ import type { RunSnapshot, StreakState } from '../contracts/save';
 import type { ShareLink } from '../contracts/services';
 import { mechanicsOf } from '../core/rules';
 import { LevelRun } from '../core/run';
-import type { Level } from '../core/types';
+import type { Hint, Level } from '../core/types';
 import type { BoardOptions, GameView, GameViewEvents } from '../game/contract';
 import { formatTime, nightAt, nextNightAtMs, parseTime, weekdayName, weekdayOfNight } from '../meta/calendar';
 import { lessonNight, lessonsDue } from '../meta/lessons';
@@ -123,6 +123,8 @@ const LICENCES_FILE = 'licenses.txt';
 type Entrance = BoardOptions['entrance'];
 /** A caption as the flows set it. Its serial (PlayVM.caption.said) is stamped on when the play screen is composed. */
 type Caption = Omit<PlayVM['caption'], 'said'>;
+/** A hint that marks the tile to step back to. */
+type StepBack = Extract<Hint, { kind: 'step_back' }>;
 /** The play screen before its caption has that serial. */
 type PlayDraft = Omit<PlayVM, 'caption'> & { caption: Caption };
 
@@ -142,7 +144,8 @@ const EMPTY_PLAY: PlayDraft = { hud: null, caption: NO_CAPTION, controls: [], lo
 interface Slot {
   mode: PlayMode;
   level: Level;
-  run: LevelRun;
+  /** One run for the slot's whole life: a step-back mark kept on the slot belongs to this run. */
+  readonly run: LevelRun;
   /** The level id in analytics events. */
   eventId: string;
   /** Daily: the night this puzzle belongs to. */
@@ -165,11 +168,12 @@ interface Slot {
   /** A refusal or a way on, shown until the line next changes. */
   caption: Caption | null;
   /**
-   * The step-back mark is on the board: the hint's `keepLength`, or null. Its caption lives
-   * exactly as long as the mark does (GameView.showHint): until the line is no longer than this,
-   * or grows, or the board is restarted or loaded again.
+   * The step-back hint whose mark is on the board, or null. Its caption lives exactly as long as
+   * the mark does (GameView.showHint): until the line is no longer than its `keepLength`, or
+   * grows, or the board is restarted or replaced. The same run put back on screen (a return to
+   * its tab) is not replaced: the mark goes back with it (BoardOptions.hint) and the words stay.
    */
-  stepBack: number | null;
+  stepBack: StepBack | null;
   result: PlayVM['result'];
   outcome: DailyOutcome | null;
   /** Toasts held back until the celebration ends. */
@@ -727,9 +731,23 @@ export function createApp(deps: AppDeps): App {
   const levelKey = (slot: Slot): string => `${slot.mode}:${slot.level.id}`;
   const watchNumber = (slot: Slot): number => (slot.key ? slot.key.index : save.watch.level) + 1;
 
+  /**
+   * The step-back mark of this slot that its board still needs, or null: the run is still being
+   * played (a slot leaves play only once its run is lit, and a slot for looking back is lit from
+   * the start) and its line, as it is now, is still past the marked tile. The board's events take
+   * the mark away as the line changes (onUndo, onLineChanged); asking the run itself also covers a
+   * line changed without them, such as the debug panel's solve.
+   */
+  function liveStepBack(slot: Slot): StepBack | null {
+    const hint = slot.stepBack;
+    if (hint === null || slot.run.complete) return null;
+    return slot.run.line.length > hint.keepLength ? hint : null;
+  }
+
   function showBoard(slot: Slot, entrance: Entrance): void {
-    // A board loaded again comes without a hint mark (GameView.showHint), so its words go too.
-    slot.stepBack = null;
+    // This slot's own run put back on screen keeps a mark it still needs, and the mark's words
+    // with it (GameView.showHint): nothing is told or counted again. Any other mark goes, and its words too.
+    slot.stepBack = liveStepBack(slot);
     if (!view) return;
     view.show('board');
     view.loadBoard({
@@ -740,6 +758,7 @@ export function createApp(deps: AppDeps): App {
       entrance,
       review: slot.review,
       spotlight: slot.spotlight,
+      hint: slot.stepBack,
     });
     syncInput();
     // The panel names the board on screen at once; its other lines catch up about once a second.
@@ -1556,7 +1575,7 @@ export function createApp(deps: AppDeps): App {
   function onUndo(payload: GameViewEvents['undo']): void {
     const slot = shownSlot();
     if (!slot) return;
-    onLineChanged(slot, payload.source === 'restart' || (slot.stepBack !== null && payload.length <= slot.stepBack));
+    onLineChanged(slot, payload.source === 'restart' || (slot.stepBack !== null && payload.length <= slot.stepBack.keepLength));
   }
 
   function onRefused(payload: GameViewEvents['refused']): void {
@@ -1731,7 +1750,7 @@ export function createApp(deps: AppDeps): App {
     // The hint answers a key or a button, so its words are spoken, also the calm ones that point the way on.
     // The way on gives way to the next change of the line; the step-back words stay with their mark (slotPlay).
     slot.caption = hint.kind === 'forward' ? { ...calm(CAPTIONS.hintForward), spoken: true } : null;
-    slot.stepBack = hint.kind === 'step_back' ? hint.keepLength : null;
+    slot.stepBack = hint.kind === 'step_back' ? hint : null;
     spoke();
     // A hint asked for before the first move is still part of this line's story.
     if (!slot.run.started) storeLine(slot);
