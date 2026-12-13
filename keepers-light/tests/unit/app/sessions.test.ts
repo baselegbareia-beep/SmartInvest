@@ -230,6 +230,76 @@ describe('a page that is loaded in the background', () => {
   });
 });
 
+/** Time a page waited unseen before its first board was ready is no part of loading it (load_time is a health number). */
+describe('the load time and the first night\'s times of a page that waited unseen', () => {
+  it('leave out the time it was hidden before the first board was ready', () => {
+    const world = createWorld({ viewReady: false });
+    world.advance(200);
+    world.app.pageHidden();
+    world.advance(9_000);
+    world.app.pageVisible();
+    world.advance(300);
+    world.view.emit('ready', undefined);
+    // 200 ms before it was hidden and 300 ms after it came back; the 9 s unseen in between are left out.
+    expect(world.analytics.last('load_time')?.ms).toBe(500);
+    expect(world.analytics.last('ftue_step_1')).toEqual({ t_ms: 500 });
+
+    world.advance(1_000);
+    world.view.step(1);
+    expect(world.analytics.last('ftue_step_2')).toEqual({ t_ms: 1_500 });
+    world.view.step(2);
+    world.view.celebrate();
+    expect(world.analytics.last('ftue_step_3')).toEqual({ t_ms: 1_500 });
+  });
+
+  it('two hidden stretches before the board is ready are both left out', () => {
+    const world = createWorld({ startHidden: true, viewReady: false });
+    world.advance(4_000);
+    world.app.pageVisible();
+    world.advance(100);
+    world.app.pageHidden();
+    world.advance(2_000);
+    world.app.pageVisible();
+    world.advance(150);
+    world.view.emit('ready', undefined);
+    expect(world.analytics.last('load_time')?.ms).toBe(250);
+  });
+
+  it('a board made ready while the page is still hidden counts up to that moment, without the wait', () => {
+    const world = createWorld({ startHidden: true, viewReady: false });
+    world.advance(5_000);
+    world.view.emit('ready', undefined);
+    expect(world.analytics.last('load_time')?.ms).toBe(0);
+    // Hidden after the board was ready is time like any other: the first night's times keep it.
+    world.advance(3_000);
+    world.app.pageVisible();
+    world.advance(1_000);
+    world.view.step(1);
+    expect(world.analytics.last('ftue_step_2')).toEqual({ t_ms: 4_000 });
+  });
+
+  it('a page that was never hidden reports exactly what it did before', () => {
+    const world = createWorld({ viewReady: false });
+    world.advance(420);
+    world.view.emit('ready', undefined);
+    expect(world.analytics.last('load_time')?.ms).toBe(420);
+    world.advance(600);
+    world.view.step(1);
+    expect(world.analytics.last('ftue_step_2')).toEqual({ t_ms: 1_020 });
+  });
+
+  it('hidden only after the first board was ready: nothing is left out', () => {
+    const world = createWorld({ viewReady: false });
+    world.advance(420);
+    world.view.emit('ready', undefined);
+    world.app.pageHidden();
+    world.advance(10_000);
+    world.app.pageVisible();
+    world.view.step(1);
+    expect(world.analytics.last('ftue_step_2')).toEqual({ t_ms: 10_420 });
+  });
+});
+
 describe('errors', () => {
   it('are reported with one trimmed line and no stack, and not without end', () => {
     const world = createWorld({ seed: veteran });

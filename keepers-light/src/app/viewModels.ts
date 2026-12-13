@@ -303,7 +303,8 @@ export interface PrivacyInput {
  * only what the game itself sends, and what the game tells the portal is said in full.
  */
 export function privacyLines(input: PrivacyInput): string[] {
-  const lines = [MORE.privacyDevice];
+  // Beside a portal's own code the game can promise only what it does itself.
+  const lines = [input.portal ? MORE.privacyDevicePortal : MORE.privacyDevice];
   if (input.remoteSinks.length === 0) {
     lines.push(input.portal ? MORE.privacyNothingSentByGame : MORE.privacyNothingSent);
   } else {
@@ -376,7 +377,13 @@ export function moreVM(input: MoreInput): MoreVM {
     canInstall: input.canInstall,
     canShareGame: input.canShareGame,
     progressIsSaved: input.progressIsSaved,
-    howToPlay: [...MORE.howToPlay, ...discovered.map((mechanic) => DISCOVERIES[mechanic].rule), MORE.keyboard],
+    howToPlay: [
+      ...MORE.howToPlay,
+      // The arm without a streak says nothing about one.
+      ...(tunables.streak.mode === 'none' ? [] : [MORE.howToPlayStreak(tunables.streak.maxFreezes)]),
+      ...discovered.map((mechanic) => DISCOVERIES[mechanic].rule),
+      MORE.keyboard,
+    ],
     privacy: privacyLines({
       remoteSinks: input.remoteSinks,
       statisticsOn: save.settings.analytics,
@@ -435,10 +442,16 @@ export function dailyDoneSheet(input: DailyDoneInput): Sheet {
     shareLabel: CONTROLS.share(tunables.share.wording),
     watchLabel: late ? null : DAILY_DONE.watchOffer,
     doneLabel: late ? DAILY_DONE.lateDone : DAILY_DONE.done,
-    closing: late
-      ? DAILY_DONE.lateClosing(result.night)
-      : DAILY_DONE.closing(formatCountdown(nextNightAtMs(input.nowMs) - input.nowMs)),
+    closing: late ? DAILY_DONE.lateClosing(result.night) : dailyClosing(input.nowMs),
   };
+}
+
+/**
+ * The last line of tonight's done-for-today sheet at `nowMs` (the game clock). It counts in whole
+ * minutes, rounded up, as the Tonight tab's "Next puzzle in ..." does, so the two agree.
+ */
+export function dailyClosing(nowMs: number): string {
+  return DAILY_DONE.closing(formatCountdown(nextNightAtMs(nowMs) - nowMs));
 }
 
 export function challengeDoneSheet(run: { attempts: number; undos: number; hints: number }, stars: Stars): Sheet {

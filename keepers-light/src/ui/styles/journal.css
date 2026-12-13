@@ -11,7 +11,8 @@
   background: var(--sea);
 }
 
-.kl .kl-scroll:focus-visible {
+/* On :focus, as the ring itself is (see base.css). */
+.kl .kl-scroll:focus {
   outline-offset: -2px;
 }
 

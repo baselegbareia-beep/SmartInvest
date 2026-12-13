@@ -1,6 +1,7 @@
 import type { Analytics, Clock, KeyValueStore, PlatformId } from '../../contracts/services';
 import { createAnalyticsCore } from './core';
 import type { SinkSpec } from './core';
+import { sdkKeyPrefixes } from './erase';
 
 /**
  * The game's analytics, wired from build-time variables. With no keys set (the default, and every
@@ -82,6 +83,8 @@ export function createAnalytics(deps: AnalyticsDeps): Analytics {
     enabled: deps.enabled,
     // A function: merely reading the property throws in a sandboxed frame.
     sdkStorage: () => (typeof window === 'undefined' ? null : window.localStorage),
+    // Only this build's own entries: another game on the same origin keeps its own.
+    sdkKeyPrefixes: sdkKeyPrefixes(gameKey),
   });
   analytics.setContext({ platform: deps.platform });
   return analytics;

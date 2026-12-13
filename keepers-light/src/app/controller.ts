@@ -65,6 +65,7 @@ import {
   boardLook,
   challengeDoneSheet,
   control,
+  dailyClosing,
   dailyDoneSheet,
   discoveryVM,
   hudVM,
@@ -161,8 +162,14 @@ interface Slot {
   phase: 'playing' | 'lit' | 'done';
   /** False until the board has been on screen once: the challenge note and discovery notes come then. */
   introduced: boolean;
-  /** A refusal or a hint, shown until the line next changes. */
+  /** A refusal or a way on, shown until the line next changes. */
   caption: Caption | null;
+  /**
+   * The step-back mark is on the board: the hint's `keepLength`, or null. Its caption lives
+   * exactly as long as the mark does (GameView.showHint): until the line is no longer than this,
+   * or grows, or the board is restarted or loaded again.
+   */
+  stepBack: number | null;
   result: PlayVM['result'];
   outcome: DailyOutcome | null;
   /** Toasts held back until the celebration ends. */
@@ -196,6 +203,8 @@ interface Session {
 interface OpenSheet {
   sheet: Sheet;
   act: (action: SheetAction, value: string | undefined) => void;
+  /** Tonight's done-for-today sheet: its closing line counts down with the Tonight tab's note (refreshClosing). */
+  counting?: boolean;
 }
 
 interface QueuedToast {
@@ -247,6 +256,13 @@ export function createApp(deps: AppDeps): App {
   let hidden = false;
   /** Real time (no debug offset) at which the page was hidden. */
   let hiddenAt = 0;
+  /**
+   * Page time (timers.now, ms) the page spent hidden before its first board was ready, and when
+   * the hidden stretch still running began (null when in front, or once ready). Waiting unseen is
+   * no part of loading: load_time and the first night's t_ms leave it out (sinceOpenMs).
+   */
+  let unseenBeforeReadyMs = 0;
+  let unseenSince: number | null = null;
 
   let tab: TabId = 'tonight';
   /** The board tab whose play screen is composed while another tab is open. */
@@ -262,6 +278,11 @@ export function createApp(deps: AppDeps): App {
   let watchPending: PlayMode | null = null;
   let watchSlow = false;
   let watchTicket = 0;
+  /**
+   * A board could not be prepared and no board was there to stay on the table: the tab offers to
+   * ask again, and this asks. Null otherwise.
+   */
+  let watchRetry: (() => void) | null = null;
   let pendingChallenge: { key: WatchKey; code: string } | null = null;
   let lastChallengeCode: string | null = null;
   /**
@@ -488,6 +509,9 @@ export function createApp(deps: AppDeps): App {
     if (playTab === 'watch') {
       if (watchSlot) return slotPlay(watchSlot);
       if (watchPending) return { ...EMPTY_PLAY, caption: calm(watchSlow ? CAPTIONS.loadingWatch : '') };
+      if (watchRetry) {
+        return { ...EMPTY_PLAY, caption: notice(CAPTIONS.watchUnprepared), controls: [control('next_watch', CONTROLS.tryAgain, 'primary')] };
+      }
       if (watchLocked()) {
         return {
           ...EMPTY_PLAY,
@@ -545,7 +569,8 @@ export function createApp(deps: AppDeps): App {
       ...(slot.mode === 'lesson' ? [control('skip_lesson', CONTROLS.skipLesson, 'quiet')] : []),
       ...(slot.mode === 'challenge' ? [control('leave_challenge', CONTROLS.leaveChallenge, 'quiet')] : []),
     ];
-    const caption = slot.caption ?? (stuck ? notice(CAPTIONS.stuck) : openingCaption(slot, atKeeper));
+    const caption =
+      slot.caption ?? (slot.stepBack !== null ? notice(CAPTIONS.hintStepBack) : stuck ? notice(CAPTIONS.stuck) : openingCaption(slot, atKeeper));
     return { ...base, caption, controls };
   }
 
@@ -570,6 +595,10 @@ export function createApp(deps: AppDeps): App {
   function openingCaption(slot: Slot, atKeeper: boolean): Caption {
     if (!atKeeper) return NO_CAPTION;
     if (slot.mechanic !== null) return calm(lessonWords(slot.mechanic).caption);
+    // Any lit Night Watch island mends a streak that is waiting (recordWatchSolved): this one would.
+    if ((slot.mode === 'watch' || slot.mode === 'challenge') && repairPending(save.streak, tunables.streak) !== null) {
+      return calm(CAPTIONS.mendHere);
+    }
     if (slot.mode !== 'daily') return NO_CAPTION;
     const tier = slot.run.level.grade.tier;
     if (tier !== 'hard' && tier !== 'expert') return NO_CAPTION;
@@ -629,8 +658,8 @@ export function createApp(deps: AppDeps): App {
     view?.setInputEnabled(sheets.length === 0 && !(tab === 'watch' && watchPending !== null));
   }
 
-  function openSheet(sheet: Sheet, act: OpenSheet['act']): void {
-    sheets.push({ sheet, act });
+  function openSheet(sheet: Sheet, act: OpenSheet['act'], counting = false): void {
+    sheets.push({ sheet, act, counting });
     // No board can be played under a sheet: for the portal, play has stopped until the next step.
     stopGameplay();
     sfx.ui('open');
@@ -673,6 +702,7 @@ export function createApp(deps: AppDeps): App {
       phase: 'playing',
       introduced: false,
       caption: null,
+      stepBack: null,
       result: null,
       outcome: null,
       notes: [],
@@ -698,6 +728,8 @@ export function createApp(deps: AppDeps): App {
   const watchNumber = (slot: Slot): number => (slot.key ? slot.key.index : save.watch.level) + 1;
 
   function showBoard(slot: Slot, entrance: Entrance): void {
+    // A board loaded again comes without a hint mark (GameView.showHint), so its words go too.
+    slot.stepBack = null;
     if (!view) return;
     view.show('board');
     view.loadBoard({
@@ -831,7 +863,7 @@ export function createApp(deps: AppDeps): App {
     slot.ghost = { afterIdleMs: board === 1 ? 0 : tunables.ftue.idleHintMs };
     tonightSlot = slot;
     present(slot, entrance);
-    if (board === 1) whenReady(() => track('ftue_step_1', { t_ms: Math.round(timers.now()) }));
+    if (board === 1) whenReady(() => track('ftue_step_1', { t_ms: sinceOpenMs() }));
     publish();
   }
 
@@ -844,7 +876,7 @@ export function createApp(deps: AppDeps): App {
     saves.update((s) => {
       s.ftue.boardsDone = Math.max(s.ftue.boardsDone, slot.board);
     });
-    const t_ms = Math.round(timers.now());
+    const t_ms = sinceOpenMs();
     if (slot.board === 1) track('ftue_step_3', { t_ms });
     else if (slot.board === 2) track('ftue_step_4', { t_ms });
     else track('ftue_step_5', { t_ms });
@@ -1057,17 +1089,35 @@ export function createApp(deps: AppDeps): App {
     track('done_for_today_shown', { day: slot.night, streak: outcome.streakAfter.current });
     if (outcome.page !== null && storyShown(tunables)) sfx.ui('page');
     const sheet = dailyDoneSheet({ outcome, tunables, houses: save.chapter.houses, nowMs: clock.now(), late });
-    openSheet(sheet, (action) => {
-      if (action === 'secondary') {
-        shareDaily(slot.night);
-      } else if (late) {
-        closeSheet(() => afterLateDaily());
-      } else if (action === 'tertiary') {
-        closeSheet(() => goTab('watch', 'done_screen'));
-      } else {
-        closeSheet(() => followUp());
-      }
-    });
+    openSheet(
+      sheet,
+      (action) => {
+        if (action === 'secondary') {
+          shareDaily(slot.night);
+        } else if (late) {
+          closeSheet(() => afterLateDaily());
+        } else if (action === 'tertiary') {
+          closeSheet(() => goTab('watch', 'done_screen'));
+        } else {
+          closeSheet(() => followUp());
+        }
+      },
+      !late,
+    );
+  }
+
+  /**
+   * An open done-for-today sheet says how long until the next puzzle, and so does the Tonight tab
+   * behind it, which the interface redraws as each minute passes. The sheet's line is composed
+   * again on the same tick, so the two never disagree for longer than a tick.
+   */
+  function refreshClosing(): void {
+    const open = sheets[sheets.length - 1];
+    if (!open || !open.counting || open.sheet.kind !== 'daily_done') return;
+    const closing = dailyClosing(clock.now());
+    if (closing === open.sheet.closing) return;
+    open.sheet = { ...open.sheet, closing };
+    publish();
   }
 
   /** An earlier night's puzzle is lit at last: settle the streak for tonight and bring tonight's board. */
@@ -1125,6 +1175,8 @@ export function createApp(deps: AppDeps): App {
    */
   function closeWatchIfDue(): void {
     if (!watchClosed()) return;
+    // The tab shows that it is closed, not an offer to ask for a board.
+    watchRetry = null;
     const ownBoard = watchSlot !== null && watchSlot.mode === 'watch' && watchSlot.phase !== 'lit';
     if (!ownBoard && watchPending !== 'watch') return;
     watchTicket += 1;
@@ -1138,8 +1190,9 @@ export function createApp(deps: AppDeps): App {
     }
   }
 
-  function ownWatch(): { key: WatchKey; snapshot: RunSnapshot | null } {
-    const progress = save.watch.progress;
+  /** The player's own board as the save has it; `skipping`: the one after it, as recordWatchSkipped will leave the save. */
+  function ownWatch(skipping: boolean): { key: WatchKey; snapshot: RunSnapshot | null } {
+    const progress = skipping ? null : save.watch.progress;
     if (progress) {
       const key = progress.levelId.startsWith('watch-') ? levels.parseWatchCode(progress.levelId.slice('watch-'.length)) : null;
       if (key) return { key, snapshot: progress };
@@ -1149,19 +1202,27 @@ export function createApp(deps: AppDeps): App {
     }
     const key: WatchKey = {
       seedBase: save.watch.seedBase,
-      index: save.watch.level,
+      index: save.watch.level + (skipping ? 1 : 0),
       mechanics: discoveredMechanics(save),
       curve: tunables.watch.curve,
     };
     return { key, snapshot: null };
   }
 
-  /** Ask for a board. `use` runs when it arrives, unless another board was asked for meanwhile. */
+  /**
+   * Ask for a board. `use` runs when it arrives, unless another board was asked for meanwhile.
+   *
+   * A board that cannot be made is reported once, and the player keeps something that works: the
+   * board that was on the table comes back with its controls (whose button asks again) and a toast
+   * says so; with none, the tab offers to ask again (watchRetry).
+   */
   function requestWatch(key: WatchKey, mode: PlayMode, use: (level: Level) => void): void {
     const ticket = ++watchTicket;
+    const previous = watchSlot;
     watchSlot = null;
     watchPending = mode;
     watchSlow = false;
+    watchRetry = null;
     // The board still in the canvas is no longer the one this tab is about.
     syncInput();
     const cancelCaption = timers.after(() => {
@@ -1169,20 +1230,53 @@ export function createApp(deps: AppDeps): App {
       watchSlow = true;
       publish();
     }, WATCH_WAIT_CAPTION_MS);
-    void levels.watch(key).then((level) => {
-      cancelCaption();
-      if (destroyed || ticket !== watchTicket) return;
-      watchPending = null;
-      watchSlow = false;
-      use(level);
-      syncInput();
-      publish();
-    });
+    let request: Promise<Level>;
+    try {
+      request = levels.watch(key);
+    } catch (error) {
+      request = Promise.reject(error);
+    }
+    void request.then(
+      (level) => {
+        cancelCaption();
+        if (destroyed || ticket !== watchTicket) return;
+        watchPending = null;
+        watchSlow = false;
+        use(level);
+        syncInput();
+        publish();
+      },
+      (error: unknown) => {
+        cancelCaption();
+        if (destroyed || ticket !== watchTicket) return;
+        watchPending = null;
+        watchSlow = false;
+        reportError(error instanceof Error ? error.message : String(error), 'levels.watch');
+        const here = tab === 'watch';
+        if (previous) {
+          watchSlot = previous;
+          if (here) {
+            showBoard(previous, 'restore');
+            toast(TOASTS.watchUnprepared);
+          }
+        } else if (here) {
+          watchRetry = () => requestWatch(key, mode, use);
+        }
+        syncInput();
+        publish();
+      },
+    );
   }
 
-  function loadOwnWatch(entrance: Entrance): void {
-    const { key, snapshot } = ownWatch();
+  /**
+   * Put the player's own board on the table. `skipping`: the one there is passed over, and the
+   * skip is written when the next board has arrived, so that if it cannot be made the skipped
+   * board stays, and Skip asks for the same next board again.
+   */
+  function loadOwnWatch(entrance: Entrance, skipping = false): void {
+    const { key, snapshot } = ownWatch(skipping);
     requestWatch(key, 'watch', (level) => {
+      if (skipping) saves.update((s) => recordWatchSkipped(s));
       const slot = newSlot('watch', level, new LevelRun(level, snapshot), `watch-${key.index + 1}`);
       slot.key = key;
       slot.spotlight = undiscovered(save, mechanicsOf(level));
@@ -1194,6 +1288,8 @@ export function createApp(deps: AppDeps): App {
   }
 
   function enterWatch(source: NightWatchSource): void {
+    // Entering asks for the board afresh: an offer to ask again is not needed for that.
+    watchRetry = null;
     if (pendingChallenge) {
       view?.show('none');
       beginChallenge('restore');
@@ -1201,7 +1297,10 @@ export function createApp(deps: AppDeps): App {
     }
     if (watchSlot) {
       track('night_watch_start', { source, level: watchNumber(watchSlot) });
-      present(watchSlot, 'restore');
+      // Sent to mend a streak, the player finds an island that can still be lit: a lit one gives
+      // way at once, as if "Next watch" had been tapped.
+      if (source === 'streak_repair' && watchSlot.phase === 'done') nextWatch();
+      else present(watchSlot, 'restore');
       return;
     }
     // Until the board arrives (or while the watch is closed) the canvas rests: the scene of the tab just left is not this tab's.
@@ -1219,15 +1318,16 @@ export function createApp(deps: AppDeps): App {
     loadOwnWatch('restore');
   }
 
-  /** On to the player's own next board: after a lit one, a skipped one, or a friend's. */
-  function nextWatch(): void {
-    watchSlot = null;
+  /** On to the player's own next board: after a lit one, a skipped one (`skipping`), or a friend's. */
+  function nextWatch(skipping = false): void {
     if (watchLocked()) {
+      if (skipping) saves.update((s) => recordWatchSkipped(s));
+      watchSlot = null;
       view?.show('none');
       return;
     }
-    track('night_watch_start', { source: 'next', level: save.watch.level + 1 });
-    loadOwnWatch('next');
+    track('night_watch_start', { source: 'next', level: save.watch.level + (skipping ? 2 : 1) });
+    loadOwnWatch('next', skipping);
   }
 
   function completeWatch(slot: Slot): void {
@@ -1433,23 +1533,30 @@ export function createApp(deps: AppDeps): App {
     notePlaying(slot);
     if (slot.mode === 'ftue' && slot.board === 1 && !ftueFirstMoveSent) {
       ftueFirstMoveSent = true;
-      track('ftue_step_2', { t_ms: Math.round(timers.now()) });
+      track('ftue_step_2', { t_ms: sinceOpenMs() });
     }
   }
 
-  function onLineChanged(): void {
-    const slot = shownSlot();
-    if (!slot) return;
+  /** The line changed: a caption gives way to it, and the step-back mark's goes when the mark does (GameView.showHint). */
+  function onLineChanged(slot: Slot, markGone: boolean): void {
     active();
     slot.caption = null;
+    if (markGone) slot.stepBack = null;
     saveLine(slot);
     publish();
   }
 
   function onStep(): void {
     const slot = shownSlot();
-    if (slot && slot.phase === 'playing') notePlaying(slot);
-    onLineChanged();
+    if (!slot) return;
+    if (slot.phase === 'playing') notePlaying(slot);
+    onLineChanged(slot, true);
+  }
+
+  function onUndo(payload: GameViewEvents['undo']): void {
+    const slot = shownSlot();
+    if (!slot) return;
+    onLineChanged(slot, payload.source === 'restart' || (slot.stepBack !== null && payload.length <= slot.stepBack));
   }
 
   function onRefused(payload: GameViewEvents['refused']): void {
@@ -1571,7 +1678,9 @@ export function createApp(deps: AppDeps): App {
         return;
       case 'next_watch':
         sfx.ui('tap');
-        nextWatch();
+        // On an empty tab whose island could not be prepared, the same island is asked for again.
+        if (!slot && watchRetry) watchRetry();
+        else nextWatch();
         publish();
         return;
       case 'challenge_friend':
@@ -1587,8 +1696,7 @@ export function createApp(deps: AppDeps): App {
           sfx.ui('tap');
           abandon(slot, 'skipped');
           stopGameplay();
-          saves.update((s) => recordWatchSkipped(s));
-          nextWatch();
+          nextWatch(true);
           publish();
         }
         return;
@@ -1621,7 +1729,9 @@ export function createApp(deps: AppDeps): App {
     view?.showHint(hint);
     track('hint_used', { ...ref(slot), progress_pct: progressPct(slot.run), hint_n: slot.run.hints, kind: hint.kind });
     // The hint answers a key or a button, so its words are spoken, also the calm ones that point the way on.
-    slot.caption = hint.kind === 'forward' ? { ...calm(CAPTIONS.hintForward), spoken: true } : notice(CAPTIONS.hintStepBack);
+    // The way on gives way to the next change of the line; the step-back words stay with their mark (slotPlay).
+    slot.caption = hint.kind === 'forward' ? { ...calm(CAPTIONS.hintForward), spoken: true } : null;
+    slot.stepBack = hint.kind === 'step_back' ? hint.keepLength : null;
     spoke();
     // A hint asked for before the first move is still part of this line's story.
     if (!slot.run.started) storeLine(slot);
@@ -1804,7 +1914,7 @@ export function createApp(deps: AppDeps): App {
     if (!broken || sheets.length > 0) return;
     openSheet(streakRepairSheet(save.streak), (action) => {
       if (action === 'primary') {
-        closeSheet(() => goTab('watch', 'streak_repair'));
+        closeSheet(() => goMend());
       } else if (action === 'secondary') {
         saves.update((s) => {
           s.streak = startFresh(s.streak);
@@ -1818,6 +1928,16 @@ export function createApp(deps: AppDeps): App {
         closeSheet();
       }
     });
+  }
+
+  /**
+   * The repair sheet's way to an island that mends the streak. From another tab, Night Watch is
+   * entered (enterWatch moves on from a lit board). Already there, a lit board gives way to the
+   * next as "Next watch" would; a board still to be lit is the one.
+   */
+  function goMend(): void {
+    if (tab !== 'watch') goTab('watch', 'streak_repair');
+    else if (watchSlot !== null && watchSlot.phase === 'done') nextWatch();
   }
 
   // --- Reminders ---------------------------------------------------------------------------------------
@@ -1952,6 +2072,7 @@ export function createApp(deps: AppDeps): App {
       nextNightCheckAt = now + NIGHT_CHECK_MS;
       checkNight();
     }
+    refreshClosing();
     if (debugShown && now >= nextDebugAt) {
       nextDebugAt = now + DEBUG_REFRESH_MS;
       refreshDebug();
@@ -2262,12 +2383,26 @@ export function createApp(deps: AppDeps): App {
     port.clearLaunchSource();
   }
 
+  /** A hidden stretch before the first board was ready is over: it is added up. Hidden time after that is not left out. */
+  function endUnseen(): void {
+    if (unseenSince === null) return;
+    unseenBeforeReadyMs += Math.max(0, timers.now() - unseenSince);
+    unseenSince = null;
+  }
+
+  /** Milliseconds since the page opened, less the time it waited unseen before its first board was ready. */
+  function sinceOpenMs(): number {
+    return Math.round(timers.now() - unseenBeforeReadyMs);
+  }
+
   /** The first board is in the canvas and takes input. */
   function markReady(): void {
     if (ready) return;
+    // Ready while hidden: the wait so far is left out; from here on the page is loaded, seen or not.
+    endUnseen();
     ready = true;
     platform.loadingStop();
-    track('load_time', { ms: Math.round(timers.now()), cached: port.servedByWorker() });
+    track('load_time', { ms: sinceOpenMs(), cached: port.servedByWorker() });
     if (initSettled && !hidden) announceSession();
     for (const run of readyQueue.splice(0)) run();
     if (saves.loaded.future) toast(TOASTS.newerSave);
@@ -2313,7 +2448,9 @@ export function createApp(deps: AppDeps): App {
     });
     if (reloads) {
       // Nothing more is reported from this page: the statistics services still know it by the
-      // erased player's number. A browser that will not reload gets its voice back after a moment.
+      // erased player's number. A browser that will not reload gets its voice back after a moment,
+      // in the page's own log; forget() has let the statistics services go for the rest of this
+      // page, and the next page load starts them again for the new player.
       leaving = true;
       timers.after(() => {
         leaving = false;
@@ -2328,6 +2465,7 @@ export function createApp(deps: AppDeps): App {
     watchSlot = null;
     watchPending = null;
     watchSlow = false;
+    watchRetry = null;
     pendingChallenge = null;
     sheets.length = 0;
     toasts.length = 0;
@@ -2543,6 +2681,7 @@ export function createApp(deps: AppDeps): App {
     if (destroyed || hidden) return;
     hidden = true;
     hiddenAt = realNow();
+    if (!ready) unseenSince = timers.now();
     session.visibleMs += Math.max(0, timers.now() - session.visibleSince);
     commitPlayTime();
     if (ready) {
@@ -2588,6 +2727,7 @@ export function createApp(deps: AppDeps): App {
   function comeToFront(): void {
     if (destroyed || !hidden) return;
     hidden = false;
+    endUnseen();
     const away = realNow() - hiddenAt;
     session.visibleSince = timers.now();
     lastTickAt = timers.now();
@@ -2640,7 +2780,7 @@ export function createApp(deps: AppDeps): App {
       }),
       gameView.on('first_move', onFirstMove),
       gameView.on('step', onStep),
-      gameView.on('undo', onLineChanged),
+      gameView.on('undo', onUndo),
       gameView.on('refused', onRefused),
       gameView.on('stuck', () => publish()),
       gameView.on('complete', onComplete),
@@ -2663,7 +2803,7 @@ export function createApp(deps: AppDeps): App {
       invalidate();
       publish();
     });
-    levels.prefetchWatch(ownWatch().key);
+    levels.prefetchWatch(ownWatch(false).key);
     // A friend's island that was begun waits in Night Watch: have its board ready as well.
     const kept = keptChallenge();
     if (kept) levels.prefetchWatch(kept.key);

@@ -1,5 +1,6 @@
 import { GAME } from '../../config/game';
 import type { EventName, EventProps, LoggedEvent } from '../../contracts/events';
+import { hasOwn } from '../hasOwn';
 import type { AnalyticsContext, AnalyticsSink, SinkFactory } from './core';
 
 /**
@@ -155,7 +156,7 @@ export function gaCustomFields(event: LoggedEvent, context: Readonly<AnalyticsCo
   for (const source of [event.props, { session: event.session }, context]) {
     for (const [key, raw] of Object.entries(source)) {
       if (count >= GA_FIELD_LIMITS.count) return fields;
-      if (Object.hasOwn(fields, key) || !GA_FIELD_KEY.test(key)) continue;
+      if (hasOwn(fields, key) || !GA_FIELD_KEY.test(key)) continue;
       const value = gaFieldValue(raw);
       if (value === undefined) continue;
       fields[key] = value;

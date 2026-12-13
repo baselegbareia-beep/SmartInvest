@@ -20,7 +20,8 @@ function sentence(name: string): string | undefined {
  * a file of its own that cannot be loaded, a script that cannot be read or that stops while it is
  * starting, a browser without modules. It cannot import the sentences, so this test keeps its
  * copies equal to the ones in src/content/strings.ts (BOOT.failed and BOOT.tooOld; src/main.ts
- * shows BOOT.failed for failures after loading).
+ * shows BOOT.failed for failures after loading, or takes over the page's note with its words, see
+ * failureText in src/app/entry.ts).
  */
 describe('the page the game is served in', () => {
   it('says the same sentence as the game when the game cannot start', () => {

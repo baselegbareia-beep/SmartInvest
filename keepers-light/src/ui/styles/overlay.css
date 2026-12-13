@@ -51,6 +51,17 @@
   bottom: calc(env(safe-area-inset-bottom) + 56px + var(--tap) + 22px);
 }
 
+/*
+ * While a lit board shows its stars and line in the caption's place, the toast rests at the top
+ * of the stage instead: the reward and the buttons stay in view, and the board is drawn low, so
+ * on a tall phone the toast lies over open sea (src/ui/lib/notice.ts, TOAST_CLEAR). `--stage-top`
+ * is measured as drawn (src/ui/index.ts).
+ */
+.kl:is([data-view='tonight'], [data-view='watch']) .toasts.toasts--clear {
+  top: calc(var(--stage-top, 0px) + 8px);
+  bottom: auto;
+}
+
 .toasts--top {
   top: calc(env(safe-area-inset-top) + 12px);
   bottom: auto;
@@ -145,8 +156,11 @@
   animation: sheet-in var(--t-slow) var(--ease);
 }
 
-/* The sheet takes the focus itself only when no button should be the default; it needs no ring for that. */
-.kl .sheet:focus-visible {
+/*
+ * The sheet takes the focus itself only when no button should be the default; it needs no ring
+ * for that, in any browser.
+ */
+.kl .sheet:focus {
   outline: none;
 }
 

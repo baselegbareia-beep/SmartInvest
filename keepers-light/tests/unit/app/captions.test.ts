@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { AppState } from '../../../src/app/state';
 import { CAPTIONS } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
+import type { LevelRun } from '../../../src/core/run';
+import type { Hint } from '../../../src/core/types';
 import { createWorld, mirrorFogBoard, pondBoard, POND_STUCK, TONIGHT, veteran, type Fakes, type World } from './helpers';
 
 /**
@@ -182,5 +184,99 @@ describe('a caption said again (ui-11)', () => {
 
     const again = world.reload({ prepare: foggy });
     expect(caption(again).said).toBe(0);
+  });
+});
+
+/**
+ * playtest-2: the step-back words live exactly as long as the canvas keeps its mark
+ * (GameView.showHint): until the line is no longer than the hint's keepLength, or grows, or the
+ * board is restarted or loaded again. The pond board: 0 K 2 / 3 4 5, the line K 4 3 0 is stuck.
+ */
+describe('the step-back caption and its mark', () => {
+  /** A hint that marks the second tile of the line (keepLength 2), as the real one does for a longer line. */
+  const markOnSecond = (run: LevelRun): Hint | null =>
+    run.line.path.every((cell, index) => run.level.solution[index] === cell)
+      ? { kind: 'forward', cells: run.level.solution.slice(run.line.length, run.line.length + 3) }
+      : { kind: 'step_back', keepLength: 2, cells: [] };
+
+  const stepBackWords = { text: CAPTIONS.hintStepBack, tone: 'notice', spoken: true, said: 1 };
+
+  it('stays while the line is longer than the marked part, through time and Undo, and goes on the marked tile', () => {
+    const world = createWorld({ seed: veteran, computeHint: markOnSecond });
+    world.view.play(POND_STUCK);
+    world.press('hint');
+    expect(world.view.hints.at(-1)).toMatchObject({ kind: 'step_back', keepLength: 2 });
+    expect(caption(world)).toEqual(stepBackWords);
+
+    // No timer takes it away: the old mark went after a few seconds, this one does not.
+    world.advance(12_000);
+    expect(caption(world)).toEqual(stepBackWords);
+
+    // One step back: the line (K 4 3) is still longer than the marked part, the mark stays and so do the words.
+    world.press('undo');
+    expect(world.view.run.line.length).toBe(3);
+    expect(caption(world)).toEqual(stepBackWords);
+
+    // Back on the marked tile (K 4): the mark is gone, and so are the words, unannounced.
+    world.press('undo');
+    expect(world.view.run.line.length).toBe(2);
+    expect(caption(world)).toEqual({ text: '', tone: 'calm', spoken: false, said: 1 });
+  });
+
+  it('goes when the line grows instead', () => {
+    const world = createWorld({ seed: veteran });
+    world.view.step(4);
+    world.press('hint');
+    expect(caption(world).text).toBe(CAPTIONS.hintStepBack);
+    world.view.step(3);
+    expect(caption(world).text).toBe('');
+  });
+
+  it('goes with Restart, from the button and from the key', () => {
+    for (const how of ['button', 'key'] as const) {
+      const world = createWorld({ seed: veteran, computeHint: markOnSecond });
+      world.view.play(POND_STUCK);
+      world.press('hint');
+      if (how === 'button') world.press('restart');
+      else world.app.shortcut('restart');
+      expect(world.view.run.line.length).toBe(1);
+      expect(caption(world).text).toBe('');
+    }
+  });
+
+  it('goes when the board is loaded again: after another tab, and on a new board', async () => {
+    const world = createWorld({ seed: veteran });
+    world.view.step(4);
+    world.press('hint');
+    world.dispatch({ type: 'tab', tab: 'journal' });
+    world.dispatch({ type: 'tab', tab: 'tonight' });
+    expect(world.view.run.line.length).toBe(2);
+    expect(caption(world).text).toBe('');
+
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    world.view.step(4);
+    world.press('hint');
+    expect(caption(world).text).toBe(CAPTIONS.hintStepBack);
+    world.press('skip_watch');
+    await world.settle();
+    expect(world.view.run.line.length).toBe(1);
+    expect(caption(world).text).toBe('');
+  });
+
+  it('gives way to a refusal and is back once the refusal has gone, while the mark is still there', () => {
+    const world = createWorld({ seed: veteran, computeHint: markOnSecond });
+    world.view.play(POND_STUCK);
+    world.press('hint');
+    world.view.emit('refused', { reason: 'fog', cell: 5, must: null });
+    expect(caption(world).text).toBe(CAPTIONS.fog);
+    world.press('undo');
+    expect(caption(world).text).toBe(CAPTIONS.hintStepBack);
+  });
+});
+
+describe('the words of a hard first week (playtest-3)', () => {
+  it('say that help never runs out, in the decided words', () => {
+    expect(CAPTIONS.hardNight).toBe("This is one of the week's harder islands. Undo and hints never run out.");
   });
 });

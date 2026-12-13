@@ -640,7 +640,7 @@ describe('More', () => {
     expect(more.toggles.every((toggle) => toggle.help.length > 10)).toBe(true);
     expect(more.canInstall).toBe(false);
     expect(more.progressIsSaved).toBe(true);
-    expect(more.howToPlay).toEqual([...MORE.howToPlay, MORE.keyboard]);
+    expect(more.howToPlay).toEqual([...MORE.howToPlay, MORE.howToPlayStreak(2), MORE.keyboard]);
     expect(more.privacy).toEqual([MORE.privacyDevice, MORE.privacyNothingSent, MORE.privacyReminders, MORE.privacyNothingForSale]);
     expect(more.credits.join(' ')).toMatch(/Phaser 4.*lit-html.*Fraunces and Figtree.*SIL Open Font License/);
     expect(more.credits.join(' ')).toContain('no image files and no audio files');
@@ -677,7 +677,7 @@ describe('More', () => {
   it('inside a portal, says that the portal runs code of its own and what the game tells it', () => {
     const quiet = inMore({ platformId: 'crazygames' });
     expect(quiet.state().more.privacy).toEqual([
-      MORE.privacyDevice,
+      MORE.privacyDevicePortal,
       MORE.privacyNothingSentByGame,
       MORE.privacyPortal,
       MORE.privacyReminders,
@@ -700,7 +700,26 @@ describe('More', () => {
         save.discoveries.fog = 1;
       },
     });
-    expect(world.state().more.howToPlay).toHaveLength(MORE.howToPlay.length + 2);
+    expect(world.state().more.howToPlay).toHaveLength(MORE.howToPlay.length + 3);
+  });
+
+  it('says what is free, what a hint costs in stars, and how the streak keeps, in the decided words', () => {
+    const lines = inMore().state().more.howToPlay;
+    expect(lines.slice(2, 4)).toEqual([
+      'Undo, restart and hints are always free and never run out. Three stars for a clean line: no step back and no hint. Two for at most three steps back and no hint. One for any lit island.',
+      'Miss a night and the streak holds by itself, up to two nights: each one uses a streak freeze. After a longer break, one Night Watch island mends the streak.',
+    ]);
+    expect(MORE.howToPlayStreak(1)).toBe(
+      'Miss a night and the streak holds by itself, for one night: it uses a streak freeze. After a longer break, one Night Watch island mends the streak.',
+    );
+    expect(MORE.howToPlayStreak(3)).toContain('up to three nights: each one uses a streak freeze');
+  });
+
+  it('in the arm without a streak, How to play says nothing about one', () => {
+    const world = inMore({ tunables: { streak: { mode: 'none' } } });
+    const lines = world.state().more.howToPlay;
+    expect(lines).toEqual([...MORE.howToPlay, MORE.keyboard]);
+    expect(lines.join(' ')).not.toMatch(/streak/i);
   });
 
   it('says when progress cannot be kept', () => {
@@ -1000,7 +1019,8 @@ describe('erasing progress', () => {
 
     const next = world.reload();
     expect(next.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
-    expect(next.state().toast).toMatchObject({ text: TOASTS.erased, action: null });
+    // Shown only where no first night follows, so it does not promise one.
+    expect(next.state().toast).toMatchObject({ text: 'Progress erased. The game starts over from here.', action: null });
     expect(next.state().toast?.durationMs).toBeGreaterThan(0);
 
     // Once: the page after that has nothing to say, whether or not the words were put away.
@@ -1040,11 +1060,13 @@ describe('erasing progress', () => {
 
   it('what a statistics service kept in the browser goes too, also what the closing page wrote after the erase', () => {
     const store = memoryStore();
-    const sdkEntries = (): string[] => Array.from(store.values.keys()).filter((key) => key.startsWith('GA::'));
+    const sdkEntries = (): string[] => Array.from(store.values.keys()).filter((key) => key.startsWith('GA::made-up-key::'));
     const world = createWorld({ seed: withDailies(2), store });
     store.values.set('GA::made-up-key::session_num', '7');
     store.values.set('GA::made-up-key::ga_event_store', '[{"category":"design"}]');
     store.values.set('another.app', 'not ours');
+    // Another game served from the same origin, with GameAnalytics under its own key.
+    store.values.set('GA::another-game::session_num', '3');
     world.dispatch({ type: 'tab', tab: 'more' });
     world.dispatch({ type: 'erase_progress' });
     expect(sdkEntries()).toEqual([]);
@@ -1055,6 +1077,7 @@ describe('erasing progress', () => {
     expect(sdkEntries()).toEqual([]);
     // Nothing but those entries was removed.
     expect(store.values.get('another.app')).toBe('not ours');
+    expect(store.values.get('GA::another-game::session_num')).toBe('3');
     expect(JSON.parse(store.get(GAME.storage.save) ?? '{}')).toMatchObject({ playerId: next.save.playerId });
     expect(store.get(GAME.storage.remoteConfig)).toBe(world.store.get(GAME.storage.remoteConfig));
 

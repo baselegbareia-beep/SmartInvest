@@ -196,8 +196,15 @@
   touch-action: none;
 }
 
-.kl .kl-stage:focus-visible {
+/*
+ * The ring's place on :focus (see base.css). The rounded corners stay with :focus-visible: they
+ * clip the canvas, which a tap on the board must not do.
+ */
+.kl .kl-stage:focus {
   outline-offset: -3px;
+}
+
+.kl .kl-stage:focus-visible {
   border-radius: var(--r-md);
 }
 
@@ -594,8 +601,12 @@ body.hc .season__bar {
   box-sizing: content-box;
 }
 
-.kl .tab:focus-visible {
+/* The ring's place on :focus (see base.css); its rounded corners only where :focus-visible is known. */
+.kl .tab:focus {
   outline-offset: -4px;
+}
+
+.kl .tab:focus-visible {
   border-radius: var(--r-md);
 }
 

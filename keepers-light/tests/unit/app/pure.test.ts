@@ -265,7 +265,7 @@ describe('the privacy note', () => {
   it('inside a portal, a copy without a statistics service says what the game itself does not send, and what it tells the portal', () => {
     for (const statisticsOn of [true, false]) {
       expect(privacyLines(copy({ portal: true, statisticsOn }))).toEqual([
-        MORE.privacyDevice,
+        MORE.privacyDevicePortal,
         MORE.privacyNothingSentByGame,
         MORE.privacyPortal,
         MORE.privacyReminders,
@@ -282,7 +282,7 @@ describe('the privacy note', () => {
   it('inside a portal, a copy that sends statistics says all it says elsewhere, and then what it tells the portal', () => {
     const outside = privacyLines(copy({ remoteSinks: ['posthog'] }));
     const inside = privacyLines(copy({ remoteSinks: ['posthog'], portal: true }));
-    expect(inside).toEqual([...outside.slice(0, 4), MORE.privacyPortal, ...outside.slice(4)]);
+    expect(inside).toEqual([MORE.privacyDevicePortal, ...outside.slice(1, 4), MORE.privacyPortal, ...outside.slice(4)]);
     expect(inside).not.toContain(MORE.privacyNothingSentByGame);
     // Switched off, the sentence that says so stays with the statistics, before the portal.
     const off = privacyLines(copy({ remoteSinks: ['posthog'], portal: true, statisticsOn: false }));
@@ -304,8 +304,24 @@ describe('the privacy note', () => {
     // Loading and play, the two moments it calls happy, and what goes with a request for a link:
     // the hooks and parameters of src/services/platform/crazygames.ts, in plain words.
     expect(MORE.privacyPortal).toBe(
-      "You are playing inside a games portal. The portal runs code of its own on this page. The game tells it when the game starts loading and when it has loaded, when an island is being played, and when tonight's island is lit or a rare lantern's glass is won. It asks the portal for the links you can send to a friend and tells it what each is for: the kind of share and, for a challenge, the island. What the portal itself collects is described in its privacy policy.",
+      "You are playing inside a games portal. The portal runs code of its own on this page. The game tells it when the game starts loading and when it has loaded, when an island is being played, and when tonight's island is lit or a rare lantern's glass is won. It asks the portal for the links you can send to a friend and tells it what each is for: the kind of share and, for a challenge, the island. What the portal itself collects or keeps is described in its privacy policy.",
     );
+  });
+
+  it('inside a portal promises only what the game itself does with progress; elsewhere the sentence stands word for word', () => {
+    expect(MORE.privacyDevicePortal).toBe('The game has no accounts. It keeps your progress in this browser and sends it nowhere itself.');
+    expect(MORE.privacyDevice).toBe('There are no accounts. Your progress stays on this device and is never sent anywhere.');
+    for (const remoteSinks of [[], ['posthog'], ['gameanalytics']]) {
+      for (const statisticsOn of [true, false]) {
+        const inside = privacyLines(copy({ remoteSinks, statisticsOn, portal: true, fetchesFile: true }));
+        expect(inside[0]).toBe(MORE.privacyDevicePortal);
+        expect(inside).not.toContain(MORE.privacyDevice);
+        expect(inside.join(' ')).not.toMatch(/never sent anywhere/);
+        const outside = privacyLines(copy({ remoteSinks, statisticsOn, fetchesFile: true }));
+        expect(outside[0]).toBe(MORE.privacyDevice);
+        expect(outside).not.toContain(MORE.privacyDevicePortal);
+      }
+    }
   });
 
   it('says "island", never "board", for what is counted', () => {

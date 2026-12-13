@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { GAME } from '../../../src/config/game';
+import { weekdayOf } from '../../../src/core/recipes';
 import {
   formatCountdown,
   formatDuration,
@@ -99,6 +101,20 @@ describe('weekdays', () => {
     for (let night = 1; night <= 500; night++) {
       expect(weekdayOfNight(night)).toBe(new Date(nightStartMs(night)).getUTCDay());
     }
+  });
+
+  it('is the weekday the puzzle is made for (src/core/recipes.ts), told from Sunday, for nights 1 to 400', () => {
+    const MONDAY_FIRST = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    for (let night = 1; night <= 400; night++) {
+      expect(weekdayOfNight(night)).toBe((weekdayOf(night) + 1) % 7);
+      expect(weekdayName(night)).toBe(MONDAY_FIRST[weekdayOf(night)]);
+    }
+  });
+
+  it('is asked of the recipes, not worked out a second time', () => {
+    const source = readFileSync('src/meta/calendar.ts', 'utf8');
+    expect(source).toContain("import { weekdayOf } from '../core/recipes';");
+    expect(source).not.toMatch(/Thursday|% 7\) \+ 7|WEEKDAY_OF_UNIX/);
   });
 
   it('today, 2026-12-12, is night 6 and a Saturday', () => {

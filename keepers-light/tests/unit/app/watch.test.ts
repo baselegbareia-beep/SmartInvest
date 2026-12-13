@@ -25,9 +25,18 @@ describe('the streak', () => {
     expect(world.state().header.streak).toEqual({
       nights: 5,
       cold: false,
-      detail: '5 nights in a row. 2 streak freezes ready. Best: 5 nights.',
+      detail: '5 nights in a row. 2 streak freezes ready: a missed night will not break it. Best: 5 nights.',
     });
     expect(world.analytics.count('streak_freeze_used')).toBe(0);
+  });
+
+  it('says what a streak freeze does, with one freeze and with none', () => {
+    expect(createWorld({ seed: streak(3, 1, 1) }).state().header.streak?.detail).toBe(
+      '3 nights in a row. 1 streak freeze ready: a missed night will not break it. Best: 3 nights.',
+    );
+    expect(createWorld({ seed: streak(3, 1, 0) }).state().header.streak?.detail).toBe(
+      '3 nights in a row. No streak freeze ready just now. Best: 3 nights.',
+    );
   });
 
   it('spends a freeze for a missed night and says so calmly once the board is up', () => {
@@ -154,6 +163,123 @@ describe('the streak', () => {
     expect(world.save.streak).toMatchObject({ current: 5, broken: null });
     expect(world.state().toast).toBeNull();
     expect(world.state().header.streak).toBeNull();
+  });
+});
+
+/**
+ * playtest-5: "Go to Night Watch" on the resting-streak sheet lands on an island that can be lit,
+ * and that island says, before its first move, what lighting it does.
+ */
+describe('the way to mend a resting streak', () => {
+  const mendWords = { text: CAPTIONS.mendHere, tone: 'calm', spoken: false };
+
+  /** Watch 1 lit and left on the table, tonight lit, then a week away with the page open. */
+  async function restingWithLitBoard(): Promise<World> {
+    const world = createWorld({ seed: streak(5, 1) });
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    world.view.light();
+    world.dispatch({ type: 'tab', tab: 'tonight' });
+    world.view.light();
+    world.answer('primary');
+    world.clock.jump(7 * MS_PER_DAY);
+    world.advance(60_000);
+    return world;
+  }
+
+  it('a lit board on the table gives way to the next one, which says it will mend the streak', async () => {
+    const world = await restingWithLitBoard();
+    expect(world.save.streak.broken).toMatchObject({ previous: 6 });
+    world.sheet('streak_repair');
+    const before = world.analytics.of('night_watch_start').length;
+
+    world.answer('primary');
+    await world.settle();
+    expect(world.state().tab).toBe('watch');
+    expect(world.view.run.complete).toBe(false);
+    expect(world.view.run.line.length).toBe(1);
+    expect(world.state().play.result).toBeNull();
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 2');
+    // Entering from the sheet, then the step "Next watch" takes, with its own event.
+    expect(world.analytics.of('night_watch_start').slice(before)).toEqual([
+      { source: 'streak_repair', level: 1 },
+      { source: 'next', level: 2 },
+    ]);
+    expect(world.state().play.caption).toMatchObject(mendWords);
+
+    // Lit, it mends the streak; the board after it says nothing of a streak.
+    world.view.light();
+    expect(world.save.streak).toMatchObject({ current: 6, broken: null });
+    world.press('next_watch');
+    await world.settle();
+    expect(world.state().play.caption.text).toBe('');
+  });
+
+  it('the same from the chip while on the Night Watch tab with a lit board', async () => {
+    const world = await restingWithLitBoard();
+    world.answer('dismiss');
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    expect(world.state().play.result).not.toBeNull();
+    world.dispatch({ type: 'streak_chip' });
+    world.answer('primary');
+    await world.settle();
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 2');
+    expect(world.state().play.caption).toMatchObject(mendWords);
+  });
+
+  it('an unlit board on the table is the one, with the words, and keeps a line already begun', async () => {
+    const world = createWorld({ seed: streak(5, 5) });
+    world.answer('dismiss');
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    const board = world.view.board.run.level.id;
+    expect(world.state().play.caption).toMatchObject(mendWords);
+
+    world.dispatch({ type: 'tab', tab: 'tonight' });
+    world.dispatch({ type: 'streak_chip' });
+    world.answer('primary');
+    await world.settle();
+    expect(world.view.board.run.level.id).toBe(board);
+    expect(world.state().play.caption).toMatchObject(mendWords);
+
+    // A line begun: the board as it was, and no words while the line is away from the keeper.
+    world.view.step(0);
+    expect(world.state().play.caption.text).toBe('');
+    world.dispatch({ type: 'tab', tab: 'tonight' });
+    world.dispatch({ type: 'streak_chip' });
+    world.answer('primary');
+    await world.settle();
+    expect(world.view.board.run.level.id).toBe(board);
+    expect(world.view.run.line.path).toEqual([1, 0]);
+    expect(world.state().play.caption.text).toBe('');
+    world.press('undo');
+    expect(world.state().play.caption).toMatchObject(mendWords);
+  });
+
+  it('says nothing once the streak has started fresh, or in the arm without a streak', async () => {
+    const fresh = createWorld({ seed: streak(5, 5) });
+    fresh.answer('secondary');
+    fresh.dispatch({ type: 'tab', tab: 'watch' });
+    await fresh.settle();
+    expect(fresh.state().play.caption.text).toBe('');
+
+    const quiet = createWorld({ seed: streak(5, 5), tunables: { streak: { mode: 'none' } } });
+    quiet.dispatch({ type: 'tab', tab: 'watch' });
+    await quiet.settle();
+    expect(quiet.state().play.caption.text).toBe('');
+  });
+
+  it('the words give way to any other the board has to say', async () => {
+    const world = createWorld({ seed: streak(5, 5) });
+    world.answer('primary');
+    await world.settle();
+    expect(world.state().play.caption).toMatchObject(mendWords);
+    world.press('hint');
+    expect(world.state().play.caption.text).toBe(CAPTIONS.hintForward);
+  });
+
+  it('pins the words', () => {
+    expect(CAPTIONS.mendHere).toBe('Light this island and your streak carries on.');
   });
 });
 
@@ -785,5 +911,115 @@ describe("a friend's challenge", () => {
     world.answer('tertiary');
     await world.settle();
     expect(world.state().header.subtitle).toBe('Night Watch · watch 1');
+  });
+});
+
+/**
+ * quality-5, the controller's half: a level source that cannot make a board. The error is
+ * reported once, the player keeps something that works, and the next tap asks again.
+ */
+describe('a Night Watch board that could not be made', () => {
+  const errors = (world: World): Array<{ message: string; where: string }> => world.analytics.of('error');
+
+  it('after a lit board: that board stays with its controls, a toast says so, and Next watch asks again', async () => {
+    const world = await openWatch();
+    world.view.light();
+    const lit = world.view.board.run.level.id;
+    world.levels.failures = 1;
+    world.press('next_watch');
+    await world.settle();
+
+    expect(errors(world)).toEqual([{ message: 'The worker could not make the board', where: 'levels.watch' }]);
+    expect(world.state().toast?.text).toBe('The next island could not be prepared. Please try once more.');
+    expect(world.view.shown).toBe('board');
+    expect(world.view.board.run.level.id).toBe(lit);
+    expect(world.state().play.result).toEqual({ stars: 3, text: 'Clean line. Watch 1 kept.' });
+    expect(world.state().play.controls.map((control) => control.id)).toEqual(['challenge_friend', 'next_watch']);
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 1');
+
+    world.press('next_watch');
+    await world.settle();
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 2');
+    expect(world.view.run.complete).toBe(false);
+    expect(world.view.inputEnabled).toBe(true);
+    expect(errors(world)).toHaveLength(1);
+  });
+
+  it('after Skip: the skipped board stays with its line and nothing is skipped until the next board is there', async () => {
+    const world = await openWatch();
+    world.view.step(0);
+    world.levels.failures = 1;
+    world.press('skip_watch');
+    await world.settle();
+
+    expect(errors(world)).toHaveLength(1);
+    expect(world.state().toast?.text).toBe(TOASTS.watchUnprepared);
+    expect(world.view.run.line.path).toEqual([1, 0]);
+    expect(world.view.playable).toBe(true);
+    expect(world.save.watch).toMatchObject({ level: 0, progress: { path: [1, 0] } });
+    expect(world.state().play.controls.map((control) => control.id)).toEqual(['undo', 'restart', 'hint', 'skip_watch']);
+
+    // Skip again: one board further, not two.
+    world.press('skip_watch');
+    await world.settle();
+    expect(world.save.watch).toMatchObject({ level: 1, progress: null });
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 2');
+    expect(world.levels.requested.map((key) => key.index)).toEqual([0, 1, 1]);
+    expect(world.analytics.of('level_abandon')).toHaveLength(1);
+  });
+
+  it('with no board on the table: the tab says so and offers to ask again', async () => {
+    const world = createWorld({ seed: veteran, prepare: (fakes) => (fakes.levels.failures = 1) });
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+
+    expect(errors(world)).toHaveLength(1);
+    const play = world.state().play;
+    expect(play.caption).toMatchObject({ text: 'This island could not be prepared.', tone: 'notice' });
+    expect(play.controls.map((control) => [control.id, control.label, control.style])).toEqual([['next_watch', 'Try once more', 'primary']]);
+    expect(world.state().toast).toBeNull();
+    expect(world.view.shown).toBe('none');
+
+    world.press('next_watch');
+    await world.settle();
+    expect(world.view.shown).toBe('board');
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 1');
+    expect(world.state().play.controls.map((control) => control.id)).toEqual(['undo', 'restart', 'hint', 'skip_watch']);
+    expect(world.levels.requested.map((key) => key.index)).toEqual([0, 0]);
+  });
+
+  it('on another tab by the time it fails: nothing is said there, and the tab asks again when it is opened', async () => {
+    const world = createWorld({ seed: veteran, prepare: (fakes) => (fakes.levels.failures = 1) });
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    world.dispatch({ type: 'tab', tab: 'journal' });
+    await world.settle();
+    expect(errors(world)).toHaveLength(1);
+    expect(world.state().toast).toBeNull();
+
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(world.view.shown).toBe('board');
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 1');
+  });
+
+  it('a level source that throws at once is treated the same', async () => {
+    const world = createWorld({
+      seed: veteran,
+      prepare: (fakes) => {
+        const watch = fakes.levels.watch.bind(fakes.levels);
+        let thrown = false;
+        fakes.levels.watch = (key) => {
+          if (thrown) return watch(key);
+          thrown = true;
+          throw new Error('No worker here');
+        };
+      },
+    });
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(errors(world)).toEqual([{ message: 'No worker here', where: 'levels.watch' }]);
+    world.press('next_watch');
+    await world.settle();
+    expect(world.view.shown).toBe('board');
   });
 });

@@ -3,7 +3,8 @@ import type { AppState, CreateUi, Intent, Sheet, SheetAction, TabId } from '../a
 import { liveStep, spokenIn } from './lib/announce';
 import { fitToText, focusableIn, trapTab, watchHalfVisible } from './lib/dom';
 import { stepHouse } from './lib/format';
-import { coveredFoot, NOTICE_ROOM, noticeStays } from './lib/notice';
+import { createStepRunner, systemReducesMotion } from './lib/guard';
+import { coveredFoot, NOTICE_ROOM, noticeStays, STAGE_TOP, TOAST_CLEAR, TOAST_TOP, topWithin } from './lib/notice';
 import { popoverAfterState, popoverAfterTap } from './lib/popover';
 import { discoveryReadId, pageReadId, Stopwatch, VisitLog } from './lib/reading';
 import type { ReadReport } from './lib/reading';
@@ -115,6 +116,8 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   let toastTimer = 0;
   /** The room the scrolling tab on screen was last given under a notice that stays, in px. */
   let noticeRoom = 0;
+  /** Where the stage began below the top of the layer when last measured, in px (-1: not yet). */
+  let stageTop = -1;
   let doneTimer = 0;
   let eraseArmedAt = 0;
 
@@ -151,8 +154,10 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   const cardSource = new Map<string, 'journal' | 'discovery'>();
 
   const now = (): number => performance.now();
-  const reducedMotion = (): boolean =>
-    state.look.reduceMotion || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  // The CSS stops every transition under the system's setting too, so a closing sheet has no fade to wait for.
+  const reducedMotion = (): boolean => state.look.reduceMotion || systemReducesMotion(window);
+  /** Each step of a reaction to the state, and of a draw, runs on its own (see ./lib/guard). */
+  const step = createStepRunner();
 
   const schedule = (): void => {
     if (frame === 0 && !destroyed) frame = requestAnimationFrame(renderNow);
@@ -399,23 +404,26 @@ export const createUi: CreateUi = (root, store, dispatch) => {
 
   const onState = (next: AppState, previous: AppState | null): void => {
     state = next;
-    syncToast(next);
-    syncSheet(next);
+    step('toast', () => syncToast(next));
+    step('sheet', () => syncSheet(next));
     const tabChanged = previous === null || previous.tab !== next.tab;
     if (tabChanged) {
-      if (previous?.tab === 'journal') leaveJournal();
-      if (next.tab === 'journal') journalScroll ??= 'newest';
-      else journalFocus = null;
-      local.eraseArmed = false;
+      step('tab', () => {
+        if (previous?.tab === 'journal') leaveJournal();
+        if (next.tab === 'journal') journalScroll ??= 'newest';
+        else journalFocus = null;
+        local.eraseArmed = false;
+      });
     }
-    local.streakOpen = popoverAfterState(local.streakOpen, {
-      sheetOpen: next.sheet !== null,
-      tabChanged,
-      hasStreak: next.header.streak !== null,
+    step('popover', () => {
+      local.streakOpen = popoverAfterState(local.streakOpen, {
+        sheetOpen: next.sheet !== null,
+        tabChanged,
+        hasStreak: next.header.streak !== null,
+      });
     });
-    if (previous !== null) {
-      followHouseCard(next, previous);
-    }
+    if (previous !== null) step('house card', () => followHouseCard(next, previous));
+    // Whatever a step above did, the interface is drawn again.
     schedule();
   };
 
@@ -516,11 +524,42 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     const row = view !== null && noticeStays(state.toast) ? shell.layer.querySelector('.toasts') : null;
     // Moved to the top by an open sheet, the notice covers nothing of the view, which cannot be
     // reached meanwhile either: the view keeps its room, and with it the place it was scrolled to.
-    if (row !== null && row.classList.contains('toasts--top')) return;
+    if (row !== null && row.classList.contains(TOAST_TOP)) return;
     const room = view !== null && row !== null ? coveredFoot(view.getBoundingClientRect(), row.getBoundingClientRect()) : 0;
     if (room === noticeRoom) return;
     noticeRoom = room;
     shell.el.style.setProperty(NOTICE_ROOM, `${room}px`);
+  };
+
+  /**
+   * While a lit board shows its result, the toast rests at the top of the stage (see toastPlace):
+   * where that is depends on the header, which wraps with the width and the text size, so it is
+   * measured as drawn.
+   */
+  const syncStageTop = (): void => {
+    const row = shell.layer.querySelector('.toasts');
+    if (row === null || !row.classList.contains(TOAST_CLEAR)) return;
+    const top = topWithin(shell.layer.getBoundingClientRect(), shell.stage.getBoundingClientRect());
+    if (top === stageTop) return;
+    stageTop = top;
+    shell.el.style.setProperty(STAGE_TOP, `${top}px`);
+  };
+
+  /** Bring the live region in line with the state just drawn. */
+  const announce = (s: AppState): void => {
+    const change = liveStep(drawn, s);
+    drawn = s;
+    if (change === 'keep') return;
+    const words = spokenIn(s);
+    cancelAnimationFrame(liveFrame);
+    liveFrame = 0;
+    shell.live.textContent = change === 'say' ? words : '';
+    if (change === 'repeat') {
+      liveFrame = requestAnimationFrame(() => {
+        liveFrame = 0;
+        if (!destroyed) shell.live.textContent = words;
+      });
+    }
   };
 
   function renderNow(): void {
@@ -555,44 +594,39 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       else shell.stage.removeAttribute('aria-hidden');
     }
 
-    render(headerView(s, local, on), shell.header);
-    render(panel === 'board' ? hudView(s) : null, shell.hud);
-    render(coverView(s, on), shell.cover);
-    render(panel === 'board' ? playBelowView(s, local, on) : islandBelowView(s, on), shell.below);
-    if (s.tab === 'journal') render(journalView(s, local, on), shell.journal);
-    if (s.tab === 'more') render(moreView(s, local, on), shell.more);
-    render(tabsView(s, on), shell.tabs);
-    render(layerView(s, s.sheet ?? shownSheet, local, on), shell.layer);
-    syncNoticeRoom();
-    const shareText = shell.layer.querySelector<HTMLTextAreaElement>('[data-share-text]');
-    if (shareText !== null) fitToText(shareText);
+    // Each region on its own: a part that cannot be drawn leaves the others, and the tabs, working.
+    step('header', () => render(headerView(s, local, on), shell.header));
+    step('hud', () => render(panel === 'board' ? hudView(s) : null, shell.hud));
+    step('cover', () => render(coverView(s, on), shell.cover));
+    step('below', () => render(panel === 'board' ? playBelowView(s, local, on) : islandBelowView(s, on), shell.below));
+    if (s.tab === 'journal') step('journal', () => render(journalView(s, local, on), shell.journal));
+    if (s.tab === 'more') step('more', () => render(moreView(s, local, on), shell.more));
+    step('tabs', () => render(tabsView(s, on), shell.tabs));
+    step('layer', () => render(layerView(s, s.sheet ?? shownSheet, local, on), shell.layer));
+    step('notice room', syncNoticeRoom);
+    step('stage top', syncStageTop);
+    step('share text', () => {
+      const shareText = shell.layer.querySelector<HTMLTextAreaElement>('[data-share-text]');
+      if (shareText !== null) fitToText(shareText);
+    });
     if (sheetScroll !== null) {
-      const body = shell.layer.querySelector<HTMLElement>('.sheet__body');
-      if (body !== null) body.scrollTop = sheetScroll;
+      const top = sheetScroll;
+      // Asked for once: a scroll that fails is not tried again at every draw.
       sheetScroll = null;
+      step('sheet scroll', () => {
+        const body = shell.layer.querySelector<HTMLElement>('.sheet__body');
+        if (body !== null) body.scrollTop = top;
+      });
     }
-
-    const step = liveStep(drawn, s);
-    drawn = s;
-    if (step !== 'keep') {
-      const words = spokenIn(s);
-      cancelAnimationFrame(liveFrame);
-      liveFrame = 0;
-      shell.live.textContent = step === 'say' ? words : '';
-      if (step === 'repeat') {
-        liveFrame = requestAnimationFrame(() => {
-          liveFrame = 0;
-          if (!destroyed) shell.live.textContent = words;
-        });
-      }
-    }
-
+    step('announcer', () => announce(s));
     if (s.tab === 'journal') {
-      watcher.sync(shell.journal.querySelectorAll<HTMLElement>('[data-read-id]'));
-      scrollJournal();
+      step('journal reading', () => {
+        watcher.sync(shell.journal.querySelectorAll<HTMLElement>('[data-read-id]'));
+        scrollJournal();
+      });
     }
-    moveFocus();
-    syncDoneTimer();
+    step('focus', moveFocus);
+    step('done timer', syncDoneTimer);
   }
 
   // --- Page-level listeners -------------------------------------------------------------------------
@@ -638,11 +672,12 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     }
   };
   /**
-   * The share sheet's text was fitted to the width it had, and a notice that stays was measured
-   * at the width it had: a turned phone or a resized window needs both done again.
+   * The share sheet's text was fitted to the width it had, and a notice that stays and the stage
+   * under a lit board's toast were measured at the width they had: a turned phone or a resized
+   * window needs them done again.
    */
   const onResize = (): void => {
-    if (state.sheet?.kind === 'share' || noticeStays(state.toast)) schedule();
+    if (state.sheet?.kind === 'share' || noticeStays(state.toast) || state.play.result !== null) schedule();
   };
   const onVisibility = (): void => setPageVisible(document.visibilityState !== 'hidden');
   const onPageHide = (): void => setPageVisible(false);

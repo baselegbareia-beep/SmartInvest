@@ -69,14 +69,19 @@ body {
   display: none !important;
 }
 
+/*
+ * One focus ring everywhere: fog white, clear of the control, visible on every surface. It is
+ * drawn on :focus and taken away again where the browser says the focus need not be seen (a
+ * click, a touch), in that order: a browser that does not know :focus-visible (Safari before
+ * 15.4, Firefox before 85) drops only the rule that hides the ring, and still shows it.
+ */
 .kl :focus {
-  outline: none;
-}
-
-/* One focus ring everywhere: fog white, clear of the control, visible on every surface. */
-.kl :focus-visible {
   outline: 2px solid var(--fog);
   outline-offset: 2px;
+}
+
+.kl :focus:not(:focus-visible) {
+  outline: none;
 }
 
 .sr-only {

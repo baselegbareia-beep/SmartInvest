@@ -1,7 +1,7 @@
 import { createBrowserPort, createTimers } from './app/browserPort';
 import { countSession, createApp } from './app/controller';
-import type { Shortcut, TestApi } from './app/ports';
-import { BOOT } from './content/strings';
+import { FAILURE_NOTE_STYLE, failureText, shortcutFor } from './app/entry';
+import type { TestApi } from './app/ports';
 import { computeHint } from './core/hint';
 import { createLevelSource } from './core/levelSource';
 import { createGameView } from './game';
@@ -23,8 +23,6 @@ declare global {
   }
 }
 
-const SHORTCUTS: Readonly<Record<string, Shortcut>> = { z: 'undo', backspace: 'undo', r: 'restart', h: 'hint' };
-
 /** True while the keys belong to a text field, a time field or a list, not to the board. */
 function typingIn(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
@@ -35,14 +33,20 @@ function messageOf(reason: unknown): string {
   return typeof reason === 'string' ? reason : 'Unhandled rejection';
 }
 
-/** The game could not start at all (no canvas, a script blocked): say so instead of showing an empty night. */
+/**
+ * The game could not start at all (no canvas, a script blocked): say so instead of showing an
+ * empty night. The page's own script may have put up its note already, and takes that note away
+ * once the game has drawn into #app, which boot() may have done before it failed: this note
+ * takes the place of that one, with its words, and is one the page's script does not know.
+ */
 function showFailure(): void {
-  if (document.getElementById('kl-failed')) return;
+  const previous = document.getElementById('kl-failed');
   const note = document.createElement('p');
+  note.textContent = failureText(previous ? previous.textContent : null);
+  previous?.remove();
   note.id = 'kl-failed';
   note.setAttribute('role', 'alert');
-  note.textContent = BOOT.failed;
-  note.style.cssText = 'position:fixed;inset:0;margin:0;padding:2rem 1.25rem;display:grid;place-items:center;text-align:center;font:1rem/1.5 system-ui,sans-serif;z-index:1000';
+  note.style.cssText = FAILURE_NOTE_STYLE;
   document.body.appendChild(note);
 }
 
@@ -116,7 +120,7 @@ function boot(): void {
       app.dispatch({ type: 'debug', action: 'toggle' });
       return;
     }
-    const shortcut = SHORTCUTS[event.key.toLowerCase()];
+    const shortcut = shortcutFor(event.key);
     if (!shortcut || app.getState().sheet !== null) return;
     // Held keys repeat: fine for stepping back, never for a restart or a hint.
     if (event.repeat && shortcut !== 'undo') return;

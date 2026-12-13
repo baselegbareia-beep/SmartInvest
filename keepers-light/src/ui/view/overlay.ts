@@ -3,6 +3,7 @@ import { keyed } from 'lit-html/directives/keyed.js';
 import type { TemplateResult } from 'lit-html';
 import type { AppState, DebugAction, DebugVM, ToastVM } from '../../app/state';
 import { clockStamp, compactProps } from '../lib/format';
+import { toastPlace } from '../lib/notice';
 import { streakPopover } from './chrome';
 import type { Handlers, LocalState } from './context';
 import { closeIcon } from './icons';
@@ -66,12 +67,13 @@ function debugView(debug: DebugVM | null, local: LocalState, on: Handlers): Temp
 /**
  * Everything that floats over the column: the streak popover, the toast, the sheet and the debug
  * panel. The toast region is always present so that screen readers announce what appears in it;
- * while a sheet is open the toast moves to the top, clear of the sheet's buttons.
+ * while a sheet is open the toast moves to the top, clear of the sheet's buttons, and while a lit
+ * board shows its result it rests at the top of the stage (toastPlace).
  */
 export function layerView(state: AppState, sheet: AppState['sheet'], local: LocalState, on: Handlers): TemplateResult {
   return html`${streakPopover(state, local)}
     ${sheetView(sheet, local, on)}
-    <div class="toasts ${sheet !== null && !local.sheetLeaving ? 'toasts--top' : ''}" aria-live="polite">
+    <div class="toasts ${toastPlace(state, sheet !== null && !local.sheetLeaving)}" aria-live="polite">
       ${keyed(state.toast?.id ?? 0, toastView(state.toast, on))}
     </div>
     ${debugView(state.debug, local, on)}`;

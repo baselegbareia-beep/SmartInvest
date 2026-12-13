@@ -27,7 +27,7 @@ import type { BoardOptions, GameView, GameViewEvents, IslandModel } from '../../
 import { nightStartMs } from '../../../src/meta/calendar';
 import { createSaveStore, type SaveStore } from '../../../src/meta/save';
 import { createAnalyticsCore } from '../../../src/services/analytics/core';
-import { erasedMarkSet, type SdkStorage } from '../../../src/services/analytics/erase';
+import { erasedMarkSet, sdkKeyPrefixes, type SdkStorage } from '../../../src/services/analytics/erase';
 
 /**
  * Everything the controller needs, faked, so that whole sessions can be scripted in plain Node:
@@ -152,6 +152,8 @@ export interface FakeLevels extends LevelSource {
   /** When true, watch() waits until deliver() is called. */
   hold: boolean;
   deliver(): void;
+  /** While above nought, watch() rejects (and counts it down): a board that could not be made. */
+  failures: number;
   prefetched: WatchKey[];
   requested: WatchKey[];
   disposed: boolean;
@@ -165,6 +167,7 @@ export function fakeLevels(): FakeLevels {
     dailies: {},
     watchBoard: (_key, id) => pondBoard(id),
     hold: false,
+    failures: 0,
     prefetched: [],
     requested: [],
     disposed: false,
@@ -175,6 +178,10 @@ export function fakeLevels(): FakeLevels {
     daily: (night) => levels.dailies[night] ?? plainDaily(night),
     watch(key) {
       levels.requested.push(key);
+      if (levels.failures > 0) {
+        levels.failures -= 1;
+        return Promise.reject(new Error('The worker could not make the board'));
+      }
       const made = levels.watchBoard(key, `watch-${code(key)}`);
       if (!levels.hold) return Promise.resolve(made);
       return new Promise((resolve) => waiting.push(() => resolve(made)));
@@ -495,13 +502,24 @@ function sdkStorageOf(store: KeyValueStore): SdkStorage | null {
   };
 }
 
+/** The GameAnalytics game key of the build the worlds play: its entries are `GA::made-up-key::...`. */
+export const SDK_GAME_KEY = 'made-up-key';
+
 function fakeAnalytics(clock: Clock, session: number, store: KeyValueStore): FakeAnalytics {
   /**
    * The real facade, without a sink, on the world's storage: what a test finds stored (the event
    * log, the mark an erase leaves, an SDK's entries) is what the game itself would have stored.
    * What a test reads from this fake is its own record, which starts empty in every world.
    */
-  const real = createAnalyticsCore({ store, clock, session, sinks: [], privacySignal: false, sdkStorage: () => sdkStorageOf(store) });
+  const real = createAnalyticsCore({
+    store,
+    clock,
+    session,
+    sinks: [],
+    privacySignal: false,
+    sdkStorage: () => sdkStorageOf(store),
+    sdkKeyPrefixes: sdkKeyPrefixes(SDK_GAME_KEY),
+  });
   /** The session number each event was stamped with, and where the local log begins since the last forget(). */
   const stamps: number[] = [];
   let logFrom = 0;
@@ -935,6 +953,18 @@ export interface WorldOptions {
    * world starts in front unless it asks again.
    */
   startHidden?: boolean;
+  /** The hint in place of the fake one below (fakeHint), for a mark that keeps more than the keeper. */
+  computeHint?: (run: LevelRun) => Hint | null;
+}
+
+/** The fake hint: the rest of the reference solution when the line follows it, else "step back to the keeper". */
+function fakeHint(run: LevelRun): Hint | null {
+  if (run.complete) return null;
+  const solution = run.level.solution;
+  const onTrack = run.line.path.every((cell, index) => solution[index] === cell);
+  return onTrack
+    ? { kind: 'forward', cells: solution.slice(run.line.length, run.line.length + 3) }
+    : { kind: 'step_back', keepLength: 1, cells: solution.slice(1, 4) };
 }
 
 export interface Fakes {
@@ -1043,15 +1073,7 @@ export function createWorld(options: WorldOptions = {}): World {
     services,
     saves,
     levels,
-    computeHint: (run) => {
-      // The fake hint: the rest of the reference solution when the line follows it, else "step back to the keeper".
-      if (run.complete) return null;
-      const solution = run.level.solution;
-      const onTrack = run.line.path.every((cell, index) => solution[index] === cell);
-      return onTrack
-        ? { kind: 'forward', cells: solution.slice(run.line.length, run.line.length + 3) }
-        : { kind: 'step_back', keepLength: 1, cells: solution.slice(1, 4) };
-    },
+    computeHint: options.computeHint ?? fakeHint,
     port,
     timers,
     session,

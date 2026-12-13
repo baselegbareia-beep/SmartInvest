@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GAME } from '../../../src/config/game';
 import type { EventName, EventProps, LevelRef, LoggedEvent } from '../../../src/contracts/events';
@@ -6,13 +6,14 @@ import type { Analytics, Clock } from '../../../src/contracts/services';
 import { createAnalytics, privacySignal } from '../../../src/services/analytics';
 import { PENDING_CAPACITY, RING_CAPACITY, createAnalyticsCore, readEventLog } from '../../../src/services/analytics/core';
 import type { AnalyticsContext, AnalyticsSink, SinkFactory, SinkSpec } from '../../../src/services/analytics/core';
-import { ERASED_MARK_KEY, SDK_KEY_PREFIXES, erasedMarkSet, removeSdkEntries } from '../../../src/services/analytics/erase';
+import { ERASED_MARK_KEY, erasedMarkSet, removeSdkEntries, sdkKeyPrefixes } from '../../../src/services/analytics/erase';
 import type { SdkStorage } from '../../../src/services/analytics/erase';
 import { GA_FIELD_LIMITS, GA_PROGRESSION, createGameAnalyticsSink, gaCustomFields, gaPart, loadGameAnalytics, mapToGameAnalytics } from '../../../src/services/analytics/gameanalytics';
 import type { GameAnalyticsInner, GameAnalyticsLike } from '../../../src/services/analytics/gameanalytics';
 import { DEFAULT_POSTHOG_HOST, POSTHOG_KEPT, createPosthogSink, loadPosthog, posthogConfig } from '../../../src/services/analytics/posthog';
 import type { PosthogEvent, PosthogHook, PosthogLike } from '../../../src/services/analytics/posthog';
 import { createMemoryStore } from '../../../src/services/storage';
+import { codeOf, sourceOf } from '../game/source';
 
 function fixedClock(start = 1_000): Clock & { advance(ms: number): void } {
   let now = start;
@@ -534,25 +535,54 @@ function browserStorage(entries: Record<string, string>): SdkStorage & { names()
 }
 
 describe('what "Erase progress" leaves in the browser for a statistics service', () => {
-  /** What GameAnalytics keeps (GAStore.KeyFormat, 'GA::{0}::{1}'), beside the game's own keys and a stranger's. */
-  const GA_ENTRIES = { 'GA::made-up-key::session_num': '7', 'GA::made-up-key::ga_event_store': '[{"category":"design"}]', 'GA::older-key::session_num': '2' };
-  const KEPT = { [GAME.storage.save]: '{"v":1}', [GAME.storage.remoteConfig]: '{}', [GAME.storage.debug]: '1', 'another.app': 'x', 'GA:not-quite': 'y', 'xGA::z': 'z' };
+  /**
+   * What GameAnalytics keeps for this build (GAStore.KeyFormat, 'GA::{0}::{1}'), beside the game's
+   * own keys, a stranger's, and what GameAnalytics keeps for another game on the same origin.
+   */
+  const GA_ENTRIES = { 'GA::made-up-key::session_num': '7', 'GA::made-up-key::ga_event_store': '[{"category":"design"}]' };
+  const KEPT = {
+    [GAME.storage.save]: '{"v":1}',
+    [GAME.storage.remoteConfig]: '{}',
+    [GAME.storage.debug]: '1',
+    'another.app': 'x',
+    'GA:not-quite': 'y',
+    'xGA::z': 'z',
+    'GA::another-game::session_num': '2',
+    'GA::made-up-key-two::session_num': '3',
+  };
+  const PREFIXES = sdkKeyPrefixes('made-up-key');
 
   const withBrowser = (sinks: SinkSpec[] = []): { analytics: Analytics; store: ReturnType<typeof createMemoryStore>; browser: ReturnType<typeof browserStorage>; next(nextSinks?: SinkSpec[]): Analytics } => {
     const store = createMemoryStore();
     const browser = browserStorage({ ...GA_ENTRIES, ...KEPT });
-    const create = (list: SinkSpec[]): Analytics => createAnalyticsCore({ store, clock: fixedClock(), session: 1, sinks: list, privacySignal: false, sdkStorage: () => browser });
+    const create = (list: SinkSpec[]): Analytics =>
+      createAnalyticsCore({ store, clock: fixedClock(), session: 1, sinks: list, privacySignal: false, sdkStorage: () => browser, sdkKeyPrefixes: PREFIXES });
     return { analytics: create(sinks), store, browser, next: (nextSinks = []) => create(nextSinks) };
   };
 
   it('knows the names GameAnalytics really stores under', () => {
     const source = readFileSync('node_modules/gameanalytics/dist/GameAnalytics.esm.js', 'utf8');
     expect(source).toContain('GAStore.KeyFormat = "GA::{0}::{1}"');
-    expect(SDK_KEY_PREFIXES).toEqual(['GA::']);
+    // Only this build's own game key: the separator after it keeps a longer key's entries apart.
+    expect(PREFIXES).toEqual(['GA::made-up-key::']);
+    // A build without GameAnalytics has nothing of the kind to remove.
+    expect(sdkKeyPrefixes(undefined)).toEqual([]);
+    expect(sdkKeyPrefixes('')).toEqual([]);
     // The game's own names can never be taken for a service's.
     for (const name of [...Object.values(GAME.storage), `${GAME.storage.save}.future`, ERASED_MARK_KEY]) {
-      expect(SDK_KEY_PREFIXES.some((prefix) => name.startsWith(prefix))).toBe(false);
+      expect(PREFIXES.some((prefix) => name.startsWith(prefix))).toBe(false);
     }
+  });
+
+  it('a build without a game key removes nothing, and still leaves and settles the mark', () => {
+    const store = createMemoryStore();
+    const browser = browserStorage({ ...GA_ENTRIES, ...KEPT });
+    const create = (): Analytics => createAnalyticsCore({ store, clock: fixedClock(), session: 1, sinks: [], privacySignal: false, sdkStorage: () => browser });
+    create().forget();
+    expect(erasedMarkSet(store)).toBe(true);
+    create();
+    expect(erasedMarkSet(store)).toBe(false);
+    expect(browser.names().sort()).toEqual([...Object.keys(GA_ENTRIES), ...Object.keys(KEPT)].sort());
   });
 
   it('forget removes every entry of a statistics service at once, touches nothing else, and leaves a mark for the next page load', () => {
@@ -577,7 +607,7 @@ describe('what "Erase progress" leaves in the browser for a statistics service',
       name: 'gameanalytics',
       remote: true,
       load: () => () => {
-        foundAtStart = browser.names().filter((name) => name.startsWith('GA::'));
+        foundAtStart = browser.names().filter((name) => name.startsWith('GA::made-up-key::'));
         browser.put('GA::made-up-key::session_num', '1');
         return { event: () => undefined };
       },
@@ -625,24 +655,25 @@ describe('what "Erase progress" leaves in the browser for a statistics service',
     ];
     for (const open of refusals) {
       const store = createMemoryStore();
-      const create = (): Analytics => createAnalyticsCore({ store, clock: fixedClock(), session: 1, sinks: [], privacySignal: false, sdkStorage: open });
+      const create = (): Analytics => createAnalyticsCore({ store, clock: fixedClock(), session: 1, sinks: [], privacySignal: false, sdkStorage: open, sdkKeyPrefixes: PREFIXES });
       const analytics = create();
       expect(() => analytics.forget()).not.toThrow();
       expect(erasedMarkSet(store)).toBe(true);
       expect(() => create()).not.toThrow();
       expect(erasedMarkSet(store)).toBe(false);
-      expect(() => removeSdkEntries(open)).not.toThrow();
+      expect(() => removeSdkEntries(open, PREFIXES)).not.toThrow();
     }
     // No browser storage at all (plain Node): forget still empties the log and leaves the mark.
     const { analytics, store } = core([]);
     expect(() => analytics.forget()).not.toThrow();
     expect(erasedMarkSet(store)).toBe(true);
-    expect(() => removeSdkEntries(undefined)).not.toThrow();
+    expect(() => removeSdkEntries(undefined, PREFIXES)).not.toThrow();
   });
 
-  it('the game\'s analytics look in the page\'s own localStorage', () => {
+  it('the game\'s analytics look in the page\'s own localStorage, for the entries of the build\'s own game key', () => {
     const browser = browserStorage({ ...GA_ENTRIES, ...KEPT });
     vi.stubGlobal('window', { localStorage: browser });
+    vi.stubEnv('VITE_GA_GAME_KEY', 'made-up-key');
     try {
       const store = createMemoryStore();
       const analytics = createAnalytics({ store, clock: fixedClock(), platform: 'web', playerId: 'p', session: 1 });
@@ -663,8 +694,121 @@ describe('what "Erase progress" leaves in the browser for a statistics service',
       const framed = createAnalytics({ store, clock: fixedClock(), platform: 'artifact', playerId: 'r', session: 1 });
       expect(() => framed.forget()).not.toThrow();
     } finally {
+      vi.unstubAllEnvs();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+/**
+ * FIX-LAST 12a. "Erase progress" asks for nothing more to leave in the erased player's name. The
+ * page reloads after it, but a remote sink that is still running would report the visit's end as
+ * the page closes, and a file still on its way could be started by an event tracked meanwhile.
+ */
+describe('forget lets every remote sink go for the rest of the page', () => {
+  it('a running sink is switched off, and nothing reaches it afterwards, whatever the switch says', () => {
+    const remote = recorder('posthog', true);
+    const local = recorder('console', false);
+    const { analytics } = core([remote.spec, local.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    expect(remote.builds).toBe(1);
+
+    analytics.forget();
+    expect(remote.switches).toEqual([false]);
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.flush();
+    analytics.setEnabled(false);
+    analytics.setEnabled(true);
+    analytics.track('map_view', { houses_lit: 3 });
+    analytics.flush();
+    expect(housesLit(remote.events)).toEqual([1]);
+    expect(remote.flushes).toBe(0);
+    expect(remote.switches).toEqual([false]);
+    expect(remote.builds).toBe(1);
+    expect(remote.loads).toBe(1);
+    expect(analytics.sinks()).toEqual(['local', 'console']);
+    // The build still says which services it has: the privacy text does not change under the player.
+    expect(analytics.remoteSinks()).toEqual(['posthog']);
+
+    // The page's own log and its local sinks carry on.
+    expect(housesLit(local.events)).toEqual([1, 2, 3]);
+    expect(analytics.recent().map((event) => (event as LoggedEvent<'map_view'>).props.houses_lit)).toEqual([2, 3]);
+  });
+
+  it('a file still on its way is not started when it arrives, and its waiting events are dropped', async () => {
+    const remote = recorder('gameanalytics', true);
+    const file = slowFile('gameanalytics', remote.factory);
+    const { analytics } = core([file.spec]);
+    analytics.track('map_view', { houses_lit: 1 });
+    expect(file.asked()).toBe(1);
+
+    analytics.forget();
+    await file.arrive();
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.flush();
+    expect(remote.builds).toBe(0);
+    expect(remote.events).toEqual([]);
+    expect(file.asked()).toBe(1);
+  });
+
+  it('a file that is here and not started is dropped', () => {
+    const remote = recorder('posthog', true);
+    const { analytics } = core([remote.spec], { enabled: false });
+    analytics.setEnabled(true);
+    analytics.forget();
+    analytics.track('map_view', { houses_lit: 1 });
+    expect(remote.builds).toBe(0);
+    expect(remote.loads).toBe(0);
+  });
+
+  it('a sink that throws when it is switched off does not stop the erase', () => {
+    const { analytics, store } = core([
+      {
+        name: 'posthog',
+        remote: true,
+        load: () => () => ({
+          event: () => undefined,
+          setEnabled: () => {
+            throw new Error('gone');
+          },
+        }),
+      },
+    ]);
+    analytics.track('map_view', { houses_lit: 1 });
+    expect(() => analytics.forget()).not.toThrow();
+    expect(erasedMarkSet(store)).toBe(true);
+  });
+
+  it('GameAnalytics is switched off through its state class at once, so the session end it sends as the page closes stays home', () => {
+    const fake = fakeGameAnalytics();
+    const { analytics } = core([{ name: 'gameanalytics', remote: true, load: () => () => createGameAnalyticsSink(fake.sdk, { gameKey: 'game', secretKey: 'secret', playerId: 'anon-1' }, fake.inner) }]);
+    analytics.track('map_view', { houses_lit: 1 });
+    fake.answerInit();
+    fake.tick();
+    expect(fake.sent).toEqual(['init', 'session_start', 'map_view 1']);
+    fake.calls.length = 0;
+
+    analytics.forget();
+    expect(fake.calls).toEqual([
+      ['GAState.setEnabledEventSubmission', false],
+      ['setEnabledEventSubmission', false],
+    ]);
+    analytics.track('map_view', { houses_lit: 2 });
+    analytics.flush();
+    analytics.setEnabled(true);
+    fake.tick();
+    expect(fake.calls.some((call) => call[0] === 'onStop' || call[0] === 'addDesignEvent' || call[0] === 'setEnabledEventSubmission' && call[1] === true)).toBe(false);
+    expect(fake.sent).toEqual(['init', 'session_start', 'map_view 1']);
+  });
+
+  it('relies on what the installed SDK does as the page closes', () => {
+    const sdk = readFileSync('node_modules/gameanalytics/dist/GameAnalytics.esm.js', 'utf8');
+    // The page's beforeunload ends the session through the queue's end...
+    expect(sdk).toMatch(/window\.addEventListener\("beforeunload", function \(\) \{[\s\S]{0,240}?GAThreading\.endSessionAndStopQueue\(\);/);
+    expect(sdk).toMatch(/GAThreading\.endSessionAndStopQueue = function \(\) \{[\s\S]{0,300}?GAEvents\.addHealthEvent\(\);\s*GAEvents\.addSessionEndEvent\(\);/);
+    // ...and both events it adds ask the state class's flag first.
+    expect(sdk).toMatch(/GAEvents\.addSessionEndEvent = function \(\) \{\s*if \(!GAState\.isEventSubmissionEnabled\(\)\) \{\s*return;/);
+    expect(sdk).toMatch(/GAEvents\.addHealthEvent = function \(\) \{\s*try \{\s*if \(!GAState\.isEventSubmissionEnabled\(\)\) \{\s*return;/);
   });
 });
 
@@ -1843,5 +1987,40 @@ describe('the SDK files and the build that fetches them', () => {
     await vi.dynamicImportSettled();
     expect(sdkFiles.calls).toEqual([]);
     expect(analytics.sinks()).toEqual(['local', 'console']);
+  });
+});
+
+/**
+ * FIX-LAST 8. `Object.hasOwn` (Safari 15.4, Chrome 93) kept the game from starting in older
+ * browsers; the GameAnalytics mapping was the last caller left in the source.
+ */
+describe('the built-in older browsers lack', () => {
+  const CALL = /Object\s*\.\s*hasOwn\b(?!Property)/;
+
+  /** Every TypeScript file under `dir`, as paths from the project root. */
+  function sourceFiles(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) return sourceFiles(path);
+      return /\.tsx?$/.test(entry.name) ? [path] : [];
+    });
+  }
+
+  it('is called by no file of the game', () => {
+    const files = sourceFiles('src');
+    expect(files).toContain('src/services/analytics/gameanalytics.ts');
+    expect(files.filter((path) => CALL.test(codeOf(sourceOf(path))))).toEqual([]);
+  });
+
+  it('the GameAnalytics mapping asks the helper instead', () => {
+    const code = codeOf(sourceOf('src/services/analytics/gameanalytics.ts'));
+    expect(code).toMatch(/import \{ hasOwn \} from '\.\.\/hasOwn';/);
+    expect(code).toMatch(/hasOwn\(fields, key\)/);
+  });
+
+  it('the pattern finds the call it is there to find', () => {
+    expect(CALL.test('if (Object.hasOwn(fields, key)) return;')).toBe(true);
+    expect(CALL.test('Object . hasOwn (a, b)')).toBe(true);
+    expect(CALL.test('Object.prototype.hasOwnProperty.call(a, b)')).toBe(false);
   });
 });

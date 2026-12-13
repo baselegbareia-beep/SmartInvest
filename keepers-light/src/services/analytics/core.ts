@@ -70,6 +70,8 @@ export interface AnalyticsCoreDeps {
    * SDK could have stored anything (plain Node).
    */
   sdkStorage?: () => SdkStorage | null | undefined;
+  /** How the names of this build's SDK entries begin (sdkKeyPrefixes in ./erase). Default none. */
+  sdkKeyPrefixes?: readonly string[];
 }
 
 export const RING_CAPACITY = 200;
@@ -81,7 +83,7 @@ interface Slot {
   /**
    * idle: the file was never asked for. loading: asked for, not here yet. loaded: the file is
    * here (`factory`) and nothing is started. ready: the sink is built (`sink`). failed: the load
-   * or the factory threw; the sink is out for the visit.
+   * or the factory threw, or progress was erased (forget); the sink is out for the visit.
    */
   state: 'idle' | 'loading' | 'loaded' | 'ready' | 'failed';
   factory: SinkFactory | null;
@@ -120,7 +122,8 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
   const { store, clock } = deps;
   // First of all: after "Erase progress" in the page before this one, what an SDK kept of the
   // erased player is removed here, before a sink exists that could start one.
-  settleErase(store, deps.sdkStorage);
+  const sdkPrefixes = deps.sdkKeyPrefixes ?? [];
+  settleErase(store, deps.sdkStorage, sdkPrefixes);
   let session = deps.session;
   const ring = readEventLog(store);
   let ringDirty = false;
@@ -171,6 +174,8 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
    * kept, and the next event after statistics are switched on again builds the sink.
    */
   function arrived(slot: Slot, factory: SinkFactory): void {
+    // Progress was erased while the file was on its way: it is not kept, so nothing can start it.
+    if (slot.state !== 'loading') return;
     slot.factory = factory;
     slot.state = 'loaded';
     const waiting = slot.pending;
@@ -275,10 +280,24 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
       ring.length = 0;
       ringDirty = false;
       store.remove(GAME.storage.eventLog);
-      // An SDK that is running in this page writes its entries again as the page closes, so the
-      // mark has the page load that follows remove them once more, before it starts any SDK.
+      // Nothing more goes out in the erased player's name from this page, whatever the switch
+      // says later: every remote sink is let go at once and for good. A running SDK is switched
+      // off through its own flag (setEnabled, as the switch does it), so that not even its
+      // session end leaves as the page closes; a file on its way is not kept when it arrives.
+      // The page that follows starts its own SDK for the new player.
+      for (const slot of slots) {
+        if (!slot.spec.remote) continue;
+        const sink = slot.sink;
+        slot.state = 'failed';
+        slot.pending = [];
+        slot.factory = null;
+        slot.sink = null;
+        if (sink) guarded(() => sink.setEnabled?.(false));
+      }
+      // An SDK's file may still write its entries as the page closes, so the mark has the page
+      // load that follows remove them once more, before it starts any SDK.
       markErased(store);
-      removeSdkEntries(deps.sdkStorage);
+      removeSdkEntries(deps.sdkStorage, sdkPrefixes);
     },
   };
 }

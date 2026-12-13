@@ -31,6 +31,13 @@ export function ordinal(n: number): string {
   return `${n}${suffix}`;
 }
 
+const NUMBERS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+
+/** 'one' .. 'ten', then '11' and so on. */
+function inWords(n: number): string {
+  return NUMBERS[n - 1] ?? String(n);
+}
+
 /** '1 night', '5 nights'; '1 try', '3 tries'. */
 export function count(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -103,6 +110,8 @@ export const CONTROLS = {
   skipLesson: "Skip to tonight's puzzle",
   /** On a friend's island in play. The island is put away; the player's own watch is as they left it. */
   leaveChallenge: 'Back to your own watch',
+  /** On an empty Night Watch tab whose island could not be prepared: asks for it again. */
+  tryAgain: 'Try once more',
 };
 
 export const CAPTIONS = {
@@ -124,6 +133,8 @@ export const CAPTIONS = {
   hintForward: 'Follow the glow.',
   hintStepBack: 'This line cannot be finished from here. Step back to the marked tile.',
   loadingWatch: 'Charting the next island.',
+  /** In place of a Night Watch island that could not be prepared, when no other board is on the table. */
+  watchUnprepared: 'This island could not be prepared.',
 };
 
 export const TONIGHT = {
@@ -158,7 +169,7 @@ export const TOASTS = {
   challengeUnreadable: 'That challenge link could not be read, so the game opened as usual.',
   challengeWaiting: 'A friend sent you an island. It is waiting in Night Watch.',
   copied: 'Copied. Paste it wherever you like.',
-  /** The next Night Watch island could not be made ready; the button that asked for it asks again. */
+  /** The next Night Watch island could not be made ready; the board on the table stays, and its button asks again. */
   watchUnprepared: 'The next island could not be prepared. Please try once more.',
   rareGlass: (name: string): string => `A rare lantern. Its glass is yours now: ${name}. You can wear it in More.`,
   streakMended: (streak: number): string => `Your streak is mended: ${nights(streak)}. Tonight's puzzle carries it on.`,
@@ -352,8 +363,15 @@ export const MORE = {
     'Drag one unbroken line from the keeper over every tile. Lanterns light as the line passes.',
     'The line moves up, down, left or right. It never crosses itself, and it may end anywhere.',
     'Undo, restart and hints are always free and never run out. Three stars for a clean line: no step back and no hint. Two for at most three steps back and no hint. One for any lit island.',
-    'Miss a night and the streak holds by itself, up to two nights: each one uses a streak freeze. After a longer break, one Night Watch island mends the streak.',
   ],
+  /**
+   * After the lines above wherever there is a streak (none in the arm without one). `maxFreezes`:
+   * how many missed nights the streak freezes cover (tunable streak.maxFreezes, 1 to 10).
+   */
+  howToPlayStreak: (maxFreezes: number): string =>
+    `Miss a night and the streak holds by itself, ${
+      maxFreezes === 1 ? 'for one night: it uses a streak freeze' : `up to ${inWords(maxFreezes)} nights: each one uses a streak freeze`
+    }. After a longer break, one Night Watch island mends the streak.`,
   keyboard: 'Keyboard: the arrow keys or W, A, S and D draw the line. Z or Backspace steps back, R restarts, H shows a hint.',
   privacyDevice: 'There are no accounts. Your progress stays on this device and is never sent anywhere.',
   /** In its place inside a portal: the game can speak for itself only, with the portal's code on the page. */

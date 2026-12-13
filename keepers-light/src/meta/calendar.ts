@@ -1,4 +1,5 @@
 import { GAME, MS_PER_DAY, WEEKDAYS } from '../config/game';
+import { weekdayOf } from '../core/recipes';
 
 /**
  * The game's calendar. A "night" is one UTC day: night 1 starts at GAME.launchEpochUtcMs and a new
@@ -8,9 +9,6 @@ import { GAME, MS_PER_DAY, WEEKDAYS } from '../config/game';
 
 const MS_PER_MINUTE = 60_000;
 const MS_PER_HOUR = 3_600_000;
-
-/** 1970-01-01 was a Thursday. */
-const WEEKDAY_OF_UNIX_DAY_ZERO = 4;
 
 /** Whole UTC days since the Unix epoch. */
 export function utcDayNumber(ms: number): number {
@@ -33,12 +31,13 @@ export function nextNightAtMs(nowMs: number): number {
 }
 
 /**
- * 0 Sunday .. 6 Saturday, the real UTC weekday of that night. Night 1 is a Monday because the
- * launch epoch is one; reading the weekday off the date keeps the name true even if the epoch moves.
+ * 0 Sunday .. 6 Saturday, the UTC weekday of that night: the puzzle's own week
+ * (src/core/recipes.ts, 0 Monday .. 6 Sunday) shifted by one. One weekday for the board and its
+ * name; night 1 is a Monday because the launch epoch is one (tests/unit/meta/calendar.test.ts
+ * holds both against the real date).
  */
 export function weekdayOfNight(night: number): number {
-  const weekday = (utcDayNumber(nightStartMs(night)) + WEEKDAY_OF_UNIX_DAY_ZERO) % 7;
-  return (weekday + 7) % 7;
+  return (weekdayOf(night) + 1) % 7;
 }
 
 /** 'Monday' for night 1. */

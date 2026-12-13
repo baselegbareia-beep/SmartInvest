@@ -5,6 +5,7 @@ import { CAPTIONS, DAILY_DONE, TOASTS, TONIGHT as TONIGHT_TEXT } from '../../../
 import type { SaveData } from '../../../src/contracts/save';
 import { nightStartMs } from '../../../src/meta/calendar';
 import type { Level } from '../../../src/core/types';
+import { nextPuzzleText } from '../../../src/ui/lib/time';
 import { createWorld, mirrorFogBoard, noonOf, pondBoard, POND_STUCK, TONIGHT, veteran, type World } from './helpers';
 
 /** A lit daily for `night`, as recordDaily would have stored it. */
@@ -221,6 +222,31 @@ describe('lighting the daily puzzle', () => {
     });
     expect(sheet.season.fill).toBeGreaterThan(0);
     expect(world.view.inputEnabled).toBe(false);
+  });
+
+  it('left open across a minute, the sheet says the time left as the Tonight tab behind it does', () => {
+    const world = start();
+    world.view.light();
+    const said = (): { sheet: string; tab: string } => {
+      const done = world.state().play.done;
+      if (!done) throw new Error('Tonight shows no done note');
+      // The interface reads the real clock (src/ui/view/play.ts); this world's clock has no debug offset.
+      return { sheet: world.sheet('daily_done').closing, tab: nextPuzzleText(done.nextAtMs, world.clock.now()) };
+    };
+    expect(said()).toEqual({ sheet: "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 12 h.", tab: 'Next puzzle in 12 h' });
+
+    // Just over a minute later the tab's note has moved on; the sheet's line moves with it.
+    world.advance(61_000);
+    expect(said()).toEqual({
+      sheet: "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 11 h 59 min.",
+      tab: 'Next puzzle in 11 h 59 min',
+    });
+    // Once per change, not on every tick.
+    const published = world.states.length;
+    world.advance(10_000);
+    expect(world.states.length).toBe(published);
+    world.advance(55_000);
+    expect(said().sheet).toContain('in 11 h 58 min.');
   });
 
   it('the summary and the streak line follow how the night went', () => {

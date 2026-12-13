@@ -112,7 +112,8 @@
   line-height: 1.35;
 }
 
-.glass:focus-visible {
+/* On :focus, as the ring itself is (see base.css). */
+.glass:focus {
   outline-offset: 2px;
 }
 

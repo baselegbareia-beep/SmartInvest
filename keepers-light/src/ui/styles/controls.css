@@ -175,8 +175,12 @@
   line-height: 1.4;
 }
 
-.row--switch:focus-visible {
+/* The ring's place on :focus (see base.css); its rounded corners only where :focus-visible is known. */
+.row--switch:focus {
   outline-offset: -3px;
+}
+
+.row--switch:focus-visible {
   border-radius: var(--r-lg);
 }
 
