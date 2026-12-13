@@ -51,6 +51,13 @@ const MAX_AB_TEXT_LENGTH = 64;
 const MAX_REPAIRS_REPORTED = 40;
 const FTUE_BOARDS = 3;
 
+/** SaveData.firstSource of a save that never recorded one. */
+const DEFAULT_SOURCE = 'direct';
+/** LaunchParams.source: lower-case letters, digits, '_' and '-', at most 24 characters. */
+const SOURCE_TOKEN = /^[a-z0-9_-]{1,24}$/;
+/** A Night Watch challenge code as it may be written: letters, digits and hyphens. Whether it names a board is for src/core to say. */
+const CHALLENGE_CODE = /^[0-9A-Za-z-]{1,40}$/;
+
 const DEFAULT_SETTINGS: Settings = {
   sound: true,
   ambience: true,
@@ -91,14 +98,15 @@ export function newSave(nowMs: number, random: () => number): SaveData {
     playerId: randomPlayerId(random),
     createdAt: nowMs,
     lastSeenAt: nowMs,
+    firstSource: DEFAULT_SOURCE,
     ftue: { boardsDone: 0, done: false, skipped: false },
     daily: { results: {}, progress: null, lastLine: null },
     streak: newStreak(DEFAULT_TUNABLES.streak),
     chapter: { pages: 0, houses: 0, read: [] },
     discoveries: {},
-    watch: { seedBase: randomUint32(random), level: 0, solved: 0, clean: 0, progress: null },
+    watch: { seedBase: randomUint32(random), level: 0, solved: 0, clean: 0, progress: null, challenge: null },
     cosmetics: { owned: [DEFAULT_GLASS_ID], equipped: DEFAULT_GLASS_ID },
-    settings: { ...DEFAULT_SETTINGS, reminders: { ...DEFAULT_SETTINGS.reminders } },
+    settings: copySettings(DEFAULT_SETTINGS),
     reminders: { promptedAt: null, decision: null, lastNotifiedNight: null },
     stats: {
       playMs: 0,
@@ -112,6 +120,30 @@ export function newSave(nowMs: number, random: () => number): SaveData {
     },
     wellbeing: { lastSurveyAt: null, answers: [] },
     ab: {},
+  };
+}
+
+function copySettings(settings: Settings): Settings {
+  return { ...settings, reminders: { ...settings.reminders } };
+}
+
+/**
+ * The save after "Erase progress". What the player told the game about themselves stays: every
+ * setting (so statistics they switched off stay off, and high contrast, large text, reduced motion
+ * and sound stay as chosen), the record of the one reminder offer (so it is not made again), the
+ * time of the last wellbeing question (so it does not come early) and where the first visit came
+ * from. Everything they did in the game is new: player id, creation time, first night, daily
+ * puzzles, streak, chapter, discoveries, Night Watch run and any challenge, lamp glass,
+ * statistics, wellbeing answers, and the experiment assignments (the caller puts those back).
+ */
+export function erasedSave(previous: SaveData, nowMs: number, random: () => number): SaveData {
+  const blank = newSave(nowMs, random);
+  return {
+    ...blank,
+    firstSource: previous.firstSource,
+    settings: copySettings(previous.settings),
+    reminders: { ...previous.reminders },
+    wellbeing: { ...blank.wellbeing, lastSurveyAt: previous.wellbeing.lastSurveyAt },
   };
 }
 
@@ -148,6 +180,7 @@ const asTimestamp = asAmount(MAX_TIMESTAMP);
 const asDuration = asAmount(Number.MAX_SAFE_INTEGER);
 const asStars: Parser<Stars> = (value) => (value === 1 || value === 2 || value === 3 ? value : undefined);
 const asPlayerId: Parser<string> = (value) => (typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) ? value : undefined);
+const asSource: Parser<string> = (value) => (typeof value === 'string' && SOURCE_TOKEN.test(value) ? value : undefined);
 
 /** A canonical decimal key ('12', never '012' or '1e1') naming an integer in range. */
 function keyAsInt(key: string, min: number, max: number): number | undefined {
@@ -185,6 +218,14 @@ class Fields {
     if (parsed !== undefined) return parsed;
     this.note(key);
     return fallback;
+  }
+
+  /**
+   * A field that was added to the format after saves of this version were already written: its
+   * absence is an older save, not damage, and takes the fallback without a note.
+   */
+  takeAdded<T>(key: string, parse: Parser<T>, fallback: T): T {
+    return this.raw(key) === undefined ? fallback : this.take(key, parse, fallback);
   }
 
   raw(key: string): unknown {
@@ -239,6 +280,20 @@ function parseSnapshot(value: unknown, path: string, repairs: string[]): RunSnap
     activeMs: fields.take('activeMs', asDuration, 0),
     ...(slips > 0 ? { slips } : {}),
   };
+}
+
+/**
+ * A friend's challenge in progress. Absent in saves written before challenges were kept (not a
+ * fault); dropped whole when its code is unusable, because a line without its board is nothing.
+ */
+function parseChallenge(value: unknown, path: string, repairs: string[]): SaveData['watch']['challenge'] {
+  if (value === undefined || value === null) return null;
+  const code = isRecord(value) ? value.code : undefined;
+  if (!isRecord(value) || typeof code !== 'string' || !CHALLENGE_CODE.test(code)) {
+    repairs.push(path);
+    return null;
+  }
+  return { code, progress: parseSnapshot(value.progress, `${path}.progress`, repairs) };
 }
 
 function parseLastLine(value: unknown, path: string, repairs: string[]): SaveData['daily']['lastLine'] {
@@ -475,6 +530,7 @@ function validate(stored: Record<string, unknown>, defaults: SaveData, repairs: 
     playerId: root.take('playerId', asPlayerId, defaults.playerId),
     createdAt: root.take('createdAt', asTimestamp, defaults.createdAt),
     lastSeenAt: root.take('lastSeenAt', asTimestamp, defaults.lastSeenAt),
+    firstSource: root.takeAdded('firstSource', asSource, DEFAULT_SOURCE),
     ftue: {
       boardsDone: ftue.take('boardsDone', asInt(0, FTUE_BOARDS), 0),
       done: ftue.take('done', asBoolean, false),
@@ -500,6 +556,7 @@ function validate(stored: Record<string, unknown>, defaults: SaveData, repairs: 
       solved: watch.take('solved', asCount, 0),
       clean: watch.take('clean', asCount, 0),
       progress: watch.present ? parseSnapshot(watch.raw('progress'), 'watch.progress', repairs) : null,
+      challenge: watch.present ? parseChallenge(watch.raw('challenge'), 'watch.challenge', repairs) : null,
     },
     cosmetics: parseCosmetics(root.child('cosmetics'), repairs),
     settings: parseSettings(root.child('settings')),
@@ -581,18 +638,46 @@ export interface SaveStore {
   readonly persistent: boolean;
   /** What loading found: a first visit, a repaired save, a save from a newer version. */
   readonly loaded: Omit<ParsedSave, 'save'>;
-  /** Mutate the save in place; a write is scheduled (at most one every 250 ms). */
+  /**
+   * Mutate the save in place; a write is scheduled (at most one every 250 ms). A stale copy is
+   * still mutated, so play goes on, but nothing is scheduled: see isStale().
+   */
   update(mutate: (save: SaveData) => void): void;
-  /** Write now if anything differs from what is stored (page hidden, before reload). */
+  /** Write now if anything differs from what is stored (page hidden, before reload). A stale copy writes nothing. */
   flush(): void;
-  /** Back to a brand-new save (new player id, new Night Watch run), written at once. */
+  /**
+   * "Erase progress", written at once: see erasedSave() for what is kept (settings, the record of
+   * the reminder offer, the time of the last wellbeing question, the first source) and what is
+   * new (everything else, player id and Night Watch run included). It is the player's explicit
+   * wish, so it writes over whatever is stored, and a stale copy is no longer stale afterwards.
+   */
   erase(): void;
+  /**
+   * Has another copy of the game (a second tab, the installed app) saved since this one last read
+   * or wrote the save? Reads storage and compares, so the answer is exact at the moment it is
+   * asked. A stale copy never writes again: its save in memory is older than the stored one and
+   * would undo what the other copy saved. Once true it stays true until erase(). Never true where
+   * storage is not persistent (nothing is shared), and neither a cleared storage nor a failed
+   * write makes a copy stale.
+   */
+  isStale(): boolean;
+  /**
+   * `listener` is called once, the first time this copy finds itself stale, whether isStale() was
+   * asked or a write was refused (so it may run inside update's scheduled write or inside
+   * flush()). It runs again only if the copy turns stale anew after an erase(). A listener added
+   * while the copy is already stale is not called: ask isStale().
+   */
+  onStale(listener: () => void): void;
 }
 
 /**
  * Load the save from `store` under GAME.storage.save and keep it written.
  * `now` is Clock.now, `random` returns a value in [0, 1), `schedule` defaults to setTimeout.
  * A save from a newer version of the game is copied, untouched, to `<key>.future` first.
+ *
+ * Every copy of the game on a device holds the whole save in memory and writes it whole, so
+ * before each write the store reads storage again: a text there that this copy neither read nor
+ * wrote means another copy has saved since, and this one stops writing (SaveStore.isStale).
  */
 export function createSaveStore(
   store: KeyValueStore,
@@ -616,10 +701,16 @@ export function createSaveStore(
   const raw = read();
   const { save: data, ...loaded } = parseSave(raw, now(), random);
 
-  let lastWritten: string | null = loaded.fresh || loaded.repaired ? null : raw;
+  /**
+   * The text this copy last saw under the key: read at load (also when it was unusable and a new
+   * save replaces it) or written since. Anything else found there was put by another copy.
+   */
+  let known: string | null = raw;
   let writeFailed = false;
   let dirty = false;
   let timerPending = false;
+  let stale = false;
+  const staleListeners: Array<() => void> = [];
 
   // KeyValueStore promises not to throw; these guards make sure saving can never interrupt play anyway.
   const put = (name: string, text: string): boolean => {
@@ -638,15 +729,36 @@ export function createSaveStore(
     }
   };
 
+  const checkStale = (): boolean => {
+    if (stale) return true;
+    // A memory store belongs to this copy alone. A missing or empty value is storage that was
+    // cleared, not another copy's save.
+    if (!store.persistent) return false;
+    const stored = read();
+    if (stored === null || stored === '' || stored === known) return false;
+    stale = true;
+    for (const listener of staleListeners.slice()) listener();
+    return true;
+  };
+
+  const putSave = (text: string): void => {
+    const saved = put(key, text);
+    // After a refused write the store may hold the new text in memory or still hold the old one:
+    // `known` follows what is really there, so the refusal is not mistaken for another copy.
+    if (saved || read() === text) known = text;
+    writeFailed = !saved;
+  };
+
   const write = (): void => {
     dirty = false;
     const text = JSON.stringify(data);
-    if (text === lastWritten && !writeFailed) return;
-    writeFailed = !put(key, text);
-    lastWritten = text;
+    if (text === known && !writeFailed) return;
+    if (checkStale()) return;
+    putSave(text);
   };
 
   const scheduleWrite = (): void => {
+    if (stale) return;
     dirty = true;
     if (timerPending) return;
     timerPending = true;
@@ -676,12 +788,20 @@ export function createSaveStore(
       write();
     },
     erase(): void {
-      const blank = newSave(now(), random);
+      const next = erasedSave(data, now(), random);
       const live = data as unknown as Record<string, unknown>;
       for (const name of Object.keys(live)) delete live[name];
-      Object.assign(data, blank);
+      Object.assign(data, next);
       drop(futureKey);
-      write();
+      stale = false;
+      dirty = false;
+      putSave(JSON.stringify(data));
+    },
+    isStale(): boolean {
+      return checkStale();
+    },
+    onStale(listener): void {
+      staleListeners.push(listener);
     },
   };
 }

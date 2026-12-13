@@ -210,7 +210,9 @@ session suggests a break. The stats screen shows play time today and in total.
 
 ## 7. Analytics: when each event fires
 
-`level_start`: once per level per session, when its board first accepts input.
+`level_start`: once per level per session, on the first move of its board. (A board that was only
+shown has not been started: both play tabs always hold a board, so "shown" would count boards the
+player never meant to play.)
 `level_complete`: on the last tile. `level_abandon`: a started, unfinished level is skipped, replaced
 by a new night, or left when the session ends (once per level per session). `restart`: Restart
 pressed with a line longer than the keeper. `hint_used`: each hint. `session_end`: page hidden or
