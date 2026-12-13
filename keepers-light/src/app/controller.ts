@@ -603,6 +603,11 @@ export function createApp(deps: AppDeps): App {
   }
 
   /** The slot whose board is on screen, or null on a tab without a board. */
+  /** A board that nothing may cover or replace unasked: a line is being drawn on it, or its celebration is running. */
+  function inUse(slot: Slot | null): boolean {
+    return slot !== null && (slot.phase === 'lit' || (slot.phase === 'playing' && slot.run.line.length > 1));
+  }
+
   function shownSlot(): Slot | null {
     if (tab === 'tonight') return tonightSlot;
     if (tab === 'watch') return watchSlot;
@@ -951,13 +956,13 @@ export function createApp(deps: AppDeps): App {
     );
   }
 
-  /** The tab shows the locked view: the watch is closed and no board of it is on the table. */
+  /**
+   * With no board of the watch on the table (every caller has looked): does the tab show the
+   * locked view? Not while a board is on its way. A board that is on the table when the watch
+   * closes is put away by closeWatchIfDue, so that this is asked again.
+   */
   function watchLocked(): boolean {
-    return (
-      watchSlot === null &&
-      watchPending === null &&
-      watchClosed()
-    );
+    return watchPending === null && watchClosed();
   }
 
   /**
@@ -1138,13 +1143,14 @@ export function createApp(deps: AppDeps): App {
   /**
    * A challenge link turned up after the first screen was chosen: a portal's invite arriving with
    * its SDK, or a link followed while the game is open. On the Night Watch tab it is played at
-   * once; anywhere else it waits there, with a badge and a word.
+   * once, unless a sheet is open or the board there is in use; otherwise it waits in Night
+   * Watch, with a badge and a word, until that tab is tapped.
    */
   function followChallengeLink(): void {
     if (!readChallengeLink()) return;
     // During the first night nothing but the board is shown: the sheet after it offers the friend's island.
     if (!ready || bare) return;
-    if (tab === 'watch') {
+    if (tab === 'watch' && sheets.length === 0 && !inUse(watchSlot)) {
       beginChallenge('next');
     } else {
       badges = Array.from(new Set<TabId>([...badges, 'watch']));
@@ -1462,8 +1468,7 @@ export function createApp(deps: AppDeps): App {
       repairOfferDue = false;
       return;
     }
-    const slot = shownSlot();
-    if (slot && (slot.phase === 'lit' || (slot.phase === 'playing' && slot.run.line.length > 1))) return;
+    if (inUse(shownSlot())) return;
     repairOfferDue = false;
     openRepair();
   }
@@ -1664,7 +1669,8 @@ export function createApp(deps: AppDeps): App {
         abandon(slot, 'left');
         if (slot.phase === 'playing') {
           saves.update((s) => {
-            s.daily.progress = null;
+            // This board's own line only: one kept for a later night while the clock was back stays.
+            if (s.daily.progress?.levelId === slot.run.level.id) s.daily.progress = null;
           });
         }
         tonightSlot = null;
@@ -1956,22 +1962,29 @@ export function createApp(deps: AppDeps): App {
    * renews everything else. The page then reloads, so that the statistics identity, the session
    * number and every object in memory belong to the new player; what is done here first leaves a
    * correct first night on screen where the browser will not reload.
+   *
+   * Where the save is not kept between page loads there is no reload: it would bring back the
+   * default settings, the statistics switch among them (or, where the erased save could not be
+   * written, the old progress). There this page goes on as the new player.
    */
   function eraseProgress(): void {
     saves.erase();
+    const reloads = saves.persistent;
     saves.update((s) => {
       // The same experiment arms as before: this session's tunables do not change mid-play.
       s.ab = { ...deps.assignments };
+      // The new player's first session is counted by the page load that follows, or here where none does.
+      if (!reloads) noteSessionStart(s, clock.now());
     });
-    // Nothing more is reported from this page: the statistics services still know it by the
-    // erased player's number. A browser that will not reload gets its voice back after a moment.
-    leaving = true;
-    timers.after(() => {
-      leaving = false;
-    }, RELOAD_GRACE_MS);
+    if (reloads) {
+      // Nothing more is reported from this page: the statistics services still know it by the
+      // erased player's number. A browser that will not reload gets its voice back after a moment.
+      leaving = true;
+      timers.after(() => {
+        leaving = false;
+      }, RELOAD_GRACE_MS);
+    }
     analytics.forget();
-    // The new player's first session is counted by the page load that follows. Where none comes,
-    // what is reported from here carries a first session's numbers.
     session = newSession(1, 0);
     analytics.setSession(session.n);
 
@@ -2005,7 +2018,7 @@ export function createApp(deps: AppDeps): App {
     invalidate();
     publish();
     saves.flush();
-    port.reload();
+    if (reloads) port.reload();
   }
 
   // --- Debug mode and the test hook ----------------------------------------------------------------------

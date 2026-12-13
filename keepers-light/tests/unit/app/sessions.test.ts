@@ -239,6 +239,13 @@ describe('debug mode', () => {
     expect(world.analytics.count('daily_complete')).toBe(1);
   });
 
+  it('"solve" counts as play like a drawn line: the level is started, and a portal hears play begin and end', () => {
+    const world = createWorld({ seed: veteran, launch: { debug: true }, platformId: 'crazygames' });
+    world.dispatch({ type: 'debug', action: 'solve' });
+    expect(world.analytics.names().filter((name) => name.startsWith('level_'))).toEqual(['level_start', 'level_complete']);
+    expect(world.platform.calls.filter((call) => call.startsWith('gameplay') || call === 'happytime')).toEqual(['gameplayStart', 'happytime', 'gameplayStop']);
+  });
+
   it('"solve" also carries the first night forward', () => {
     const world = createWorld({ launch: { debug: true } });
     for (let board = 0; board < 3; board++) world.dispatch({ type: 'debug', action: 'solve' });

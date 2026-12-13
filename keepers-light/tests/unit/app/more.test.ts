@@ -3,7 +3,7 @@ import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { ISLAND, JOURNAL, MORE, PROLOGUE_SHEET, REMINDER, TOASTS } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
 import { nightStartMs } from '../../../src/meta/calendar';
-import { createWorld, playFirstNight, TONIGHT, veteran, type World, type WorldOptions } from './helpers';
+import { createWorld, memoryStore, playFirstNight, TONIGHT, veteran, type World, type WorldOptions } from './helpers';
 
 /** `count` dailies lit on the nights before tonight. */
 function withDailies(count: number): (save: SaveData) => void {
@@ -119,16 +119,17 @@ describe('the reminder offer', () => {
   });
 
   it('is the one follow-up of its session: a night lit later in the same session brings no second question', () => {
+    // Five dailies lit and a save a month old: the monthly question is due as well, and has never been asked.
     const world = toReminderOffer({
       seed: (save, nowMs) => {
-        withDailies(2)(save);
+        withDailies(4)(save);
         save.createdAt = nowMs - 40 * MS_PER_DAY;
       },
     });
     world.sheet('reminder_prompt');
     world.answer('secondary');
 
-    // The page stays open over midnight; the monthly question is due and has never been asked.
+    // The page stays open over midnight, and the next night is lit in the same session.
     world.clock.jump(MS_PER_DAY);
     world.advance(60_000);
     world.view.light();
@@ -274,7 +275,11 @@ describe('reminders in More', () => {
         veteran(save);
         save.settings.reminders.enabled = true;
       },
-      prepare: (fakes) => (fakes.reminders.means = 'calendar'),
+      // The browser still allows notifications, and can no longer deliver one on time.
+      prepare: (fakes) => {
+        fakes.reminders.means = 'calendar';
+        fakes.reminders.allowed = 'granted';
+      },
     });
     // Nothing of this copy's is on, so nothing is shown as on.
     expect(world.state().more.reminder).toMatchObject({ capability: 'calendar', enabled: false });
@@ -923,6 +928,26 @@ describe('erasing progress', () => {
     expect(world.analytics.last('session_end')).toMatchObject({ levels_completed: 1, levels_started: 1 });
     const again = world.reload();
     expect(again.view.loaded()).toEqual(['ftue-2']);
+  });
+
+  it('where nothing is kept between page loads there is no reload to undo the settings: the page goes on as the new player', () => {
+    const store = memoryStore(false);
+    const world = createWorld({ seed: particular, store });
+    const oldPlayer = world.save.playerId;
+    world.dispatch({ type: 'tab', tab: 'more' });
+    world.dispatch({ type: 'erase_progress' });
+
+    expect(world.port.reloads).toBe(0);
+    expect(world.save.playerId).not.toBe(oldPlayer);
+    expect(world.save.settings).toMatchObject({ sound: false, contrast: 'high', textSize: 'large', reduceMotion: true, analytics: false });
+    expect(world.analytics.enabled).not.toContain(true);
+    expect(world.analytics.forgotten).toBe(1);
+    // No page load will count the new player's first session, so it is counted here, and reported from at once.
+    expect(world.save.stats.sessions).toBe(1);
+    expect(world.analytics.sessions).toEqual([1]);
+    expect(world.app.testApi().events().map((event) => [event.name, event.session])).toEqual([['ftue_step_1', 1]]);
+    expect(world.state().bare).toBe(true);
+    expect(world.view.board.run.level.id).toBe('ftue-1');
   });
 
   it('is the player\'s wish even in a copy that another copy has saved over', () => {

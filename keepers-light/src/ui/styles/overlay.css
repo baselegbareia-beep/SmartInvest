@@ -426,6 +426,11 @@
   padding-top: calc(env(safe-area-inset-top) + 24px);
 }
 
+/* A toast shown at the top (while a sheet is open) starts below the pill's strip as well. */
+.kl.is-debug .toasts--top {
+  top: calc(env(safe-area-inset-top) + 26px);
+}
+
 .debug {
   position: absolute;
   top: calc(env(safe-area-inset-top) + 3px);

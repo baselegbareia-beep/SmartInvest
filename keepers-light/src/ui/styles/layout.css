@@ -724,15 +724,18 @@ body.hc .season__bar {
   .kl-header {
     grid-column: 3;
     grid-row: 1;
+    gap: 8px;
     padding-top: calc(env(safe-area-inset-top) + 8px);
   }
 
+  /* The column is narrow: the name gives way to a long streak, and the night's line may fold. */
   .kl-title {
-    font-size: min(var(--fs-xl), 1.25rem);
+    font-size: min(1.25rem, 2.8vw);
   }
 
   .kl-subtitle {
     display: block;
+    white-space: normal;
   }
 
   .kl-hud {

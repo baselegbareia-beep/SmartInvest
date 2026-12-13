@@ -1,6 +1,6 @@
 import { render } from 'lit-html';
 import type { AppState, CreateUi, Intent, Sheet, SheetAction, TabId } from '../app/state';
-import { announcement, liveStep, saysAgain } from './lib/announce';
+import { answeredTheSame, announcement, askOf, liveStep } from './lib/announce';
 import { focusableIn, trapTab, watchHalfVisible } from './lib/dom';
 import { stepHouse } from './lib/format';
 import { popoverAfterState, popoverAfterTap } from './lib/popover';
@@ -110,7 +110,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   /** The page whose heading takes the keyboard focus once the Journal is drawn ("Read page N"). */
   let journalFocus: number | null = null;
   let announced = '';
-  /** The caption on screen was given again: say the same words once more on the next redraw. */
+  /** The board answered with the words already spoken: say them once more on the next redraw. */
   let sayAgain = false;
   let liveFrame = 0;
   let appliedLook: AppState['look'] | null = null;
@@ -156,13 +156,22 @@ export const createUi: CreateUi = (root, store, dispatch) => {
 
   // --- What the player does -------------------------------------------------------------------------
 
+  const repeatIfSame = (heard: string): void => {
+    if (destroyed || !answeredTheSame(state, heard)) return;
+    sayAgain = true;
+    schedule();
+  };
+
   const on: Handlers = {
     tab: (event) => dispatch({ type: 'tab', tab: dataOf(event, 'tab') as TabId }),
     control: (event) => {
       const control = [...state.play.controls, ...(state.play.locked ? [state.play.locked.action] : [])].find(
         (item) => item.id === dataOf(event, 'control'),
       );
-      if (control && !control.disabled) dispatch({ type: 'control', id: control.id });
+      if (!control || control.disabled) return;
+      const heard = announced;
+      dispatch({ type: 'control', id: control.id });
+      if (control.id === 'hint') repeatIfSame(heard);
     },
     streak: () => {
       const wasOpen = local.streakOpen;
@@ -350,7 +359,6 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     });
     if (previous !== null) {
       followHouseCard(next, previous);
-      if (saysAgain(next, previous)) sayAgain = true;
     }
     schedule();
   };
@@ -505,6 +513,21 @@ export const createUi: CreateUi = (root, store, dispatch) => {
 
   // --- Page-level listeners -------------------------------------------------------------------------
 
+  /**
+   * A key that asks the board something is answered by the board and the app, whose listeners run
+   * after this one. Once they have, the answer is compared with what was spoken before the key: a
+   * held key is left out, or it would repeat the same words many times a second. A step that the
+   * board did not take (it marks the keys it takes as handled) was no question at all.
+   */
+  const listenForAnswer = (event: KeyboardEvent): void => {
+    const ask = event.repeat || event.ctrlKey || event.metaKey || event.altKey ? null : askOf(event.key);
+    if (ask === null) return;
+    const heard = announced;
+    window.setTimeout(() => {
+      if (ask === 'hint' || event.defaultPrevented) repeatIfSame(heard);
+    }, 0);
+  };
+
   const onKeydown = (event: KeyboardEvent): void => {
     if (state.sheet !== null) {
       const dialog = shell.layer.querySelector<HTMLElement>('.sheet');
@@ -516,6 +539,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       }
       return;
     }
+    listenForAnswer(event);
     if (event.key !== 'Escape') return;
     if (local.streakOpen) {
       local.streakOpen = false;

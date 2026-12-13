@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MS_PER_DAY } from '../../../src/config/game';
 import { CAPTIONS, CHALLENGE, STREAK_REPAIR, TOASTS, WATCH } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
 import { createWorld, mirrorBoard, playFirstNight, TONIGHT, veteran, type World, type WorldOptions } from './helpers';
@@ -141,6 +142,18 @@ describe('the streak', () => {
     expect(resting.state().sheet).toBeNull();
     resting.dispatch({ type: 'streak_chip' });
     expect(resting.state().sheet).toBeNull();
+  });
+
+  it('in the no-streak arm a Night Watch board still mends it, and not a word is said about a streak', async () => {
+    const world = createWorld({ seed: streak(5, 5), tunables: { streak: { mode: 'none' } } });
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    world.view.playSolution();
+    world.view.celebrate();
+    expect(world.analytics.last('streak_repair')).toEqual({ choice: 'mended', previous: 5 });
+    expect(world.save.streak).toMatchObject({ current: 5, broken: null });
+    expect(world.state().toast).toBeNull();
+    expect(world.state().header.streak).toBeNull();
   });
 });
 
@@ -287,8 +300,8 @@ describe('Night Watch', () => {
     world.view.light();
     world.press('challenge_friend');
     await world.settle();
-    expect(world.platform.shared).toContain(code);
-    expect(world.port.copiedTexts[0]).toContain(`https://kl.test/#watch-${code}`);
+    expect(world.platform.shared).toEqual([{ kind: 'watch_challenge', code }]);
+    expect(world.port.copiedTexts[0]).toContain(`https://kl.test/?source=share_watch#watch-${code}`);
     expect(world.analytics.last('share_click')).toEqual({ type: 'watch_challenge', method: 'clipboard', wording: 'a' });
   });
 
@@ -296,7 +309,7 @@ describe('Night Watch', () => {
     const world = await openWatch({
       platformId: 'crazygames',
       prepare: (fakes) => {
-        fakes.platform.shareUrl = (code) => (code ? `https://portal.test/game?invite=${code}` : 'https://portal.test/game');
+        fakes.platform.shareUrl = (_kind, code) => (code ? `https://portal.test/game?invite=${code}` : 'https://portal.test/game');
       },
     });
     world.view.light();
@@ -343,13 +356,116 @@ describe('Night Watch after the daily (the locked arm)', () => {
     expect(world.state().play.locked).toBeNull();
     expect(world.view.board.run.level.id).toMatch(/^watch-/);
   });
+
+  it('a new night closes it again until tonight is lit, and a board on the table waits with its line', async () => {
+    const world = createWorld({ seed: veteran, ...locked });
+    world.view.light();
+    world.answer('tertiary');
+    await world.settle();
+    const board = world.view.board.run.level.id;
+    world.view.play([0, 3]);
+    expect(world.save.watch.progress).toMatchObject({ levelId: board, path: [1, 0, 3] });
+
+    world.clock.jump(MS_PER_DAY);
+    world.advance(60_000);
+    const play = world.state().play;
+    expect(play.locked).toMatchObject({ title: WATCH.lockedTitle, body: WATCH.lockedBody, action: { id: 'go_tonight' } });
+    expect(play.controls).toEqual([]);
+    expect(play.hud).toBeNull();
+    expect(world.view.shown).toBe('none');
+    // Nothing of the watch is lost or called abandoned: it is only closed for now.
+    expect(world.save.watch.progress).toMatchObject({ levelId: board, path: [1, 0, 3] });
+    expect(world.analytics.of('level_abandon').filter((props) => props.mode === 'watch')).toEqual([]);
+
+    // The shortcuts of the board that was put away do nothing.
+    world.app.shortcut('undo');
+    expect(world.view.calls.filter((call) => call.startsWith('undo'))).toEqual([]);
+
+    world.press('go_tonight');
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT + 1}`);
+    world.view.light();
+    world.answer('tertiary');
+    await world.settle();
+    expect(world.state().play.locked).toBeNull();
+    expect(world.view.board.run.level.id).toBe(board);
+    expect(world.view.board.run.line.path).toEqual([1, 0, 3]);
+  });
+
+  it('closes behind the player too: a watch left on its tab is locked when they come back on a new night', async () => {
+    const world = createWorld({ seed: veteran, ...locked });
+    world.view.light();
+    world.answer('tertiary');
+    await world.settle();
+    world.view.play([0, 3]);
+    world.dispatch({ type: 'tab', tab: 'journal' });
+    world.clock.jump(MS_PER_DAY);
+    world.advance(60_000);
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(world.state().play.locked?.title).toBe(WATCH.lockedTitle);
+    expect(world.view.shown).toBe('none');
+    expect(world.analytics.count('night_watch_start')).toBe(1);
+    expect(world.save.watch.progress).toMatchObject({ path: [1, 0, 3] });
+  });
+
+  it('a board whose celebration is running is not taken away by midnight: the lock comes with the next step', async () => {
+    const world = createWorld({ seed: veteran, ...locked });
+    world.view.light();
+    world.answer('tertiary');
+    await world.settle();
+    world.view.playSolution();
+    world.clock.jump(MS_PER_DAY);
+    world.advance(60_000);
+    expect(world.state().play.locked).toBeNull();
+    expect(world.view.shown).toBe('board');
+    world.view.celebrate();
+    expect(world.state().play.result).not.toBeNull();
+    world.press('next_watch');
+    await world.settle();
+    expect(world.state().play.locked?.title).toBe(WATCH.lockedTitle);
+    expect(world.view.shown).toBe('none');
+  });
+
+  it('"Start fresh" ends what kept it open: the watch closes, with a board on its way or on the table', async () => {
+    const onItsWay = createWorld({ seed: streak(5, 5), ...locked });
+    onItsWay.answer('primary');
+    expect(onItsWay.state().tab).toBe('watch');
+    onItsWay.dispatch({ type: 'streak_chip' });
+    onItsWay.answer('secondary');
+    await onItsWay.settle();
+    expect(onItsWay.state().play.locked?.title).toBe(WATCH.lockedTitle);
+    expect(onItsWay.view.shown).toBe('none');
+    expect(onItsWay.view.loaded().filter((id) => id.startsWith('watch-'))).toEqual([]);
+
+    const onTheTable = createWorld({ seed: streak(5, 5), ...locked });
+    onTheTable.answer('primary');
+    await onTheTable.settle();
+    onTheTable.view.play([0, 3]);
+    onTheTable.dispatch({ type: 'streak_chip' });
+    onTheTable.answer('secondary');
+    expect(onTheTable.state().play.locked?.title).toBe(WATCH.lockedTitle);
+    expect(onTheTable.view.shown).toBe('none');
+    expect(onTheTable.save.watch.progress).toMatchObject({ path: [1, 0, 3] });
+  });
+
+  it('a friend\'s island is never locked away by a new night', async () => {
+    const world = createWorld({ seed: veteran, launch: { watchCode: 'zz-3-x-s' }, ...locked });
+    await world.settle();
+    world.answer('primary');
+    world.view.step(0);
+    world.clock.jump(MS_PER_DAY);
+    world.advance(60_000);
+    expect(world.state().play.locked).toBeNull();
+    expect(world.view.shown).toBe('board');
+    expect(world.view.board.run.level.id).toBe('watch-zz-3-x-s');
+  });
 });
 
 describe("a friend's challenge", () => {
   const code = 'zz-3-x-s';
 
   it('opens with a short note, then the friend\'s board on the Night Watch tab', async () => {
-    const world = createWorld({ seed: veteran, launch: { watchCode: code, source: 'share' } });
+    const world = createWorld({ seed: veteran, launch: { watchCode: code, source: 'share_watch' } });
     expect(world.state().ready).toBe(false);
     await world.settle();
     expect(world.state().ready).toBe(true);
@@ -364,7 +480,7 @@ describe("a friend's challenge", () => {
     expect(world.view.board.run.level.id).toBe(`watch-${code}`);
     expect(world.view.inputEnabled).toBe(false);
     expect(world.analytics.names()).toEqual(['load_time', 'session_start', 'night_watch_start']);
-    expect(world.analytics.last('session_start')).toMatchObject({ source: 'share' });
+    expect(world.analytics.last('session_start')).toMatchObject({ source: 'share_watch' });
     expect(world.analytics.last('night_watch_start')).toEqual({ source: 'challenge_link', level: 4 });
     expect(world.port.linkCleared).toBe(1);
 
@@ -399,7 +515,8 @@ describe("a friend's challenge", () => {
     world.answer('secondary');
     await world.settle();
     expect(world.port.copiedTexts[0]).toContain('Thank you for sending it.');
-    expect(world.port.copiedTexts[0]).toContain('https://kl.test/');
+    expect(world.platform.shared).toEqual([{ kind: 'challenge_reply', code: undefined }]);
+    expect(world.port.copiedTexts[0]).toContain('https://kl.test/?source=share_reply');
     expect(world.port.copiedTexts[0]).not.toContain('#watch-');
     expect(world.analytics.last('share_click')).toEqual({ type: 'challenge_reply', method: 'clipboard', wording: 'a' });
     expect(world.sheet('challenge_done').kind).toBe('challenge_done');
@@ -460,6 +577,97 @@ describe("a friend's challenge", () => {
     world.answer('primary');
     expect(world.analytics.last('discovery')).toEqual({ id: 'mirror', mode: 'challenge' });
     expect(world.view.inputEnabled).toBe(true);
+  });
+
+  it('a link followed while the game is open waits in Night Watch with a badge and a word', async () => {
+    const world = createWorld({ seed: veteran });
+    world.view.step(0);
+    world.platform.launch = { ...world.platform.launch, watchCode: code, source: 'share_watch' };
+    world.app.linkChanged();
+    expect(world.state().toast?.text).toBe(TOASTS.challengeWaiting);
+    expect(world.state().badges).toEqual(['watch']);
+    expect(world.state().tab).toBe('tonight');
+    expect(world.view.run.line.path).toEqual([1, 0]);
+    // The browser tells of every change to the fragment: the same link is one invitation.
+    world.app.linkChanged();
+    world.dispatch({ type: 'toast_dismiss' });
+    expect(world.state().toast).toBeNull();
+
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+    expect(world.view.board.run.level.id).toBe(`watch-${code}`);
+    expect(world.port.linkCleared).toBe(1);
+    expect(world.state().badges).toEqual([]);
+    // It is the same visit: nothing about the session is said again.
+    expect(world.analytics.count('session_start')).toBe(1);
+    expect(world.analytics.last('night_watch_start')).toEqual({ source: 'challenge_link', level: 4 });
+  });
+
+  it('followed on the Night Watch tab it is played at once, and the same link may be followed again later', async () => {
+    const world = await openWatch();
+    const follow = (): void => {
+      world.platform.launch = { ...world.platform.launch, watchCode: code };
+      world.app.linkChanged();
+    };
+    follow();
+    await world.settle();
+    expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+    expect(world.view.board.run.level.id).toBe(`watch-${code}`);
+    expect(world.state().toast).toBeNull();
+    expect(world.state().badges).toEqual([]);
+
+    world.answer('primary');
+    world.view.light();
+    // The result sheet is open: the link waits for the tab to be tapped rather than cover it.
+    follow();
+    await world.settle();
+    expect(world.sheet('challenge_done').kind).toBe('challenge_done');
+    expect(world.state().toast?.text).toBe(TOASTS.challengeWaiting);
+    expect(world.state().badges).toEqual(['watch']);
+    world.answer('primary');
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+    expect(world.analytics.of('night_watch_start').filter((props) => props.source === 'challenge_link')).toHaveLength(2);
+    expect(world.port.linkCleared).toBe(2);
+  });
+
+  it('never takes a board away from under a line: it waits until the Night Watch tab is tapped, and the line is kept', async () => {
+    const world = await openWatch();
+    const own = world.view.board.run.level.id;
+    world.view.play([0, 3]);
+    world.platform.launch = { ...world.platform.launch, watchCode: code };
+    world.app.linkChanged();
+    await world.settle();
+    expect(world.view.board.run.level.id).toBe(own);
+    expect(world.state().sheet).toBeNull();
+    expect(world.state().toast?.text).toBe(TOASTS.challengeWaiting);
+    expect(world.state().badges).toEqual(['watch']);
+
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+    expect(world.view.board.run.level.id).toBe(`watch-${code}`);
+    expect(world.save.watch.progress).toMatchObject({ levelId: own, path: [1, 0, 3] });
+  });
+
+  it('a link followed during the first night waits for the sheet at its end, and one that cannot be read says so', async () => {
+    const world = createWorld();
+    world.platform.launch = { ...world.platform.launch, watchCode: code };
+    world.app.linkChanged();
+    expect(world.state().toast).toBeNull();
+    expect(world.state().bare).toBe(true);
+    expect(world.view.loaded()).toEqual(['ftue-1']);
+    playFirstNight(world);
+    expect(world.sheet('prologue').primary).toBe("Open your friend's island");
+
+    const regular = createWorld({ seed: veteran });
+    regular.platform.launch = { ...regular.platform.launch, watchCode: 'nonsense' };
+    regular.app.linkChanged();
+    expect(regular.state().toast?.text).toBe(TOASTS.challengeUnreadable);
+    expect(regular.state().badges).toEqual([]);
+    expect(regular.port.linkCleared).toBe(1);
   });
 
   it('a code the portal hands over late waits in Night Watch, with a toast', async () => {

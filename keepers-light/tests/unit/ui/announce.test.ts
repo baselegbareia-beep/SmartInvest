@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AppState, PlayVM } from '../../../src/app/state';
 import { CAPTIONS } from '../../../src/content/strings';
 import { FIXTURES } from '../../../src/ui/dev/fixtures';
-import { announcement, liveStep, saysAgain } from '../../../src/ui/lib/announce';
+import { answeredTheSame, announcement, askOf, liveStep } from '../../../src/ui/lib/announce';
 
 const base = FIXTURES['tonight']!();
 
@@ -42,37 +42,56 @@ describe('announcement (ui-11: what the board says is heard)', () => {
   });
 });
 
-describe('saysAgain (ui-11: a refusal repeated for the same reason)', () => {
-  it('is true when the caption is replaced by a new one of the same words', () => {
-    expect(saysAgain(withCaption(MIRROR, 'notice'), withCaption(MIRROR, 'notice'))).toBe(true);
+describe('askOf (ui-11: the keys whose answer is spoken)', () => {
+  it('knows the keys that ask for a step, in either case', () => {
+    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd', 'W', 'D']) expect(askOf(key)).toBe('move');
   });
 
-  it('is true for a hint asked for twice', () => {
-    expect(saysAgain(withCaption(CAPTIONS.hintForward, 'calm'), withCaption(CAPTIONS.hintForward, 'calm'))).toBe(true);
+  it('knows the key that asks for a hint', () => {
+    expect(askOf('h')).toBe('hint');
+    expect(askOf('H')).toBe('hint');
   });
 
-  it('is false while the very same caption stays on screen', () => {
-    const before = withCaption(MIRROR, 'notice');
-    const after: AppState = { ...before, play: { ...before.play, hud: { lit: 1, lanterns: 5, covered: 3, total: 24 } } };
-    expect(after.play.caption).toBe(before.play.caption);
-    expect(saysAgain(after, before)).toBe(false);
+  it('asks nothing with the keys that take the line back, or with any other key', () => {
+    for (const key of ['z', 'Backspace', 'r', 'Enter', ' ', 'Tab', 'Escape', 'x', 'arrowup']) expect(askOf(key)).toBeNull();
+  });
+});
+
+describe('answeredTheSame (ui-11: a refusal repeated for the same reason)', () => {
+  it('is true when the refusal that was spoken is still the answer', () => {
+    expect(answeredTheSame(withCaption(MIRROR, 'notice'), MIRROR)).toBe(true);
   });
 
-  it('is false when the words change: that is a new announcement, not a repeat', () => {
-    expect(saysAgain(withCaption(CAPTIONS.fog, 'notice'), withCaption(MIRROR, 'notice'))).toBe(false);
+  it('is true for a hint asked for twice, on either play tab', () => {
+    expect(answeredTheSame(withCaption(CAPTIONS.hintForward, 'calm'), CAPTIONS.hintForward)).toBe(true);
+    expect(answeredTheSame(withCaption(CAPTIONS.hintStepBack, 'notice', { tab: 'watch' }), CAPTIONS.hintStepBack)).toBe(true);
   });
 
-  it('is false when the caption was only rebuilt while a toast, a sheet or the tab changed', () => {
-    const before = withCaption(CAPTIONS.stuck, 'notice');
-    const toast = { id: 7, text: 'Copied. Paste it wherever you like.', action: null, durationMs: 4000 };
-    expect(saysAgain(withCaption(CAPTIONS.stuck, 'notice', { toast }), before)).toBe(false);
-    expect(saysAgain(withCaption(CAPTIONS.stuck, 'notice', { sheet: FIXTURES['sheet-streak']!().sheet }), before)).toBe(false);
-    expect(saysAgain(withCaption(CAPTIONS.stuck, 'notice', { tab: 'watch' }), before)).toBe(false);
+  it('is false for the first answer: nothing had been spoken yet', () => {
+    expect(answeredTheSame(withCaption(MIRROR, 'notice'), '')).toBe(false);
   });
 
-  it('is false around a finished board, whose result is what is spoken', () => {
+  it('is false when the answer is new words: the redraw speaks those by itself', () => {
+    expect(answeredTheSame(withCaption(CAPTIONS.fog, 'notice'), MIRROR)).toBe(false);
+  });
+
+  it('is false when the step was taken and the caption went away', () => {
+    expect(answeredTheSame(withCaption('', 'calm'), MIRROR)).toBe(false);
+  });
+
+  it('is false for a calm caption that is never spoken', () => {
+    expect(answeredTheSame(withCaption(CAPTIONS.hardNight, 'calm'), CAPTIONS.hardNight)).toBe(false);
+  });
+
+  it('is false under a sheet and away from the board', () => {
+    expect(answeredTheSame(withCaption(MIRROR, 'notice', { sheet: FIXTURES['sheet-streak']!().sheet }), MIRROR)).toBe(false);
+    expect(answeredTheSame(withCaption(MIRROR, 'notice', { tab: 'journal' }), MIRROR)).toBe(false);
+    expect(answeredTheSame(withCaption(MIRROR, 'notice', { tab: 'island' }), MIRROR)).toBe(false);
+  });
+
+  it('is false on a finished board: a key there does not bring the result up again', () => {
     const lit: AppState = { ...base, play: play({ caption: { text: '', tone: 'calm' }, result: { stars: 3, text: 'Clean line. Watch 4 kept.' } }) };
-    expect(saysAgain({ ...lit, play: { ...lit.play, caption: { text: '', tone: 'calm' } } }, lit)).toBe(false);
+    expect(answeredTheSame(lit, announcement(lit.play))).toBe(false);
   });
 });
 

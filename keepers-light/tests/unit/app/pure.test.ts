@@ -159,11 +159,14 @@ describe('the privacy note', () => {
     const text = lines.join(' ');
     expect(text).toContain('the kind of link that opened the game');
     expect(text).toContain('a random number that stands for this copy of the game');
-    expect(text).toContain('Nothing about your device or browser goes with them.');
+    // The game's own fields that are not counts of play are named too.
+    expect(text).toContain('how long it took to load, any error it ran into, and whether it is installed and can show reminders here');
+    expect(text).toContain('No description of your device or browser is added: no model, no system version, no screen size, no language.');
+    expect(text).toContain('Never a name, a contact or a location.');
     expect(text).toContain('internet address');
     expect(text).toContain('Global Privacy Control or Do Not Track');
-    // What the service is no longer sent is no longer claimed.
-    expect(text).not.toMatch(/screen size|language|time zone/);
+    // The old sentence said the opposite of what this service is sent.
+    expect(text).not.toMatch(/With them go the kind of device|time zone/);
     expect(lines).not.toContain(MORE.privacyNothingSent);
   });
 
@@ -180,7 +183,7 @@ describe('the privacy note', () => {
       expect(lines[1]).toBe(`${MORE.privacyStatistics} ${MORE.privacyDeviceFacts}`);
       expect(lines[1]).toContain('the browser and system version, the kind and make of the device and the kind of connection');
       expect(lines[1]).toContain('Never a name, a contact or a location.');
-      expect(lines.join(' ')).not.toContain('Nothing about your device or browser goes with them.');
+      expect(lines.join(' ')).not.toContain('No description of your device or browser is added');
     }
   });
 

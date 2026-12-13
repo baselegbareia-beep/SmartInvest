@@ -27,6 +27,8 @@ function createStore(initial: AppState): HarnessStore {
       return () => listeners.delete(listener);
     },
     set(next) {
+      // As in the app: listeners hear of changes only.
+      if (next === state) return;
       const previous = state;
       state = next;
       for (const listener of [...listeners]) listener(state, previous);
@@ -74,14 +76,20 @@ function reduce(state: AppState, intent: Intent): AppState {
   }
 }
 
+const MIRROR_REFUSAL = 'A mirror turns the line. From here it goes to the left.';
+
 /**
- * The board's answers that the interface has to speak: a hint repeats its caption, and Undo
- * stands in for a move that is refused, each time with a new caption object as the app makes one.
+ * The board's answers that the interface has to speak. Like the app, the stand-in keeps the very
+ * same state when the answer is the words already on show, so nothing is published then.
  */
+function withCaption(state: AppState, text: string, tone: 'calm' | 'notice'): AppState {
+  const now = state.play.caption;
+  return now.text === text && now.tone === tone ? state : { ...state, play: { ...state.play, caption: { text, tone } } };
+}
+
 function reduceControl(state: AppState, id: ControlId): AppState {
-  if (id === 'hint') return { ...state, play: { ...state.play, caption: { text: 'Follow the glow.', tone: 'calm' } } };
-  if (id === 'undo') return { ...state, play: { ...state.play, caption: { text: 'A mirror turns the line. From here it goes to the left.', tone: 'notice' } } };
-  if (id === 'restart') return { ...state, play: { ...state.play, caption: { text: 'One line, over every tile.', tone: 'calm' } } };
+  if (id === 'hint') return withCaption(state, 'Follow the glow.', 'calm');
+  if (id === 'restart') return withCaption(state, 'One line, over every tile.', 'calm');
   return state;
 }
 
@@ -124,6 +132,21 @@ const ui = createUi(document.getElementById('app')!, store, (intent) => {
   if (!params.has('still')) store.set(reduce(store.getState(), intent));
 });
 window.__stage = ui.stage;
+
+// Harness only: the board's keys. An arrow key is always refused by a mirror, and the key is
+// marked as handled the way the board marks the keys it takes; H asks for a hint.
+window.addEventListener('keydown', (event) => {
+  const now = store.getState();
+  if (params.has('still') || now.sheet !== null || (now.tab !== 'tonight' && now.tab !== 'watch')) return;
+  let next = now;
+  if (event.key.startsWith('Arrow')) {
+    event.preventDefault();
+    next = withCaption(now, MIRROR_REFUSAL, 'notice');
+  } else if (event.key.toLowerCase() === 'h') {
+    next = reduceControl(now, 'hint');
+  }
+  if (next !== now) store.set(next);
+});
 
 // Harness only: something board-shaped inside the stage, so the layout can be judged.
 const stand = document.createElement('div');

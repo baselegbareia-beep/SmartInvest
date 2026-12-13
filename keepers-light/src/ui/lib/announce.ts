@@ -13,24 +13,45 @@ export function announcement(play: PlayVM): string {
   return tone === 'notice' || text === CAPTIONS.hintForward ? text : '';
 }
 
+/** What a key asks of the board: a step along the line, or a hint. */
+export type Ask = 'move' | 'hint';
+
+const ASKS: ReadonlyMap<string, Ask> = new Map<string, Ask>([
+  ['ArrowUp', 'move'],
+  ['ArrowDown', 'move'],
+  ['ArrowLeft', 'move'],
+  ['ArrowRight', 'move'],
+  ['w', 'move'],
+  ['a', 'move'],
+  ['s', 'move'],
+  ['d', 'move'],
+  ['h', 'hint'],
+]);
+
 /**
- * True when a change of state repeats the caption that is already showing: the move was refused
- * again for the same reason, or the hint was asked for again. The app answers each of those with
- * a new caption object of the same words, and that is all there is to see: a caption that is
- * rebuilt while a tab, a sheet or a toast changes is the app redrawing for another reason.
+ * The question a key puts to the board, for the keys its label names (arrows or W, A, S, D for a
+ * step, H for a hint), or null. The keys that only take the line back (Z, Backspace, R) ask
+ * nothing that is answered in words.
  */
-export function saysAgain(next: AppState, previous: AppState): boolean {
-  const before = previous.play.caption;
-  const after = next.play.caption;
+export function askOf(key: string): Ask | null {
+  return ASKS.get(key.length === 1 ? key.toLowerCase() : key) ?? null;
+}
+
+/**
+ * True when the board has answered a question with the words that were spoken last: the move was
+ * refused again for the same reason, or the hint was asked for twice. `heard` is what the live
+ * region said when the question was put, `state` what the app shows once it has answered.
+ *
+ * The app cannot tell the interface this: a state equal to the last one is not published at all,
+ * so no redraw comes and a live region that already holds the words would stay silent.
+ */
+export function answeredTheSame(state: AppState, heard: string): boolean {
   return (
-    after !== before &&
-    after.text === before.text &&
-    after.tone === before.tone &&
-    next.play.result === null &&
-    previous.play.result === null &&
-    next.tab === previous.tab &&
-    (next.sheet === null) === (previous.sheet === null) &&
-    (next.toast?.id ?? null) === (previous.toast?.id ?? null)
+    heard !== '' &&
+    state.sheet === null &&
+    (state.tab === 'tonight' || state.tab === 'watch') &&
+    state.play.result === null &&
+    announcement(state.play) === heard
   );
 }
 

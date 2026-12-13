@@ -343,7 +343,9 @@ describe('sharing', () => {
     await world.settle();
     expect(world.port.sharedTexts).toHaveLength(1);
     expect(world.port.sharedTexts[0]).toContain(`Night ${TONIGHT}`);
-    expect(world.port.sharedTexts[0]).toContain('https://kl.test/');
+    // The link says what kind of share it is, so that a visit through it can be told from another.
+    expect(world.platform.shared).toEqual([{ kind: 'daily_result', code: undefined }]);
+    expect(world.port.sharedTexts[0]).toContain('https://kl.test/?source=share_daily');
     expect(world.analytics.last('share_click')).toEqual({ type: 'daily_result', method: 'web_share', wording: 'a' });
     // The done sheet stays open under it.
     expect(world.sheet('daily_done').kind).toBe('daily_done');
@@ -410,7 +412,8 @@ describe('sharing', () => {
     world.dispatch({ type: 'tab', tab: 'more' });
     world.dispatch({ type: 'share_game' });
     await world.settle();
-    expect(world.port.copiedTexts[0]).toContain('https://kl.test/');
+    expect(world.platform.shared).toEqual([{ kind: 'game_link', code: undefined }]);
+    expect(world.port.copiedTexts[0]).toContain('https://kl.test/?source=share_game');
     expect(world.analytics.last('share_click')).toEqual({ type: 'game_link', method: 'clipboard', wording: 'a' });
   });
 });
@@ -547,6 +550,98 @@ describe('a new night', () => {
     expect(world.analytics.last('level_abandon')).toMatchObject({ mode: 'daily', id: `daily-${TONIGHT}`, reason: 'left', progress_pct: 0 });
     expect(world.save.daily.progress).toBeNull();
   });
+
+  it('a puzzle finished just after midnight is last night\'s, though the minute\'s check has not run yet', () => {
+    const world = start(regular(2), { nowMs: nightStartMs(TONIGHT + 1) - 30_000 });
+    world.view.play([0, 3]);
+    // Midnight passes 30 seconds later; the night is next looked at 60 seconds after the page opened.
+    world.advance(45_000);
+    expect(world.state().header.subtitle).toBe(`Night ${TONIGHT} · Friday`);
+    world.view.play([4, 5, 2]);
+    world.view.celebrate();
+
+    expect(world.save.daily.results[String(TONIGHT)]).toBeDefined();
+    const sheet = world.sheet('daily_done');
+    expect(sheet.title).toBe(`Night ${TONIGHT} is lit`);
+    expect(sheet.doneLabel).toBe('On to tonight');
+    expect(sheet.watchLabel).toBeNull();
+    expect(sheet.closing).toBe(`That was night ${TONIGHT}, and it counts for its own night. Tonight's puzzle is waiting.`);
+    expect(sheet.closing).not.toContain('00:00 UTC');
+    // The sheet says it; no toast says it a second time.
+    expect(world.state().toast).toBeNull();
+
+    world.answer('primary');
+    expect(world.state().toast?.text).toBe(`Now for tonight: night ${TONIGHT + 1}.`);
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT + 1}`);
+    world.dispatch({ type: 'toast_dismiss' });
+    world.advance(120_000);
+    expect(world.state().toast).toBeNull();
+    expect(world.analytics.count('streak_freeze_used')).toBe(0);
+    expect(world.save.streak).toMatchObject({ current: 3, lastNight: TONIGHT, freezes: 2 });
+  });
+});
+
+describe('a clock that goes back', () => {
+  const back = (world: World, days = 1): void => {
+    world.clock.jump(-days * MS_PER_DAY);
+    world.advance(60_000);
+  };
+
+  it('brings the board of the night it now is, without a word, and leaves the streak and the statistics alone', () => {
+    const world = start(regular(2));
+    world.view.step(0);
+    world.press('undo');
+    const streak = { ...world.save.streak };
+    back(world);
+
+    expect(world.view.loaded()).toEqual([`daily-${TONIGHT}`, `daily-${TONIGHT - 1}`]);
+    // Night TONIGHT - 1 is lit already: the board is the one to look back at.
+    expect(world.view.board.review).toBe(true);
+    expect(world.state().toast).toBeNull();
+    expect(world.analytics.count('level_abandon')).toBe(0);
+    expect(world.analytics.count('streak_freeze_used')).toBe(0);
+    expect(world.save.streak).toEqual(streak);
+    expect(world.state().sheet).toBeNull();
+  });
+
+  it('does not leave a line drawn for a night that is now still to come on the table, and keeps it for that night', () => {
+    const world = start(regular(0));
+    world.view.play([0, 3]);
+    expect(world.save.daily.progress).toMatchObject({ levelId: `daily-${TONIGHT}`, path: [1, 0, 3] });
+    back(world);
+
+    // The earlier night was never lit: its own board comes, fresh, and what is played now is recorded for it.
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT - 1}`);
+    expect(world.view.board.run.line.path).toEqual([1]);
+    expect(world.state().header.subtitle).toContain(`Night ${TONIGHT - 1}`);
+    expect(world.state().toast).toBeNull();
+    expect(world.analytics.count('level_abandon')).toBe(0);
+    expect(world.save.daily.progress).toMatchObject({ levelId: `daily-${TONIGHT}`, path: [1, 0, 3] });
+    expect(world.save.streak).toMatchObject({ current: 0, broken: null });
+
+    // The clock is put right again: the line is where it was left.
+    world.clock.jump(MS_PER_DAY);
+    world.advance(60_000);
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
+    expect(world.view.board.run.line.path).toEqual([1, 0, 3]);
+    expect(world.view.board.entrance).toBe('next');
+    world.view.play([4, 5, 2]);
+    expect(world.save.daily.results[String(TONIGHT)]).toMatchObject({ night: TONIGHT });
+    expect(world.save.daily.results[String(TONIGHT - 1)]).toBeUndefined();
+  });
+
+  it('a reload while the clock is back does not throw the later night\'s line away', () => {
+    const world = start(regular(0));
+    world.view.play([0, 3]);
+    world.clock.jump(-MS_PER_DAY);
+    const earlier = world.reload();
+    expect(earlier.view.board.run.level.id).toBe(`daily-${TONIGHT - 1}`);
+    expect(earlier.save.daily.progress).toMatchObject({ levelId: `daily-${TONIGHT}`, path: [1, 0, 3] });
+    earlier.clock.jump(MS_PER_DAY);
+    const again = earlier.reload();
+    expect(again.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
+    expect(again.view.board.run.line.path).toEqual([1, 0, 3]);
+  });
 });
 
 describe('a line left over from an earlier night', () => {
@@ -571,6 +666,33 @@ describe('a line left over from an earlier night', () => {
     expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
     expect(world.state().header.subtitle).toBe(`Night ${TONIGHT} · Friday`);
     expect(world.state().sheet).toBeNull();
+  });
+
+  it('is reported under the night it was played for, not under tonight', () => {
+    const world = start(leftOver(TONIGHT - 2, [1, 0, 3]));
+    world.view.play([4, 5, 2]);
+    world.view.celebrate();
+    // TONIGHT is a Friday, so the night played was a Wednesday.
+    expect(world.analytics.last('daily_complete')).toMatchObject({ day: TONIGHT - 2, weekday: 3 });
+    expect(world.analytics.last('done_for_today_shown')).toMatchObject({ day: TONIGHT - 2 });
+    expect(world.analytics.last('level_complete')).toMatchObject({ id: `daily-${TONIGHT - 2}`, mode: 'daily' });
+  });
+
+  it('a freeze that covers the gap before it is told, once, when it is lit', () => {
+    const world = start((save) => {
+      regular(0)(save);
+      litNight(save, TONIGHT - 4);
+      save.streak = { current: 1, best: 1, lastNight: TONIGHT - 4, freezes: 2, broken: null };
+      save.daily.progress = { levelId: `daily-${TONIGHT - 1}`, path: [1, 0, 3], undos: 0, hints: 0, attempts: 1, moves: 2, activeMs: 5000 };
+    });
+    expect(world.analytics.count('streak_freeze_used')).toBe(0);
+    world.view.play([4, 5, 2]);
+    // Nights TONIGHT - 3 and TONIGHT - 2 were missed: both freezes are spent as the night is recorded.
+    expect(world.analytics.of('streak_freeze_used')).toEqual([{ count: 2, streak: 2, freezes_left: 0 }]);
+    expect(world.save.streak).toMatchObject({ current: 2, lastNight: TONIGHT - 1, freezes: 0 });
+    world.view.celebrate();
+    world.answer('primary');
+    expect(world.analytics.count('streak_freeze_used')).toBe(1);
   });
 
   it('from several nights ago is named as such', () => {

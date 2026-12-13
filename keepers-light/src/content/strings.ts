@@ -324,11 +324,15 @@ export const MORE = {
   ],
   keyboard: 'Keyboard: the arrow keys or W, A, S and D draw the line. Z or Backspace steps back, R restarts, H shows a hint.',
   privacyDevice: 'There are no accounts. Your progress stays on this device and is never sent anywhere.',
-  /** What every statistics service built into a copy receives. Followed by one of the two sentences below. */
+  /**
+   * What every statistics service built into a copy receives: the fields of src/contracts/events.ts
+   * and the context the game sets. Followed by one of the two sentences below.
+   */
   privacyStatistics:
-    "Anonymous statistics are counts of what happens in the game: which islands were started and finished, how long they took, taps on the controls, settings changed and answers given to the game's own questions, the kind of link that opened the game, and a random number that stands for this copy of the game.",
+    "Anonymous statistics are counts of what happens in the game: which islands were started and finished, how long they took, taps on the controls, settings changed, answers given to the game's own questions, and the kind of link that opened the game. With them go a random number that stands for this copy of the game, the version of the game, how long it took to load, any error it ran into, and whether it is installed and can show reminders here.",
   /** A copy whose only statistics service is sent the game's own fields and nothing else. */
-  privacyNoDeviceFacts: 'Nothing about your device or browser goes with them. Never a name, a contact or a location.',
+  privacyNoDeviceFacts:
+    'No description of your device or browser is added: no model, no system version, no screen size, no language. Never a name, a contact or a location.',
   /** A copy with a statistics service whose own code adds these facts to what the game sends. */
   privacyDeviceFacts:
     'The statistics service used in this copy also receives the browser and system version, the kind and make of the device and the kind of connection. Never a name, a contact or a location.',
