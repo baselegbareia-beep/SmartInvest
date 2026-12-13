@@ -53,8 +53,8 @@ function titleLines(page: Page): Promise<number> {
  */
 async function closeMarkClearAtEnd(page: Page, kind: Sheet['kind']): Promise<number> {
   await sheetShown(page, kind);
-  // A toast shown meanwhile lies over the head of a tall sheet for a few seconds: the fixme test
-  // below is about that. This check is about the sheet's own content.
+  // A toast shown meanwhile has its own test below. This check is about the sheet's own content,
+  // so it waits for the toast to go.
   await page.waitForFunction(() => window.__kl!.state().toast === null, null, { timeout: 15_000 });
   const scrolled = await page.evaluate(() => {
     const body = document.querySelector<HTMLElement>('.sheet-layer:not(.is-leaving) .sheet__body')!;
@@ -180,8 +180,8 @@ test.describe('a small phone with large text', () => {
     await closeMarkClearAtEnd(page, 'discovery');
   });
 
-  test.fixme('a toast shown over an open sheet leaves its close mark clear', async ({ page, context }) => {
-    // Game bug (reported): with a sheet open the toast rests at the top of the screen, over a tall sheet's head and close mark.
+  test('a toast shown over an open sheet leaves its close mark clear', async ({ page, context }) => {
+    // Over a tall sheet's head the toast rests just under it, or short of the close mark (DESIGN.md section 9, Toasts).
     await toRepairOffer(page, context);
     await answerSheet(page, 'dismiss');
     await noSheet(page);

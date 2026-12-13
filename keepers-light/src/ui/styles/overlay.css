@@ -46,9 +46,13 @@
   pointer-events: none;
 }
 
-/* On the play tabs the toast rests over the caption, never over the buttons under the thumb. */
+/*
+ * On the play tabs the toast rests over the caption, never over the buttons under the thumb. The
+ * usual place counts on a tab bar 56 px tall; where the bar is taller (large text), `--toast-lift`,
+ * measured as drawn, keeps it above the controls row (src/ui/lib/notice.ts, playToastSpot).
+ */
 .kl:is([data-view='tonight'], [data-view='watch']) .toasts:not(.toasts--top) {
-  bottom: calc(env(safe-area-inset-bottom) + 56px + var(--tap) + 22px);
+  bottom: max(calc(env(safe-area-inset-bottom) + 56px + var(--tap) + 22px), var(--toast-lift, 0px));
 }
 
 /*
@@ -62,9 +66,17 @@
   bottom: auto;
 }
 
+/*
+ * While a sheet is open the toast is at the top, clear of the sheet's buttons. Where the sheet's
+ * head reaches into that place, `--toast-top`, `--toast-left` and `--toast-right` rest it under the
+ * head, over the start of the body, and `--sheet-room` gives the body's controls room below it; a
+ * sheet with nothing to rest over keeps it short of the close mark (notice.ts, sheetToastSpot).
+ */
 .toasts--top {
-  top: calc(env(safe-area-inset-top) + 12px);
+  top: var(--toast-top, calc(env(safe-area-inset-top) + 12px));
+  right: var(--toast-right, 12px);
   bottom: auto;
+  left: var(--toast-left, 12px);
   z-index: 3;
 }
 
@@ -233,7 +245,7 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 12px var(--pad) 0;
+  padding: calc(12px + var(--sheet-room, 0px)) var(--pad) 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -471,7 +483,7 @@
 
 /* A toast shown at the top (while a sheet is open) starts below the pill's strip as well. */
 .kl.is-debug .toasts--top {
-  top: calc(env(safe-area-inset-top) + 26px);
+  top: var(--toast-top, calc(env(safe-area-inset-top) + 26px));
 }
 
 .debug {
@@ -607,20 +619,26 @@
     top: calc(env(safe-area-inset-top) + 58px);
   }
 
-  /* The toast rests in the right-hand column, under the header: clear of the board and of the buttons at the column's foot. */
+  /*
+   * The toast rests in the right-hand column, under the header: clear of the board and of the
+   * buttons at the column's foot. On the play tabs `--toast-column-top` is measured as drawn (just
+   * under the header, or over the caption just above the buttons where that keeps the counters
+   * clear), and `--toast-width` takes it across the stage where the column cannot hold it above
+   * the buttons (src/ui/lib/notice.ts, playToastSpot).
+   */
   .toasts,
   .kl:is([data-view='tonight'], [data-view='watch']) .toasts:not(.toasts--top) {
-    top: calc(env(safe-area-inset-top) + 62px * var(--ts));
+    top: var(--toast-column-top, calc(env(safe-area-inset-top) + 62px * var(--ts)));
     right: 8px;
     bottom: auto;
     left: auto;
-    width: calc(var(--side) - 16px);
+    width: var(--toast-width, calc(var(--side) - 16px));
   }
 
   .kl .toasts--top {
-    top: calc(env(safe-area-inset-top) + 4px);
-    right: 12px;
-    left: 12px;
+    top: var(--toast-top, calc(env(safe-area-inset-top) + 4px));
+    right: var(--toast-right, 12px);
+    left: var(--toast-left, 12px);
     width: auto;
   }
 

@@ -1,4 +1,4 @@
-import { DAILY_DONE, TOASTS } from '../../src/content/strings';
+import { CAPTIONS, DAILY_DONE, TOASTS } from '../../src/content/strings';
 import { expect, test } from './helpers/fixtures';
 import {
   advanceClock,
@@ -10,6 +10,7 @@ import {
   lightBoard,
   noSheet,
   openGame,
+  openTab,
   passFirstNight,
   pinNight,
   save,
@@ -18,6 +19,7 @@ import {
   sheet,
   sheetShown,
   snapshot,
+  solveQuietly,
   toastShown,
 } from './helpers/game';
 
@@ -78,10 +80,49 @@ test('after a longer absence the repair sheet comes, and one Night Watch board m
   await noSheet(page);
   await page.waitForFunction(() => window.__kl!.state().tab === 'watch');
   await boardShown(page, /^watch-/);
+  expect((await snapshot(page)).caption, 'before the first move').toBe(CAPTIONS.mendHere);
   await lightBoard(page);
   await toastShown(page, TOASTS.streakMended(2));
   const [repair] = await eventsNamed(page, 'streak_repair');
   expect(repair?.props).toEqual({ choice: 'mended', previous: 2 });
+  expect((await save(page)).streak.current).toBe(2);
+});
+
+test('with the Night Watch board on the table already lit, the repair sheet\'s button brings the next board, which says it mends the streak', async ({
+  page,
+  context,
+}) => {
+  await pinNight(context, 1);
+  await openGame(page);
+  await passFirstNight(page);
+  // A Night Watch board lit before the absence: it stays on the table, lit.
+  await openTab(page, 'watch');
+  await boardShown(page, /^watch-/);
+  const lit = (await snapshot(page)).level!.id;
+  await solveQuietly(page);
+  await page.waitForFunction(() => window.__kl!.state().play.result !== null);
+  await openTab(page, 'tonight');
+  await finishTonightQuietly(page);
+  await setDayOffset(page, 1);
+  await boardShown(page, 'daily-2');
+  await finishTonightQuietly(page);
+
+  // Nights 3 to 6 missed: two freezes do not cover four nights.
+  await setDayOffset(page, 6);
+  await sheetShown(page, 'streak_repair');
+  await answerSheet(page, 'primary');
+  await noSheet(page);
+  await page.waitForFunction(() => window.__kl!.state().tab === 'watch');
+  await boardShown(page, /^watch-/);
+  const landed = await snapshot(page);
+  expect(landed.level!.id).not.toBe(lit);
+  expect(landed).toMatchObject({ result: null, done: false, caption: CAPTIONS.mendHere });
+  expect(landed.path).toHaveLength(1);
+  await expect(page.locator('.kl-below .caption .caption__text')).toHaveText(CAPTIONS.mendHere);
+
+  await lightBoard(page);
+  await toastShown(page, TOASTS.streakMended(2));
+  expect((await eventsNamed(page, 'streak_repair')).map((event) => event.props)).toEqual([{ choice: 'mended', previous: 2 }]);
   expect((await save(page)).streak.current).toBe(2);
 });
 

@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { CAPTIONS } from '../../src/content/strings';
 import { expect, test } from './helpers/fixtures';
 import {
   PAST_SLIP_GRACE_MS,
@@ -65,10 +66,10 @@ test('a stuck line: Undo glows, a drag back and the Undo button each step back, 
   expect(await finish(page)).toEqual({ stars: 2, undos: 3, hints: 0 });
 });
 
-test('a hint on a dead line shows a caption and costs stars', async ({ page }) => {
+test('a hint on a dead line says to step back and costs stars', async ({ page }) => {
   await drag(page, await deadWalk(page));
   await pressControl(page, 'hint');
-  await page.waitForFunction(() => window.__kl!.state().play.caption.text.length > 0);
+  await page.waitForFunction((words) => window.__kl!.state().play.caption.text === words, CAPTIONS.hintStepBack);
   const [hint] = await eventsNamed(page, 'hint_used');
   expect(hint?.props.kind).toBe('step_back');
 

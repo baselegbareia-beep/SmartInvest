@@ -61,6 +61,18 @@ export interface Timers {
   every(run: () => void, ms: number): () => void;
 }
 
+/**
+ * The time the page spent hidden before the controller was made, from the page's first moment
+ * (src/app/entry.ts, unseenBefore, reads the record the page's own script keeps). Page time, ms:
+ * the clock of Timers.now().
+ */
+export interface UnseenBefore {
+  /** Hidden time in stretches that are over. */
+  ms: number;
+  /** When the stretch the page is hidden in now began; null when it is in front. */
+  since: number | null;
+}
+
 export interface AppDeps {
   services: Services;
   saves: SaveStore;
@@ -78,6 +90,13 @@ export interface AppDeps {
    * first night is switched off, this page says that progress was erased.
    */
   erased: boolean;
+  /**
+   * How long the page was hidden before this was made. load_time and the first night's t_ms
+   * leave out the time it was hidden before its first board was ready, and on a slow line most
+   * of that time passes before the game's files have arrived. A page that is hidden now is told
+   * so by pageHidden() at once, as always; the hidden stretch then counts from `since`.
+   */
+  unseen: UnseenBefore;
 }
 
 /** The hook the end-to-end tests drive the game through (DESIGN.md section 10). */
@@ -112,7 +131,8 @@ export interface App extends AppStore {
    * The page went to the background or is being closed. Safe to call twice in a row. A page that
    * is in the background when it is loaded is told so with this call before start(): the time
    * until it is first shown is then neither session time nor play time, and its session begins
-   * when it comes to the front.
+   * when it comes to the front. Before the first board is ready, a hidden stretch that began
+   * before the controller was made (AppDeps.unseen.since) counts from its own beginning.
    */
   pageHidden(): void;
   /**

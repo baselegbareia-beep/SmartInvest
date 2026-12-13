@@ -22,7 +22,7 @@ import { mechanicsOf } from '../core/rules';
 import { LevelRun } from '../core/run';
 import type { Hint, Level } from '../core/types';
 import type { BoardOptions, GameView, GameViewEvents } from '../game/contract';
-import { formatTime, nightAt, nextNightAtMs, parseTime, weekdayName, weekdayOfNight } from '../meta/calendar';
+import { formatTime, nightAt, nightStartMs, parseTime, weekdayName, weekdayOfNight } from '../meta/calendar';
 import { lessonNight, lessonsDue } from '../meta/lessons';
 import type { DailyOutcome } from '../meta/progress';
 import {
@@ -207,8 +207,11 @@ interface Session {
 interface OpenSheet {
   sheet: Sheet;
   act: (action: SheetAction, value: string | undefined) => void;
-  /** Tonight's done-for-today sheet: its closing line counts down with the Tonight tab's note (refreshClosing). */
-  counting?: boolean;
+  /**
+   * Tonight's done-for-today sheet: the night of the board it closes. Its closing line counts down
+   * to the night after, with the Tonight tab's note (refreshClosing).
+   */
+  closingNight?: number;
 }
 
 interface QueuedToast {
@@ -263,10 +266,12 @@ export function createApp(deps: AppDeps): App {
   /**
    * Page time (timers.now, ms) the page spent hidden before its first board was ready, and when
    * the hidden stretch still running began (null when in front, or once ready). Waiting unseen is
-   * no part of loading: load_time and the first night's t_ms leave it out (sinceOpenMs).
+   * no part of loading: load_time and the first night's t_ms leave it out (sinceOpenMs). It is
+   * counted from the page's first moment (deps.unseen), not from the moment this was made: the
+   * pageHidden() that main.ts calls at once for a hidden page keeps the earlier start.
    */
-  let unseenBeforeReadyMs = 0;
-  let unseenSince: number | null = null;
+  let unseenBeforeReadyMs = deps.unseen.ms;
+  let unseenSince: number | null = deps.unseen.since;
 
   let tab: TabId = 'tonight';
   /** The board tab whose play screen is composed while another tab is open. */
@@ -548,8 +553,10 @@ export function createApp(deps: AppDeps): App {
       if (slot.mode === 'daily') {
         return {
           ...base,
-          // The interface shows "next puzzle in ..." against the real clock, so the debug offset comes off.
-          done: { text: TONIGHT.done, nextAtMs: nextNightAtMs(clock.now()) - clock.dayOffset() * MS_PER_DAY },
+          // The puzzle after this board's night, not the next midnight after now: past 00:00 UTC it
+          // is already waiting. The interface shows "next puzzle in ..." against the real clock, so
+          // the debug offset comes off.
+          done: { text: TONIGHT.done, nextAtMs: nightStartMs(slot.night + 1) - clock.dayOffset() * MS_PER_DAY },
           controls: [control('share_result', CONTROLS.share(tunables.share.wording)), control('go_watch', CONTROLS.goWatch, 'quiet')],
         };
       }
@@ -662,8 +669,8 @@ export function createApp(deps: AppDeps): App {
     view?.setInputEnabled(sheets.length === 0 && !(tab === 'watch' && watchPending !== null));
   }
 
-  function openSheet(sheet: Sheet, act: OpenSheet['act'], counting = false): void {
-    sheets.push({ sheet, act, counting });
+  function openSheet(sheet: Sheet, act: OpenSheet['act'], closingNight?: number): void {
+    sheets.push({ sheet, act, closingNight });
     // No board can be played under a sheet: for the portal, play has stopped until the next step.
     stopGameplay();
     sfx.ui('open');
@@ -1121,19 +1128,20 @@ export function createApp(deps: AppDeps): App {
           closeSheet(() => followUp());
         }
       },
-      !late,
+      late ? undefined : slot.night,
     );
   }
 
   /**
    * An open done-for-today sheet says how long until the next puzzle, and so does the Tonight tab
    * behind it, which the interface redraws as each minute passes. The sheet's line is composed
-   * again on the same tick, so the two never disagree for longer than a tick.
+   * again on the same tick, so the two never disagree for longer than a tick; past 00:00 UTC both
+   * say the next puzzle is ready.
    */
   function refreshClosing(): void {
     const open = sheets[sheets.length - 1];
-    if (!open || !open.counting || open.sheet.kind !== 'daily_done') return;
-    const closing = dailyClosing(clock.now());
+    if (!open || open.closingNight === undefined || open.sheet.kind !== 'daily_done') return;
+    const closing = dailyClosing(open.closingNight, clock.now());
     if (closing === open.sheet.closing) return;
     open.sheet = { ...open.sheet, closing };
     publish();
@@ -1233,9 +1241,10 @@ export function createApp(deps: AppDeps): App {
    *
    * A board that cannot be made is reported once, and the player keeps something that works: the
    * board that was on the table comes back with its controls (whose button asks again) and a toast
-   * says so; with none, the tab offers to ask again (watchRetry).
+   * says so; with none, the tab offers to ask again (watchRetry). `refused`, when given, runs then
+   * and returns what asking again does; by default the same request is made again.
    */
-  function requestWatch(key: WatchKey, mode: PlayMode, use: (level: Level) => void): void {
+  function requestWatch(key: WatchKey, mode: PlayMode, use: (level: Level) => void, refused?: () => () => void): void {
     const ticket = ++watchTicket;
     const previous = watchSlot;
     watchSlot = null;
@@ -1271,6 +1280,7 @@ export function createApp(deps: AppDeps): App {
         watchPending = null;
         watchSlow = false;
         reportError(error instanceof Error ? error.message : String(error), 'levels.watch');
+        const again = refused ? refused() : () => requestWatch(key, mode, use);
         const here = tab === 'watch';
         if (previous) {
           watchSlot = previous;
@@ -1279,7 +1289,7 @@ export function createApp(deps: AppDeps): App {
             toast(TOASTS.watchUnprepared);
           }
         } else if (here) {
-          watchRetry = () => requestWatch(key, mode, use);
+          watchRetry = again;
         }
         syncInput();
         publish();
@@ -1479,19 +1489,32 @@ export function createApp(deps: AppDeps): App {
     if (pendingChallenge === null) clearChallengeLink();
   }
 
-  /** Put a friend's island on the table. One that is kept in the save comes back with its line. */
-  function loadChallenge(challenge: { key: WatchKey; code: string }, entrance: Entrance, onShown?: () => void): void {
-    requestWatch(challenge.key, 'challenge', (level) => {
-      const kept = save.watch.challenge;
-      const snapshot = kept && kept.code === challenge.code ? kept.progress : null;
-      const slot = newSlot('challenge', level, new LevelRun(level, snapshot), `challenge-${challenge.code}`);
-      slot.key = challenge.key;
-      slot.code = challenge.code;
-      slot.spotlight = undiscovered(save, mechanicsOf(level));
-      watchSlot = slot;
-      if (tab === 'watch') present(slot, snapshot && entrance !== 'next' ? 'restore' : entrance);
-      onShown?.();
-    });
+  /**
+   * Put a friend's island on the table. One that is kept in the save comes back with its line.
+   * `onShown` runs once it is there; `refused` as requestWatch has it.
+   */
+  function loadChallenge(
+    challenge: { key: WatchKey; code: string },
+    entrance: Entrance,
+    onShown?: () => void,
+    refused?: () => () => void,
+  ): void {
+    requestWatch(
+      challenge.key,
+      'challenge',
+      (level) => {
+        const kept = save.watch.challenge;
+        const snapshot = kept && kept.code === challenge.code ? kept.progress : null;
+        const slot = newSlot('challenge', level, new LevelRun(level, snapshot), `challenge-${challenge.code}`);
+        slot.key = challenge.key;
+        slot.code = challenge.code;
+        slot.spotlight = undiscovered(save, mechanicsOf(level));
+        watchSlot = slot;
+        if (tab === 'watch') present(slot, snapshot && entrance !== 'next' ? 'restore' : entrance);
+        onShown?.();
+      },
+      refused,
+    );
   }
 
   /**
@@ -1499,10 +1522,15 @@ export function createApp(deps: AppDeps): App {
    * answered and the island is in the save (keepChallenge), so a page reloaded with the note open
    * shows the note again. A link to the island that is already kept is that island, with its line
    * and without its note.
+   *
+   * An island that cannot be made goes back to waiting in Night Watch, as it was before it was
+   * opened: its link counts as unread again and the tab, with its badge, offers it again. It counts
+   * as a start of Night Watch only once it has arrived.
    */
   function beginChallenge(entrance: Entrance, onShown?: () => void): void {
     const challenge = pendingChallenge;
     if (!challenge) return;
+    const read = lastChallengeCode;
     pendingChallenge = null;
     if (save.watch.challenge?.code === challenge.code) clearChallengeLink();
     // Another friend's island on the table gives way: it is left, as far as it was played in this session.
@@ -1510,8 +1538,23 @@ export function createApp(deps: AppDeps): App {
     tab = 'watch';
     playTab = 'watch';
     badges = badges.filter((id) => id !== 'watch');
-    whenReady(() => track('night_watch_start', { source: 'challenge_link', level: challenge.key.index + 1 }));
-    loadChallenge(challenge, entrance, onShown);
+    loadChallenge(
+      challenge,
+      entrance,
+      () => {
+        whenReady(() => track('night_watch_start', { source: 'challenge_link', level: challenge.key.index + 1 }));
+        onShown?.();
+      },
+      () => {
+        // A newer link read meanwhile keeps its place.
+        pendingChallenge ??= challenge;
+        if (lastChallengeCode === read) lastChallengeCode = null;
+        badges = Array.from(new Set<TabId>([...badges, 'watch']));
+        // As the first screen, the tab that says so and offers to ask again is what the page shows.
+        onShown?.();
+        return () => beginChallenge('next');
+      },
+    );
     publish();
   }
 
@@ -2700,7 +2743,7 @@ export function createApp(deps: AppDeps): App {
     if (destroyed || hidden) return;
     hidden = true;
     hiddenAt = realNow();
-    if (!ready) unseenSince = timers.now();
+    if (!ready) unseenSince ??= timers.now();
     session.visibleMs += Math.max(0, timers.now() - session.visibleSince);
     commitPlayTime();
     if (ready) {

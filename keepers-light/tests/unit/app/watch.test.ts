@@ -281,6 +281,29 @@ describe('the way to mend a resting streak', () => {
   it('pins the words', () => {
     expect(CAPTIONS.mendHere).toBe('Light this island and your streak carries on.');
   });
+
+  // Review finding fixcheck-last F4 (mutant 4e): any lit Night Watch island mends the streak, a
+  // friend's island too, so it says so as the player's own board does.
+  it("a friend's island says it as well, and lit, it mends the streak", async () => {
+    const world = createWorld({ seed: streak(5, 5) });
+    world.answer('dismiss');
+    world.platform.launch = { ...world.platform.launch, watchCode: 'zz-3-x-s' };
+    world.app.linkChanged();
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    world.answer('primary');
+    expect(world.state().header.subtitle).toBe("A friend's challenge");
+    expect(world.state().play.caption).toMatchObject(mendWords);
+
+    world.view.step(0);
+    expect(world.state().play.caption.text).toBe('');
+    world.press('undo');
+    expect(world.state().play.caption).toMatchObject(mendWords);
+
+    world.view.light();
+    expect(world.save.streak).toMatchObject({ current: 5, broken: null });
+    expect(world.analytics.last('streak_repair')).toEqual({ choice: 'mended', previous: 5 });
+  });
 });
 
 describe('Night Watch', () => {
@@ -349,6 +372,21 @@ describe('Night Watch', () => {
     expect(world.state().header.subtitle).toBe('Night Watch · watch 2');
     expect(world.view.board.entrance).toBe('next');
     expect(world.state().sheet).toBeNull();
+  });
+
+  // Review finding fixcheck-last F4 (mutant 7b8): the skip is written only once the next board has
+  // arrived, so the event, sent before, counts one further than the save then does.
+  it('after a Skip, night_watch_start carries the number of the board that arrived', async () => {
+    const world = await openWatch();
+    world.press('skip_watch');
+    await world.settle();
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 2');
+    expect(world.analytics.last('night_watch_start')).toEqual({ source: 'next', level: 2 });
+
+    world.press('skip_watch');
+    await world.settle();
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 3');
+    expect(world.analytics.of('night_watch_start').map((props) => props.level)).toEqual([1, 2, 3]);
   });
 
   it('keeps an unfinished board across tabs and reloads', async () => {
@@ -1021,5 +1059,121 @@ describe('a Night Watch board that could not be made', () => {
     world.press('next_watch');
     await world.settle();
     expect(world.view.shown).toBe('board');
+  });
+
+  /**
+   * Review finding fixcheck-last F3: a friend's island refused while the player's own board was on
+   * the table could not be asked for again (the link counted as read, the challenge was taken off
+   * the waiting list), and it counted as a start of Night Watch though it never arrived. It goes
+   * back to waiting in Night Watch, as it was before it was opened.
+   */
+  describe("a friend's island", () => {
+    const code = 'zz-3-x-s';
+    const follow = (world: World, watchCode: string | null = code): void => {
+      world.platform.launch = { ...world.platform.launch, watchCode };
+      world.app.linkChanged();
+    };
+    const friendStarts = (world: World): number =>
+      world.analytics.of('night_watch_start').filter((props) => props.source === 'challenge_link').length;
+    const friendAsked = (world: World): number => world.levels.requested.filter((key) => key.index === 3).length;
+
+    it('refused over the own board: the board stays, and following the same link again brings the island', async () => {
+      const world = await openWatch();
+      const own = world.view.board.run.level.id;
+      world.levels.failures = 1;
+      follow(world);
+      await world.settle();
+
+      expect(errors(world)).toHaveLength(1);
+      expect(world.state().toast?.text).toBe(TOASTS.watchUnprepared);
+      expect(world.view.board.run.level.id).toBe(own);
+      expect(world.state().play.controls.map((control) => control.id)).toEqual(['undo', 'restart', 'hint', 'skip_watch']);
+      expect(world.state().badges).toEqual(['watch']);
+      expect(friendStarts(world)).toBe(0);
+
+      // The address is cleared and the same link followed again.
+      follow(world, null);
+      follow(world);
+      await world.settle();
+      expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+      expect(world.view.board.run.level.id).toBe(`watch-${code}`);
+      expect(world.state().badges).toEqual([]);
+      expect(friendAsked(world)).toBe(2);
+      expect(world.analytics.of('night_watch_start').filter((props) => props.source === 'challenge_link')).toEqual([
+        { source: 'challenge_link', level: 4 },
+      ]);
+      expect(errors(world)).toHaveLength(1);
+    });
+
+    it('refused over the own board: the Night Watch tab offers it again, as it did when it was waiting', async () => {
+      const world = await openWatch();
+      world.levels.failures = 1;
+      follow(world);
+      await world.settle();
+      expect(world.state().badges).toEqual(['watch']);
+
+      world.dispatch({ type: 'tab', tab: 'watch' });
+      await world.settle();
+      expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+      expect(world.view.board.run.level.id).toBe(`watch-${code}`);
+      expect(friendStarts(world)).toBe(1);
+    });
+
+    it('waiting, then refused when its tab is tapped: the tab offers to ask again, and that brings it', async () => {
+      const world = createWorld({ seed: veteran });
+      follow(world);
+      expect(world.state().badges).toEqual(['watch']);
+      world.levels.failures = 1;
+      world.dispatch({ type: 'tab', tab: 'watch' });
+      await world.settle();
+
+      expect(world.state().play.caption).toMatchObject({ text: 'This island could not be prepared.' });
+      expect(world.state().play.controls.map((control) => [control.id, control.label])).toEqual([['next_watch', 'Try once more']]);
+      expect(friendStarts(world)).toBe(0);
+
+      world.press('next_watch');
+      await world.settle();
+      expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+      expect(world.state().badges).toEqual([]);
+      expect(friendStarts(world)).toBe(1);
+      expect(friendAsked(world)).toBe(2);
+    });
+
+    it('refused after the player went to another tab: it waits in Night Watch with its badge', async () => {
+      const world = await openWatch();
+      world.view.step(0);
+      follow(world);
+      expect(world.state().toast?.text).toBe(TOASTS.challengeWaiting);
+      world.dispatch({ type: 'toast_dismiss' });
+      world.levels.failures = 1;
+      // Tapped, and left before the island could be made.
+      world.dispatch({ type: 'tab', tab: 'watch' });
+      world.dispatch({ type: 'tab', tab: 'journal' });
+      await world.settle();
+      expect(errors(world)).toHaveLength(1);
+      expect(world.state().badges).toEqual(['watch']);
+      // Nothing is said on a tab the island has nothing to do with.
+      expect(world.state().toast).toBeNull();
+
+      world.dispatch({ type: 'tab', tab: 'watch' });
+      await world.settle();
+      expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+      expect(friendStarts(world)).toBe(1);
+    });
+
+    it('refused as the first screen: the page is ready, with the offer to ask again, and nothing is counted until it arrives', async () => {
+      const world = createWorld({ seed: veteran, launch: { watchCode: code }, prepare: (fakes) => (fakes.levels.failures = 1) });
+      await world.settle();
+      expect(world.state().ready).toBe(true);
+      expect(world.state().tab).toBe('watch');
+      expect(world.state().play.controls.map((control) => [control.id, control.label])).toEqual([['next_watch', 'Try once more']]);
+      expect(world.analytics.names().filter((name) => name !== 'error')).toEqual(['load_time', 'session_start']);
+
+      world.press('next_watch');
+      await world.settle();
+      expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+      expect(world.analytics.names().filter((name) => name !== 'error')).toEqual(['load_time', 'session_start', 'night_watch_start']);
+      expect(world.analytics.last('night_watch_start')).toEqual({ source: 'challenge_link', level: 4 });
+    });
   });
 });

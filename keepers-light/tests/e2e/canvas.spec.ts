@@ -1,5 +1,6 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { SPARE_ATLASES } from '../../src/game/board/atlas';
+import { keepDrawingBuffer } from './helpers/canvas';
 import { expect, test } from './helpers/fixtures';
 import {
   boardShown,
@@ -86,17 +87,6 @@ for (const webgl of [false, true]) {
     await page.waitForTimeout(1500);
     const later = await seaAboveBoard(page);
     expect(first.equals(later), webgl ? 'the swell moves the sea' : 'the sea is still').toBe(!webgl);
-  });
-}
-
-/** WebGL keeps each frame's picture until the next one, so the page can read the canvas between frames. */
-async function keepDrawingBuffer(context: BrowserContext): Promise<void> {
-  await context.addInitScript(() => {
-    const real = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function getContext(this: HTMLCanvasElement, type: string, options?: object) {
-      const kept = /^(webgl|webgl2|experimental-webgl)$/.test(type) ? { ...options, preserveDrawingBuffer: true } : options;
-      return Reflect.apply(real, this, [type, kept]);
-    } as typeof HTMLCanvasElement.prototype.getContext;
   });
 }
 

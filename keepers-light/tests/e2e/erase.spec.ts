@@ -42,7 +42,8 @@ test('Erase progress keeps the settings, reloads once, and a new first night beg
   expect(loads.count).toBe(1);
 
   const now = await snapshot(page);
-  expect(now).toMatchObject({ bare: true, tab: 'tonight' });
+  // A bare first night is its own word that progress was erased: no toast says it again.
+  expect(now).toMatchObject({ bare: true, tab: 'tonight', toast: null });
   expect(now.level?.id).toBe('ftue-1');
   const after = await save(page);
   expect(after.settings).toEqual(settings);

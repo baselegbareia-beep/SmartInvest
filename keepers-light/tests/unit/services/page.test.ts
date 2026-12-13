@@ -190,25 +190,42 @@ const PAGE_URL = 'https://play.example/games/keepers-light/index.html?e2e=1#nigh
 /** The directory of PAGE_URL: a file of the game lives under it. */
 const HOME = 'https://play.example/games/keepers-light/';
 
+/** The window as far as the script writes to it: what it leaves for the game. */
+interface FakeWindow {
+  klTakeVisibility?: () => unknown;
+}
+
 /**
  * Runs the page's own script, as written in index.html, against a stand-in for the window and
  * the document. `parsed: false` is the moment a file in the head fails: there is no body yet.
  * `observer: false` is a browser without MutationObserver. `domException`, when given, stands in
  * for the global DOMException (left out: the real one): an old browser has none, or an object.
+ * `visibility` is the state the page opens in (default visible); `performance`, when given,
+ * stands in for the global one (left out: a clock that `show()` moves): an old browser has none.
  */
-function servedPage(options: { parsed?: boolean; url?: string; observer?: boolean; domException?: unknown } = {}) {
+function servedPage(
+  options: { parsed?: boolean; url?: string; observer?: boolean; domException?: unknown; visibility?: string; performance?: unknown } = {},
+) {
   const body = element('BODY');
   const app = body.appendChild(element('DIV', { id: 'app' }));
   const onWindow: Listener[] = [];
   const onDocument: Listener[] = [];
   const watchers: Watcher[] = [];
+  const win: FakeWindow = {};
+  let pageMs = 0;
+  const performance = 'performance' in options ? options.performance : { now: (): number => pageMs };
   const document = {
     URL: options.url ?? PAGE_URL,
     body: options.parsed === false ? null : (body as FakeElement | null),
+    visibilityState: options.visibility ?? 'visible',
     getElementById: (id: string): FakeElement | null => (document.body ? byId(document.body, id) : null),
     createElement: (tag: string): FakeElement => element(tag.toUpperCase()),
     addEventListener: (type: string, handler: Listener['handler'], capture?: unknown): void => {
       onDocument.push({ type, handler, capture });
+    },
+    removeEventListener: (type: string, handler: Listener['handler']): void => {
+      const at = onDocument.findIndex((listener) => listener.type === type && listener.handler === handler);
+      if (at >= 0) onDocument.splice(at, 1);
     },
     /** The old way to make an event, which is all a browser without modules is sure to have. */
     createEvent: (kind: string): PageEvent => {
@@ -243,13 +260,22 @@ function servedPage(options: { parsed?: boolean; url?: string; observer?: boolea
       if (watcher.connected && watcher.watched.some((entry) => entry.target === target)) watcher.callback();
     }
   };
-  const run = new Function('addEventListener', 'document', 'MutationObserver', 'DOMException', script) as (
+  const run = new Function('addEventListener', 'document', 'MutationObserver', 'DOMException', 'window', 'performance', script) as (
     add: typeof addEventListener,
     doc: typeof document,
     observer: unknown,
     domException: unknown,
+    window: FakeWindow,
+    performance: unknown,
   ) => void;
-  run(addEventListener, document, options.observer === false ? undefined : FakeObserver, 'domException' in options ? options.domException : DOMException);
+  run(
+    addEventListener,
+    document,
+    options.observer === false ? undefined : FakeObserver,
+    'domException' in options ? options.domException : DOMException,
+    win,
+    performance,
+  );
 
   return {
     app,
@@ -257,6 +283,13 @@ function servedPage(options: { parsed?: boolean; url?: string; observer?: boolea
     onWindow,
     onDocument,
     watchers,
+    window: win,
+    /** The page is shown or hidden `atMs` after it opened: the browser fires `visibilitychange` at the document. */
+    show(state: string, atMs: number): void {
+      pageMs = atMs;
+      document.visibilityState = state;
+      for (const listener of onDocument.slice()) if (listener.type === 'visibilitychange') listener.handler({ target: document });
+    },
     /** A file could not be loaded: the browser fires `error` at the element, seen by the window in the capture phase. */
     fail(target: unknown): void {
       send('error', { target });
@@ -286,7 +319,9 @@ function servedPage(options: { parsed?: boolean; url?: string; observer?: boolea
     },
     finishParsing(): void {
       document.body = body;
-      for (const listener of onDocument.splice(0)) if (listener.type === 'DOMContentLoaded') listener.handler({ target: document });
+      const waiting = onDocument.filter((listener) => listener.type === 'DOMContentLoaded');
+      for (const listener of waiting) onDocument.splice(onDocument.indexOf(listener), 1);
+      for (const listener of waiting) listener.handler({ target: document });
     },
     notes: (): FakeElement[] => body.children.filter((child) => child.id === 'kl-failed'),
   };
@@ -308,9 +343,10 @@ describe('the note the page shows when a file of the game cannot be loaded', () 
       ['unhandledrejection', undefined],
       ['kl-too-old', undefined],
     ]);
-    expect(served.onDocument).toEqual([]);
+    // On the document only the note of the page's visibility, which the game takes over as it starts.
+    expect(served.onDocument.map((listener) => listener.type)).toEqual(['visibilitychange']);
     expect(served.notes()).toEqual([]);
-    // Nothing watches the page while there is no note: a normal start costs three listeners.
+    // Nothing watches the page while there is no note: a normal start costs four listeners.
     expect(served.watchers).toEqual([]);
   });
 
@@ -401,7 +437,7 @@ describe('the note the page shows when a file of the game cannot be loaded', () 
     served.fail(element('LINK', { rel: 'stylesheet', href: './assets/index.css' }));
     served.fail(ownScript());
     expect(served.notes()).toEqual([]);
-    expect(served.onDocument.map((listener) => listener.type)).toEqual(['DOMContentLoaded', 'DOMContentLoaded']);
+    expect(served.onDocument.map((listener) => listener.type)).toEqual(['visibilitychange', 'DOMContentLoaded', 'DOMContentLoaded']);
 
     served.finishParsing();
     expect(served.notes()).toHaveLength(1);
@@ -827,10 +863,77 @@ describe('the note goes by itself when the game starts after all (quality-3)', (
   it('a start that goes well never has a note, and nothing watches it', () => {
     const served = servedPage();
     served.mount();
+    served.window.klTakeVisibility?.();
     served.mount();
     expect(served.notes()).toEqual([]);
     expect(served.watchers).toEqual([]);
     expect(served.onDocument).toEqual([]);
+  });
+});
+
+/**
+ * Review finding fixcheck-last F1 (results/review-fixcheck-last.md): the game hears of visibility
+ * only once its files have arrived and run, so a page opened in the background on a slow line
+ * counted the wait before that as loading time. The page's own script notes the page's visibility
+ * from its first moment until the game takes the record over (src/main.ts, unseenBefore).
+ */
+describe("the page's note of when it was hidden, before the game can listen (fixcheck-last F1)", () => {
+  it('notes the state the page opened in at time 0, and every change after it with its time on the page clock', () => {
+    const served = servedPage({ visibility: 'hidden' });
+    served.show('visible', 7_000);
+    served.show('hidden', 9_500);
+    served.show('visible', 9_800);
+    expect(served.window.klTakeVisibility?.()).toEqual([
+      [0, 'hidden'],
+      [7_000, 'visible'],
+      [9_500, 'hidden'],
+      [9_800, 'visible'],
+    ]);
+  });
+
+  it('a page opened in front and never hidden has one note', () => {
+    expect(servedPage().window.klTakeVisibility?.()).toEqual([[0, 'visible']]);
+  });
+
+  it('stops noting once the game has taken the record over: from then on the game listens itself', () => {
+    const served = servedPage({ visibility: 'hidden' });
+    served.show('visible', 2_000);
+    const record = served.window.klTakeVisibility?.();
+    expect(served.onDocument).toEqual([]);
+    served.show('hidden', 5_000);
+    expect(record).toEqual([
+      [0, 'hidden'],
+      [2_000, 'visible'],
+    ]);
+  });
+
+  it('keeps noting while the game has not started, whatever else goes wrong', () => {
+    const served = servedPage({ parsed: false, visibility: 'hidden' });
+    served.fail(ownScript());
+    served.finishParsing();
+    served.show('visible', 3_000);
+    expect(served.notes()).toHaveLength(1);
+    expect(served.window.klTakeVisibility?.()).toEqual([
+      [0, 'hidden'],
+      [3_000, 'visible'],
+    ]);
+  });
+
+  it('a browser without a page clock notes nothing and leaves nothing to take: the game counts from its own start', () => {
+    for (const missing of [undefined, null, {}, { now: 5 }]) {
+      const served = servedPage({ performance: missing });
+      expect(served.window.klTakeVisibility).toBeUndefined();
+      expect(served.onDocument).toEqual([]);
+      // The note of a failed start is not affected.
+      served.fail(ownScript());
+      expect(served.notes()).toHaveLength(1);
+    }
+  });
+
+  it('is the one thing the script leaves on the window, under the name the game asks for', () => {
+    const served = servedPage();
+    expect(Object.keys(served.window)).toEqual(['klTakeVisibility']);
+    expect(readFileSync('src/main.ts', 'utf8')).toContain("typeof window.klTakeVisibility === 'function' ? window.klTakeVisibility() : null");
   });
 });
 

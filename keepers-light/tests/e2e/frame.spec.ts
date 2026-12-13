@@ -1,10 +1,9 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Frame, Page } from '@playwright/test';
 import { SHARE } from '../../src/content/strings';
 import { encodeWatchCode } from '../../src/core/watchCode';
-import { ADDRESS, PORTS } from './helpers/addresses';
 import { expect, test } from './helpers/fixtures';
+import { openFrame } from './helpers/frame';
 import {
   answerSheet,
   boardShown,
@@ -14,7 +13,6 @@ import {
   passFirstNight,
   pinNight,
   pressControl,
-  ready,
   sheet,
   sheetShown,
   snapshot,
@@ -41,23 +39,6 @@ test.use({ serviceWorkers: 'allow' });
 test.beforeEach(async ({ context }) => {
   await pinNight(context, NIGHT);
 });
-
-/** Opens the page that embeds the preview and returns the game's frame once its first board takes input. */
-async function openFrame(page: Page, hash?: string): Promise<Frame> {
-  await page.goto(hash === undefined ? ADDRESS.frame : `${ADDRESS.frame}?hash=${hash}`);
-  let frame: Frame | undefined;
-  await expect
-    .poll(() => {
-      frame = page.frames().find((one) => {
-        const url = new URL(one.url());
-        return url.port === String(PORTS.preview) && url.pathname === '/index.html';
-      });
-      return frame !== undefined;
-    })
-    .toBe(true);
-  await ready(frame!);
-  return frame!;
-}
 
 test('the built preview asks for nothing outside and registers no service worker', () => {
   expect(existsSync(join(BUILD, 'sw.js'))).toBe(false);

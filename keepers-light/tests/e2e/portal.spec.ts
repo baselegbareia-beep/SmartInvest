@@ -123,10 +123,13 @@ test("the privacy text names the portal, and every share carries the portal's in
   await passFirstNight(page);
 
   await openTab(page, 'more');
+  // Beside the portal's own code the game speaks for itself only.
   const privacy = await page.evaluate(() => window.__kl!.state().more.privacy);
-  expect(privacy).toContain(MORE.privacyPortal);
-  expect(privacy).toContain(MORE.privacyNothingSentByGame);
-  await expect(page.locator('.more')).toContainText(MORE.privacyPortal);
+  expect(privacy.slice(0, 3)).toEqual([MORE.privacyDevicePortal, MORE.privacyNothingSentByGame, MORE.privacyPortal]);
+  expect(privacy).not.toContain(MORE.privacyDevice);
+  expect(privacy).not.toContain(MORE.privacyNothingSent);
+  const shown = await page.locator('section[aria-labelledby="kl-more-privacy"] .prose p').allTextContents();
+  expect(shown).toEqual(privacy);
 
   // Tonight's result.
   await openTab(page, 'tonight');

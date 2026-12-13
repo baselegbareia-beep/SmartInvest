@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { unseenBefore } from '../../../src/app/entry';
 import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { PLANNED_EVENTS, type EventName } from '../../../src/contracts/events';
 import type { SaveData } from '../../../src/contracts/save';
@@ -286,6 +287,68 @@ describe('the load time and the first night\'s times of a page that waited unsee
     world.advance(600);
     world.view.step(1);
     expect(world.analytics.last('ftue_step_2')).toEqual({ t_ms: 1_020 });
+  });
+
+  // The game's files take a while to arrive, and only then does the controller hear of
+  // visibility: what the page's own script saw before that (index.html) comes in AppDeps.unseen,
+  // summed up from its record as src/main.ts does.
+  it('a page hidden from its first moment, the controller made at 3 s and the page shown at 7 s, counts from 7 s', () => {
+    const world = createWorld({
+      pageMs: 3_000,
+      unseen: unseenBefore([[0, 'hidden']], 3_000, true),
+      startHidden: true,
+      viewReady: false,
+    });
+    world.advance(4_000);
+    world.app.pageVisible();
+    world.advance(500);
+    world.view.emit('ready', undefined);
+    expect(world.analytics.last('load_time')?.ms).toBe(500);
+    expect(world.analytics.last('ftue_step_1')).toEqual({ t_ms: 500 });
+
+    world.advance(1_000);
+    world.view.step(1);
+    expect(world.analytics.last('ftue_step_2')).toEqual({ t_ms: 1_500 });
+    world.view.step(2);
+    world.view.celebrate();
+    expect(world.analytics.last('ftue_step_3')).toEqual({ t_ms: 1_500 });
+  });
+
+  it('a page hidden from its first moment until after the board was ready loads in no time', () => {
+    const world = createWorld({
+      pageMs: 3_000,
+      unseen: unseenBefore([[0, 'hidden']], 3_000, true),
+      startHidden: true,
+      viewReady: false,
+    });
+    world.advance(3_000);
+    world.view.emit('ready', undefined);
+    expect(world.analytics.last('load_time')?.ms).toBe(0);
+    expect(world.analytics.last('ftue_step_1')).toEqual({ t_ms: 0 });
+  });
+
+  it('a hidden stretch over before the controller was made is left out as well', () => {
+    const world = createWorld({
+      pageMs: 3_000,
+      unseen: unseenBefore([[0, 'visible'], [500, 'hidden'], [2_500, 'visible']], 3_000, false),
+      viewReady: false,
+    });
+    world.advance(400);
+    world.app.pageHidden();
+    world.advance(1_000);
+    world.app.pageVisible();
+    world.advance(100);
+    world.view.emit('ready', undefined);
+    // 4.5 s since the page opened, less the 2 s and the 1 s it spent hidden.
+    expect(world.analytics.last('load_time')?.ms).toBe(1_500);
+  });
+
+  it('a page never hidden counts from its first moment, as before', () => {
+    const world = createWorld({ pageMs: 3_000, unseen: unseenBefore([[0, 'visible']], 3_000, false), viewReady: false });
+    world.advance(420);
+    world.view.emit('ready', undefined);
+    expect(world.analytics.last('load_time')?.ms).toBe(3_420);
+    expect(world.analytics.last('ftue_step_1')).toEqual({ t_ms: 3_420 });
   });
 
   it('hidden only after the first board was ready: nothing is left out', () => {

@@ -249,6 +249,71 @@ describe('lighting the daily puzzle', () => {
     expect(said().sheet).toContain('in 11 h 58 min.');
   });
 
+  /**
+   * Review finding fixcheck-last F2: left open past 00:00 UTC, the sheet and the tab both counted
+   * to the midnight after now and said the next puzzle was 24 h away, though it was already
+   * waiting under the sheet. Both count to the night after the lit board's night.
+   */
+  describe('left open across 00:00 UTC', () => {
+    const MINUTE = 60_000;
+
+    /** The sheet's line and the tab's note now; the interface reads the real clock, without the debug offset. */
+    function said(world: World): { sheet: string; tab: string } {
+      const done = world.state().play.done;
+      if (!done) throw new Error('Tonight shows no done note');
+      const realNow = world.clock.now() - world.clock.dayOffset() * MS_PER_DAY;
+      return { sheet: world.sheet('daily_done').closing, tab: nextPuzzleText(done.nextAtMs, realNow) };
+    }
+
+    /** The sheet says what the tab says: the same time left, or both that the next puzzle is ready. */
+    function agree(world: World, night: number): void {
+      const { sheet, tab } = said(world);
+      if (tab === 'The next puzzle is ready') expect(sheet).toBe(DAILY_DONE.closingReady(night));
+      else expect(sheet).toBe(DAILY_DONE.closing(tab.replace(/^Next puzzle /, '')));
+      expect(`${sheet} ${tab}`).not.toContain('24 h');
+    }
+
+    /** Light the board of `night` at 23:55:20 real time and leave its sheet open past midnight. */
+    function acrossMidnight(dayOffset: number): void {
+      const night = TONIGHT + dayOffset;
+      const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 5 * MINUTE + 20_000, dayOffset });
+      world.view.light();
+      expect(said(world)).toEqual({
+        sheet: "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 5 min.",
+        tab: 'Next puzzle in 5 min',
+      });
+      // Every quarter minute up to midnight and two minutes past it.
+      for (let step = 0; step < 4 * 7; step++) {
+        world.advance(MINUTE / 4);
+        agree(world, night);
+      }
+      expect(said(world)).toEqual({ sheet: `That was the whole of night ${night}'s puzzle. The next one is ready.`, tab: 'The next puzzle is ready' });
+
+      // Closed, the night that has begun brings its own board.
+      world.answer('primary');
+      expect(world.state().sheet).toBeNull();
+      expect(world.state().play.done).toBeNull();
+      expect(world.state().header.subtitle).toContain(`Night ${night + 1}`);
+    }
+
+    it('the sheet and the Tonight tab agree at every minute, and past midnight both say the next puzzle is ready', () => {
+      acrossMidnight(0);
+    });
+
+    it('the same with the debug clock days ahead: the time left is real time, to the night after the lit one', () => {
+      acrossMidnight(3);
+    });
+
+    it('the exact moment of midnight is ready, a tick before it is the last minute', () => {
+      const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 30_000 });
+      world.view.light();
+      world.advance(30_000 - 250);
+      expect(said(world)).toEqual({ sheet: "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 1 min.", tab: 'Next puzzle in 1 min' });
+      world.advance(250);
+      expect(said(world)).toEqual({ sheet: DAILY_DONE.closingReady(TONIGHT), tab: 'The next puzzle is ready' });
+    });
+  });
+
   it('the summary and the streak line follow how the night went', () => {
     const world = start(regular(6));
     world.view.play(POND_STUCK);

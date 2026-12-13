@@ -4,7 +4,24 @@ import { liveStep, spokenIn } from './lib/announce';
 import { fitToText, focusableIn, trapTab, watchHalfVisible } from './lib/dom';
 import { stepHouse } from './lib/format';
 import { createStepRunner, systemReducesMotion } from './lib/guard';
-import { coveredFoot, NOTICE_ROOM, noticeStays, STAGE_TOP, TOAST_CLEAR, TOAST_TOP, topWithin } from './lib/notice';
+import {
+  besideClose,
+  coveredFoot,
+  fitsUnderHead,
+  laidOutBox,
+  NOTICE_ROOM,
+  noticeStays,
+  playToastSpot,
+  roomUnderToast,
+  sheetToastSpot,
+  sheetToastTop,
+  STAGE_TOP,
+  TOAST_CLEAR,
+  TOAST_TOP,
+  toastSpotStyle,
+  topWithin,
+} from './lib/notice';
+import type { Box, ToastSpot } from './lib/notice';
 import { popoverAfterState, popoverAfterTap } from './lib/popover';
 import { discoveryReadId, pageReadId, Stopwatch, VisitLog } from './lib/reading';
 import type { ReadReport } from './lib/reading';
@@ -118,6 +135,8 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   let noticeRoom = 0;
   /** Where the stage began below the top of the layer when last measured, in px (-1: not yet). */
   let stageTop = -1;
+  /** The place the toast row was last given beyond its class (see ToastSpot). */
+  let toastSpot: ToastSpot = {};
   let doneTimer = 0;
   let eraseArmedAt = 0;
 
@@ -545,6 +564,95 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     shell.el.style.setProperty(STAGE_TOP, `${top}px`);
   };
 
+  const setToastSpot = (spot: ToastSpot): void => {
+    const before = new Map(toastSpotStyle(toastSpot));
+    for (const [property, value] of toastSpotStyle(spot)) {
+      if (before.get(property) === value) continue;
+      if (value === null) shell.el.style.removeProperty(property);
+      else shell.el.style.setProperty(property, value);
+    }
+    toastSpot = spot;
+  };
+
+  /** An element's box as laid out, in the px of the layer the toast is drawn in (see laidOutBox). */
+  const inLayer = (element: HTMLElement): Box | null => {
+    const parentOf = (node: HTMLElement): HTMLElement | null => (node.offsetParent instanceof HTMLElement ? node.offsetParent : null);
+    const box = laidOutBox(element, shell.el, parentOf);
+    const layer = laidOutBox(shell.layer, shell.el, parentOf);
+    if (box === null || layer === null) return null;
+    return { left: box.left - layer.left, right: box.right - layer.left, top: box.top - layer.top, bottom: box.bottom - layer.top };
+  };
+
+  /**
+   * While a sheet is open: where the toast rests at the top, and whether the sheet's head reaches
+   * into that place (sheetToastSpot). Read from the layout, not from the boxes on screen, which
+   * an opening sheet's rise still moves.
+   */
+  const spotOverSheet = (row: HTMLElement): ToastSpot => {
+    const sheet = shell.layer.querySelector<HTMLElement>('.sheet-layer:not(.is-leaving) .sheet');
+    const head = sheet?.querySelector<HTMLElement>('.sheet__head') ?? null;
+    const close = sheet?.querySelector<HTMLElement>('.sheet__close') ?? null;
+    const body = sheet?.querySelector<HTMLElement>('.sheet__body') ?? null;
+    if (head === null || close === null) return {};
+    // Where it rests unmoved, and the body as it is without room.
+    setToastSpot({});
+    const place = inLayer(row);
+    const headBox = inLayer(head);
+    const closeBox = inLayer(close);
+    const bodyBox = body === null ? null : inLayer(body);
+    if (place === null || headBox === null || closeBox === null) return {};
+    const width = shell.layer.clientWidth;
+    const spot = sheetToastSpot(width, place, headBox, closeBox, bodyBox);
+    if (spot.top === undefined || body === null || bodyBox === null) return spot;
+    // Under the head the toast is as wide as the body, and may fold over more lines.
+    setToastSpot(spot);
+    const height = row.offsetHeight;
+    if (!fitsUnderHead(spot.top, height, bodyBox)) return besideClose(width, closeBox);
+    // Each control's place in the body's content, as the body is scrolled to its top: the same
+    // within the sheet, whether it is rising or not.
+    const bodyRect = body.getBoundingClientRect();
+    const tops = focusableIn(body).map((control) => bodyBox.top + control.getBoundingClientRect().top - bodyRect.top + body.scrollTop);
+    const room = roomUnderToast(spot.top + height, tops);
+    if (room === 0) return spot;
+    // The room makes the sheet taller, up to its full height, and so raises its head: the toast
+    // goes up with it, and so does what lies under it, so the room is still enough.
+    setToastSpot({ ...spot, room });
+    const raised = inLayer(head);
+    return { ...spot, room, top: raised === null ? spot.top : sheetToastTop(raised) };
+  };
+
+  /** On a play tab: where the toast rests over the caption, or beside the board (playToastSpot). */
+  const spotOnPlayTab = (row: HTMLElement): ToastSpot => {
+    const controls = shell.below.querySelector<HTMLElement>('.controls');
+    if (controls === null) return {};
+    // Measured at the width it has by default.
+    if (toastSpot.width !== undefined) setToastSpot({});
+    const layer = inLayer(shell.layer);
+    const header = inLayer(shell.header);
+    const stage = inLayer(shell.stage);
+    const controlsBox = inLayer(controls);
+    if (layer === null || header === null || stage === null || controlsBox === null) return {};
+    const hud = shell.hud.offsetHeight > 0 ? inLayer(shell.hud) : null;
+    return playToastSpot({ layer, header, stage, hud, controls: controlsBox }, row.offsetHeight, row.classList.contains(TOAST_CLEAR));
+  };
+
+  /**
+   * The toast's place beyond its class (ToastSpot), measured as drawn whenever a toast is shown:
+   * over an open sheet, and on the play tabs. While a sheet leaves, its body keeps the room it was
+   * given, so that what it shows does not jump as it fades.
+   */
+  const syncToastSpot = (): void => {
+    const row = shell.layer.querySelector<HTMLElement>('.toasts');
+    if (row !== null && state.toast !== null && row.classList.contains(TOAST_TOP)) {
+      setToastSpot(spotOverSheet(row));
+      return;
+    }
+    const onPlayTab = state.tab === 'tonight' || state.tab === 'watch';
+    const spot = row !== null && state.toast !== null && onPlayTab ? spotOnPlayTab(row) : {};
+    const leaving = shell.layer.querySelector('.sheet-layer.is-leaving') !== null;
+    setToastSpot(leaving && toastSpot.room !== undefined ? { ...spot, room: toastSpot.room } : spot);
+  };
+
   /** Bring the live region in line with the state just drawn. */
   const announce = (s: AppState): void => {
     const change = liveStep(drawn, s);
@@ -603,12 +711,15 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     if (s.tab === 'more') step('more', () => render(moreView(s, local, on), shell.more));
     step('tabs', () => render(tabsView(s, on), shell.tabs));
     step('layer', () => render(layerView(s, s.sheet ?? shownSheet, local, on), shell.layer));
-    step('notice room', syncNoticeRoom);
-    step('stage top', syncStageTop);
+    // The share text first: it sets the height of the share sheet's body, where the toast may rest.
     step('share text', () => {
       const shareText = shell.layer.querySelector<HTMLTextAreaElement>('[data-share-text]');
       if (shareText !== null) fitToText(shareText);
     });
+    // Then the toast's place, before the room under a notice that stays is measured from it.
+    step('toast spot', syncToastSpot);
+    step('notice room', syncNoticeRoom);
+    step('stage top', syncStageTop);
     if (sheetScroll !== null) {
       const top = sheetScroll;
       // Asked for once: a scroll that fails is not tried again at every draw.
@@ -672,12 +783,12 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     }
   };
   /**
-   * The share sheet's text was fitted to the width it had, and a notice that stays and the stage
-   * under a lit board's toast were measured at the width they had: a turned phone or a resized
-   * window needs them done again.
+   * The share sheet's text was fitted to the width it had, and the toast's place, a notice that
+   * stays and the stage under a lit board's toast were measured at the width they had: a turned
+   * phone or a resized window needs them done again.
    */
   const onResize = (): void => {
-    if (state.sheet?.kind === 'share' || noticeStays(state.toast) || state.play.result !== null) schedule();
+    if (state.sheet?.kind === 'share' || state.toast !== null || state.play.result !== null) schedule();
   };
   const onVisibility = (): void => setPageVisible(document.visibilityState !== 'hidden');
   const onPageHide = (): void => setPageVisible(false);

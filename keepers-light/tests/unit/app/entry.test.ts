@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { FAILURE_NOTE_STYLE, failureText, shortcutFor } from '../../../src/app/entry';
+import { FAILURE_NOTE_STYLE, failureText, shortcutFor, unseenBefore } from '../../../src/app/entry';
 import { BOOT } from '../../../src/content/strings';
 
 /** src/main.ts runs the game when it is imported, so what it does with these is checked in its text. */
@@ -22,6 +22,63 @@ describe('the keyboard shortcuts (quality-5)', () => {
   it('the page asks it, and never reads the key of an event itself', () => {
     expect(main).toContain('const shortcut = shortcutFor(event.key);');
     expect(main).not.toMatch(/event\.key\.toLowerCase\(\)/);
+  });
+});
+
+/** The page's record of [time, state] pairs (index.html) summed up for the controller (AppDeps.unseen). */
+describe('the time a page spent hidden before the game started (fixcheck-last F1)', () => {
+  it('a page hidden from its first moment and still hidden: the stretch runs from 0', () => {
+    expect(unseenBefore([[0, 'hidden']], 3_000, true)).toEqual({ ms: 0, since: 0 });
+  });
+
+  it('a page never hidden: nothing', () => {
+    expect(unseenBefore([[0, 'visible']], 3_000, false)).toEqual({ ms: 0, since: null });
+  });
+
+  it('every stretch that is over is added up, and only those', () => {
+    const record = [[0, 'visible'], [400, 'hidden'], [1_000, 'visible'], [1_500, 'hidden'], [2_500, 'visible']];
+    expect(unseenBefore(record, 3_000, false)).toEqual({ ms: 1_600, since: null });
+    expect(unseenBefore([...record, [2_800, 'hidden']], 3_000, true)).toEqual({ ms: 1_600, since: 2_800 });
+  });
+
+  it('hidden from the start and shown since: the whole stretch is over', () => {
+    expect(unseenBefore([[0, 'hidden'], [2_200, 'visible']], 3_000, false)).toEqual({ ms: 2_200, since: null });
+  });
+
+  it('the page as it is now wins over a record that missed the last change', () => {
+    // Hidden again after the last note: the stretch began no later than now.
+    expect(unseenBefore([[0, 'visible']], 3_000, true)).toEqual({ ms: 0, since: 3_000 });
+    // In front now though the record ends hidden: that stretch ends now.
+    expect(unseenBefore([[0, 'hidden']], 3_000, false)).toEqual({ ms: 3_000, since: null });
+  });
+
+  it('two hidden notes in a row are one stretch, from the first', () => {
+    expect(unseenBefore([[0, 'hidden'], [800, 'hidden'], [1_200, 'visible']], 3_000, false)).toEqual({ ms: 1_200, since: null });
+  });
+
+  it('a record that is missing or damaged counts for nothing, and never for more than the page has been open', () => {
+    for (const record of [null, undefined, 'hidden', {}, [], [null], [['0', 'hidden']], [[Number.NaN, 'hidden']]]) {
+      expect(unseenBefore(record, 3_000, false)).toEqual({ ms: 0, since: null });
+    }
+    expect(unseenBefore(null, 3_000, true)).toEqual({ ms: 0, since: 3_000 });
+    // Times from the future or out of order are held between the last note and now.
+    expect(unseenBefore([[0, 'visible'], [9_000, 'hidden']], 3_000, true)).toEqual({ ms: 0, since: 3_000 });
+    expect(unseenBefore([[0, 'hidden'], [2_000, 'visible'], [1_000, 'hidden']], 3_000, false)).toEqual({ ms: 3_000, since: null });
+    expect(unseenBefore([[-500, 'hidden'], [1_000, 'visible']], 3_000, false)).toEqual({ ms: 1_000, since: null });
+  });
+
+  it('the page takes the record over on the clock the controller counts with, and says how it starts', () => {
+    const body = /function boot\(\): void \{([\s\S]*?)\n\}/.exec(main)?.[1] ?? '';
+    expect(body).toContain("const hiddenNow = document.visibilityState === 'hidden';");
+    expect(body).toContain("const record = typeof window.klTakeVisibility === 'function' ? window.klTakeVisibility() : null;");
+    expect(body).toContain('unseen: unseenBefore(record, timers.now(), hiddenNow),');
+    expect(body).toContain('if (hiddenNow) app.pageHidden();');
+    // Taken over in the same task in which the game starts listening: no change falls between.
+    const taken = body.indexOf('window.klTakeVisibility()');
+    const listening = body.indexOf("document.addEventListener('visibilitychange'");
+    expect(taken).toBeGreaterThan(0);
+    expect(listening).toBeGreaterThan(taken);
+    expect(body.slice(taken, listening)).not.toMatch(/await|then\(|setTimeout|after\(/);
   });
 });
 

@@ -53,6 +53,7 @@ test('the keyed build says what it sends, and each statistics event carries only
 
   await openTab(page, 'more');
   const text = await privacy(page);
+  expect(text[0]).toBe(MORE.privacyDevice);
   expect(text.some((line) => line.startsWith(MORE.privacyStatistics))).toBe(true);
   expect(text).toEqual(expect.arrayContaining([MORE.privacyAddress, MORE.privacySwitch]));
   expect(text).not.toContain(MORE.privacyOffNow);
@@ -111,8 +112,10 @@ test('the unkeyed build says it sends nothing at all, and sends nothing', async 
   await finishTonightQuietly(page);
   await openTab(page, 'more');
   const text = await privacy(page);
-  expect(text).toContain(MORE.privacyNothingSent);
+  expect(text.slice(0, 2)).toEqual([MORE.privacyDevice, MORE.privacyNothingSent]);
   expect(text.some((line) => line.startsWith(MORE.privacyStatistics))).toBe(false);
+  expect(text).not.toContain(MORE.privacyDevicePortal);
+  expect(text).not.toContain(MORE.privacyPortal);
 });
 
 for (const left of ['off', 'on'] as const) {

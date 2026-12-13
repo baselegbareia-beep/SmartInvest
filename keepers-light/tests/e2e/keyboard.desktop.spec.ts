@@ -3,6 +3,7 @@ import { expect, test } from './helpers/fixtures';
 import {
   answerSheet,
   boardShown,
+  eventsNamed,
   finishTonightQuietly,
   lightNights,
   openGame,
@@ -11,6 +12,7 @@ import {
   pinNight,
   pressControl,
   setDayOffset,
+  settled,
   sheetShown,
   snapshot,
   solveQuietly,
@@ -190,4 +192,52 @@ test('"Read page N" by keyboard leaves the focus on that page of the Journal', a
   await expect
     .poll(() => page.evaluate(() => document.activeElement?.id ?? ''), { message: 'the heading of the page that was asked for has the focus' })
     .toBe(`kl-journal-page-${pageNumber}-label`);
+});
+
+/**
+ * Key events made by a script, as an extension's or an assistive tool's may be: one with no key at
+ * all, and one whose key is a number. Each is sent to `selector` and to whatever has the focus.
+ */
+async function oddKeys(page: Page, selector: string): Promise<void> {
+  await page.evaluate((wanted) => {
+    for (const target of [document.querySelector(wanted)!, document.activeElement ?? document.body]) {
+      target.dispatchEvent(new Event('keydown', { bubbles: true, cancelable: true }));
+      const numbered = new KeyboardEvent('keydown', { bubbles: true, cancelable: true });
+      Object.defineProperty(numbered, 'key', { value: 42 });
+      target.dispatchEvent(numbered);
+    }
+  }, selector);
+  await settled(page);
+}
+
+/** What a key could change: the line, the tab, the sheet and what the board says. */
+async function keyed(page: Page): Promise<{ path: number[]; tab: string; sheet: string | null; caption: string; focus: string }> {
+  const { path, tab, sheet, caption } = await snapshot(page);
+  return { path, tab, sheet, caption, focus: await focused(page) };
+}
+
+test('a key event without a key, or with a key that is not a string, does nothing on the board or in a sheet, and throws nothing', async ({ page, context }) => {
+  await pinNight(context, 3);
+  await openGame(page);
+  await passFirstNight(page);
+  await boardShown(page, 'daily-3');
+  const arrows = await arrowsAlong(page);
+  await page.keyboard.press(arrows[0]!);
+  await expect.poll(() => pathLength(page)).toBe(2);
+
+  const onBoard = await keyed(page);
+  await oddKeys(page, '.kl-stage');
+  expect(await keyed(page), 'on the board').toEqual(onBoard);
+
+  await solveQuietly(page);
+  await sheetShown(page, 'daily_done');
+  await tabTo(page, '.sheet-layer:not(.is-leaving) .sheet__foot [data-action="primary"]');
+  const inSheet = await keyed(page);
+  await oddKeys(page, '.sheet-layer:not(.is-leaving) .sheet');
+  expect(await keyed(page), 'with a sheet open').toEqual(inSheet);
+
+  expect(await eventsNamed(page, 'error')).toEqual([]);
+  // A real key still answers: Escape closes the sheet.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => window.__kl!.state().sheet === null);
 });

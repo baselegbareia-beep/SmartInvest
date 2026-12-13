@@ -1,6 +1,6 @@
 import { createBrowserPort, createTimers } from './app/browserPort';
 import { countSession, createApp } from './app/controller';
-import { FAILURE_NOTE_STYLE, failureText, shortcutFor } from './app/entry';
+import { FAILURE_NOTE_STYLE, failureText, shortcutFor, unseenBefore } from './app/entry';
 import type { TestApi } from './app/ports';
 import { computeHint } from './core/hint';
 import { createLevelSource } from './core/levelSource';
@@ -20,6 +20,11 @@ declare global {
   interface Window {
     /** The test hook (DESIGN.md section 10). Present only in development, debug mode or with `?e2e=1`. */
     __kl?: TestApi;
+    /**
+     * Set by the page's own script (index.html): it hands over the record of the page's visibility
+     * since its first moment and stops noting. Missing where the host refused that script.
+     */
+    klTakeVisibility?: () => unknown;
   }
 }
 
@@ -68,16 +73,23 @@ function boot(): void {
     analyticsEnabled: saves.data.settings.analytics,
   });
   const levels = createLevelSource();
+  const timers = createTimers();
+  // Until here only the page's own script heard whether the page was hidden: on a slow line that
+  // is most of the wait. Its record is taken over (which ends its noting) in the same task in which
+  // the game starts listening below, so no change of visibility falls between the two.
+  const hiddenNow = document.visibilityState === 'hidden';
+  const record = typeof window.klTakeVisibility === 'function' ? window.klTakeVisibility() : null;
   const app = createApp({
     services,
     saves,
     levels,
     computeHint,
     port: createBrowserPort(),
-    timers: createTimers(),
+    timers,
     session,
     assignments,
     erased,
+    unseen: unseenBefore(record, timers.now(), hiddenNow),
   });
 
   const launch = services.platform.launchParams();
@@ -99,7 +111,7 @@ function boot(): void {
   // A page loaded in the background (a link opened in a new tab, a restored window) hears of no
   // change until it is first shown. It is told how it starts, before the canvas does: the time
   // until then is not time on screen, and it reloads if another copy has played meanwhile.
-  if (document.visibilityState === 'hidden') app.pageHidden();
+  if (hiddenNow) app.pageHidden();
   // Another copy of the game on this device (a second tab, the installed app) wrote to storage.
   window.addEventListener('storage', (event) => app.storageChanged(event.key));
   // A challenge link followed while the game is open changes only the fragment: no page load.

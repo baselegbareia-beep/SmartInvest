@@ -4,7 +4,9 @@ import { BOOT } from '../../src/content/strings';
 import { ADDRESS, PORTAL_SDK_HOST, STATISTICS } from './helpers/addresses';
 import { expect, test } from './helpers/fixtures';
 import type { Outside, Problems } from './helpers/fixtures';
+import { gameFrame } from './helpers/frame';
 import { boardShown, finishTonightQuietly, gameUrl, lightBoard, openTab, passFirstNight, pinNight, pressControl, ready, rewriteSave } from './helpers/game';
+import type { Surface } from './helpers/game';
 
 /**
  * Test 30: the note that says the game could not start (`#kl-failed`, put there by the small
@@ -27,6 +29,10 @@ declare global {
   interface Window {
     /** Set by the watcher below: the failure note was in the document at some moment. */
     __e2eFailedSeen?: boolean;
+    /** Set by the double-fault test when the late step of boot() is refused: what was on the page then. */
+    __e2eLateStep?: { drawn: boolean; noteUp: boolean };
+    /** Every error event of the page, in order: its message, and whether the game had started by then. */
+    __e2eErrors?: Array<{ message: string; started: boolean }>;
   }
 }
 
@@ -55,14 +61,6 @@ async function startsQuietly(page: Page, base: string = ADDRESS.web): Promise<vo
   await page.waitForFunction(() => performance.now() > 2000);
   expect(await page.evaluate(() => window.__e2eFailedSeen)).toBe(false);
   await expect(page.locator('#kl-failed')).toHaveCount(0);
-}
-
-/** The text of the too-old note, as the served page holds it. */
-async function tooOldSentence(page: Page): Promise<string> {
-  const html = await (await page.request.get(ADDRESS.web)).text();
-  const match = html.match(/TOO_OLD\s*=\s*(["'])(.+?)\1/);
-  if (match === null) throw new Error('the served index.html has no TOO_OLD sentence');
-  return match[2]!;
 }
 
 const refuse = (route: Route): Promise<void> => route.abort('blockedbyclient');
@@ -119,8 +117,7 @@ test('with a script this browser cannot read, the page says the browser is too o
   problems.allow(/^uncaught: .*(Unexpected|Invalid)/);
   await page.route(`**/assets/${builtFile(WEB, /^index-.*\.js$/)}`, served('const a = {}; a?.b ??= 1 ?. ;\n'));
   await page.goto(gameUrl());
-  expect(await noteText(page)).toBe(await tooOldSentence(page));
-  expect(await tooOldSentence(page)).not.toBe(BOOT.failed);
+  expect(await noteText(page)).toBe(BOOT.tooOld);
 });
 
 test('on a normal start the note is never there, not even for a moment', async ({ page }) => {
@@ -191,4 +188,127 @@ test("an error in a script that is not the game's raises no note", async ({ page
   });
   await startsQuietly(page);
   expect(problems.seen.some((line) => /not the game/.test(line)), 'the stranger script did throw').toBe(true);
+});
+
+// --- Two failures, and failures that are not the game's (DESIGN.md section 8, the start-up note) ---
+
+for (const first of [
+  { error: 'Error', named: 'an Error', words: BOOT.failed, says: 'the game could not start' },
+  { error: 'SyntaxError', named: 'a SyntaxError', words: BOOT.tooOld, says: 'the browser is too old' },
+]) {
+  test(`after ${first.named} of the game's own script that stopped nothing, a late step of boot() that throws leaves one note, saying ${first.says}`, async ({
+    page,
+    context,
+    problems,
+  }) => {
+    problems.allow(/^uncaught: an error of the game that stopped nothing$/);
+    problems.allow(/^uncaught: a late step of boot\(\) was refused$/);
+    // One statement in front of the game's own script: it lets the script go on, then throws from its file.
+    await page.route(
+      `**/assets/${builtFile(WEB, /^index-.*\.js$/)}`,
+      served(`await new Promise((go) => setTimeout(() => { go(); throw new ${first.error}('an error of the game that stopped nothing'); }, 0));\n`),
+    );
+    // By the time the game's view reads the stage's style the interface is drawn; the browser refuses that call.
+    await context.addInitScript(() => {
+      const real = window.getComputedStyle;
+      window.getComputedStyle = function getComputedStyle(element: Element, pseudo?: string | null): CSSStyleDeclaration {
+        if (element instanceof Element && element.classList.contains('kl-stage')) {
+          window.__e2eLateStep = { drawn: document.getElementById('app')?.firstChild != null, noteUp: document.getElementById('kl-failed') !== null };
+          throw new Error('a late step of boot() was refused');
+        }
+        return real.call(window, element, pseudo);
+      };
+    });
+    await page.goto(gameUrl());
+    await page.waitForFunction(() => window.__e2eLateStep !== undefined);
+    expect(await page.evaluate(() => window.__e2eLateStep), 'the interface was drawn and the first note up when the late step failed').toEqual({
+      drawn: true,
+      noteUp: true,
+    });
+    const failedAt = await page.evaluate(() => performance.now());
+    await page.waitForFunction((at) => performance.now() >= at + 2000, failedAt);
+
+    const notes = await page.evaluate(() =>
+      [...document.querySelectorAll('#kl-failed')].map((note) => {
+        const box = note.getBoundingClientRect();
+        const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return { text: note.textContent, onTop: top !== null && note.contains(top) };
+      }),
+    );
+    expect(notes).toEqual([{ text: first.words, onTop: true }]);
+    expect(problems.seen.filter((line) => line.startsWith('uncaught: '))).toHaveLength(2);
+  });
+}
+
+/** Errors in code that is not a file of the game, made while the game's script is still on its way. */
+const FOREIGN: Array<{ what: string; code: string; error: RegExp }> = [
+  { what: 'an inline script that throws', code: "throw new Error('a stranger tripped');", error: /a stranger tripped/ },
+  { what: 'an eval that throws', code: 'eval("throw new Error(\'a stranger tripped in eval\')");', error: /a stranger tripped in eval|unsafe-eval/ },
+  { what: 'a timer given a string that throws', code: 'setTimeout("throw new Error(\'a stranger tripped in a timer\')", 0);', error: /a stranger tripped in a timer/ },
+  { what: 'a selector this browser refuses', code: "document.querySelector('a:has-text(x)');", error: /a:has-text\(x\)/ },
+];
+
+/** How long the game's own script is held back: the foreign code runs 0.3 s into the page's life. */
+const ENTRY_HELD_MS = 3000;
+
+/**
+ * Holds back the game's own script, and 0.3 s into the life of the game's page (not of a page
+ * that embeds it) runs `code` as an inline script, as an extension or a host page might. Every
+ * error event of the page is written down.
+ */
+async function foreignWhileLoading(page: Page, code: string): Promise<void> {
+  await page.route(/\/assets\/index-[^/]*\.js$/, async (route) => {
+    await new Promise((done) => setTimeout(done, ENTRY_HELD_MS));
+    await route.continue().catch(() => undefined);
+  });
+  await page.addInitScript((text) => {
+    if (location.pathname.startsWith('/__')) return;
+    window.__e2eErrors = [];
+    window.addEventListener('error', (event) => window.__e2eErrors!.push({ message: event.message, started: window.__kl !== undefined }), true);
+    setTimeout(() => {
+      const script = document.createElement('script');
+      script.textContent = text;
+      (document.head ?? document.documentElement).append(script);
+    }, 300);
+  }, code);
+}
+
+/**
+ * The game started after the wait, no note was ever in the document, and the foreign error did
+ * happen before the game had started (where the page let the code run at all).
+ */
+async function startedWithoutNote(surface: Surface, error: RegExp | null): Promise<void> {
+  await ready(surface);
+  await boardShown(surface, 'ftue-1');
+  expect(await surface.evaluate(() => window.__e2eFailedSeen)).toBe(false);
+  await expect(surface.locator('#kl-failed')).toHaveCount(0);
+  if (error === null) return;
+  const seen = (await surface.evaluate(() => window.__e2eErrors)) ?? [];
+  expect(seen, 'the foreign code failed while the game was loading').toContainEqual({ message: expect.stringMatching(error), started: false });
+}
+
+for (const { what, code, error } of FOREIGN) {
+  test(`${what} while the game is loading raises no note`, async ({ page, problems }) => {
+    problems.allow(/^uncaught: .*(a stranger tripped|a:has-text\(x\))/);
+    await foreignWhileLoading(page, code);
+    await page.goto(gameUrl());
+    await startedWithoutNote(page, error);
+  });
+}
+
+test.describe('in the sandboxed preview', () => {
+  // As in frame.spec.ts: Playwright's own blocking of service workers throws in a sandboxed frame.
+  test.use({ serviceWorkers: 'allow' });
+
+  for (const { what, code, error } of FOREIGN) {
+    test(`${what} while the game is loading raises no note`, async ({ page, problems }) => {
+      problems.allow(/^uncaught: .*(a stranger tripped|a:has-text\(x\)|unsafe-eval)/);
+      // The host's policy allows inline scripts but no eval of a string: an eval is refused with an
+      // error of its own, a timer's string is refused without one.
+      problems.allow(/Content Security Policy directive because 'unsafe-eval' is not an allowed source|^console:  Note that 'script-src' was not explicitly set/);
+      await foreignWhileLoading(page, code);
+      await page.goto(ADDRESS.frame);
+      await startedWithoutNote(await gameFrame(page), /setTimeout/.test(code) ? null : error);
+    });
+  }
 });

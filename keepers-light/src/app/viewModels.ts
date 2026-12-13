@@ -28,7 +28,7 @@ import type { LevelRun } from '../core/run';
 import type { Dir, Level } from '../core/types';
 import type { BoardLook } from '../game/contract';
 import { cssColor } from '../game/palette';
-import { formatCountdown, formatTime, nextNightAtMs } from '../meta/calendar';
+import { formatCountdown, formatTime, nightStartMs } from '../meta/calendar';
 import type { DailyOutcome } from '../meta/progress';
 import { dailyResult, resultForHouse, seasonFill } from '../meta/progress';
 import { statRows } from '../meta/stats';
@@ -442,16 +442,20 @@ export function dailyDoneSheet(input: DailyDoneInput): Sheet {
     shareLabel: CONTROLS.share(tunables.share.wording),
     watchLabel: late ? null : DAILY_DONE.watchOffer,
     doneLabel: late ? DAILY_DONE.lateDone : DAILY_DONE.done,
-    closing: late ? DAILY_DONE.lateClosing(result.night) : dailyClosing(input.nowMs),
+    closing: late ? DAILY_DONE.lateClosing(result.night) : dailyClosing(result.night, input.nowMs),
   };
 }
 
 /**
- * The last line of tonight's done-for-today sheet at `nowMs` (the game clock). It counts in whole
- * minutes, rounded up, as the Tonight tab's "Next puzzle in ..." does, so the two agree.
+ * The last line of the done-for-today sheet of `night`'s puzzle at `nowMs` (the game clock). It
+ * counts to the start of the night after that one, not to the next midnight after now: a sheet
+ * left open past 00:00 UTC says the next puzzle is ready, as the Tonight tab's line does
+ * (nextPuzzleText, src/ui/lib/time.ts). In whole minutes, rounded up, as that line counts, so the
+ * two agree at every minute.
  */
-export function dailyClosing(nowMs: number): string {
-  return DAILY_DONE.closing(formatCountdown(nextNightAtMs(nowMs) - nowMs));
+export function dailyClosing(night: number, nowMs: number): string {
+  const left = nightStartMs(night + 1) - nowMs;
+  return left > 0 ? DAILY_DONE.closing(formatCountdown(left)) : DAILY_DONE.closingReady(night);
 }
 
 export function challengeDoneSheet(run: { attempts: number; undos: number; hints: number }, stars: Stars): Sheet {

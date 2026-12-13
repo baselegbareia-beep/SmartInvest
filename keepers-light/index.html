@@ -45,8 +45,11 @@
       // A script that cannot be read means a browser that is too old, and reloading does not help
       // there, so that case has its own sentence. A DOMException named SyntaxError (a selector the
       // browser refused) is not such a script. Both sentences are BOOT's in src/content/strings.ts;
-      // a unit test keeps the copies equal. Old JavaScript on purpose: this has to run where the
-      // game cannot.
+      // a unit test keeps the copies equal.
+      // It also notes when the page is hidden and shown until the game takes that record over: the
+      // game hears of visibility only once all its files have arrived and run, and the time the page
+      // spent hidden before its first board was ready is no part of loading it.
+      // Old JavaScript on purpose: this has to run where the game cannot.
       (function () {
         var FAILED = "Keeper's Light could not start in this browser. Reloading the page may help; your progress is not affected.";
         var TOO_OLD = "Keeper's Light needs a newer browser than this one. Your progress is not affected.";
@@ -139,6 +142,22 @@
         addEventListener('kl-too-old', function () {
           show(TOO_OLD);
         });
+
+        // The page's visibility from its first moment: [time, state] pairs on the page's own clock
+        // (performance.now(), the clock the game measures with), the first for time 0, the state the
+        // page opened in. The game takes the record over as it starts (src/main.ts, and unseenBefore
+        // in src/app/entry.ts), which ends the noting: from then on the game listens itself.
+        var clock = typeof performance === 'object' && performance && typeof performance.now === 'function' ? performance : null;
+        if (!clock) return;
+        var seen = [[0, document.visibilityState]];
+        var noteVisibility = function () {
+          seen.push([clock.now(), document.visibilityState]);
+        };
+        document.addEventListener('visibilitychange', noteVisibility);
+        window.klTakeVisibility = function () {
+          document.removeEventListener('visibilitychange', noteVisibility);
+          return seen;
+        };
       })();
     </script>
   </head>

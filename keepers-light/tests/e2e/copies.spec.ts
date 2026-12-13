@@ -1,15 +1,20 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { TOASTS } from '../../src/content/strings';
+import type { LoggedEvent } from '../../src/contracts/events';
 import { expect, test } from './helpers/fixtures';
 import {
   allWritten,
+  answerSheet,
   countLoads,
   eventNames,
+  events,
   finishTonightQuietly,
+  gameUrl,
   openGame,
   openTab,
   passFirstNight,
   pinNight,
+  playFirstNightBoards,
   ready,
   save,
   setVisibility,
@@ -21,7 +26,9 @@ import {
 /**
  * Two copies of the game in one browser (DESIGN.md section 8): they share one save. A copy that
  * another has saved over is stale: it writes nothing more, and reloads when it comes to the front
- * or, while both are on screen, offers to.
+ * or, while both are on screen, offers to. And a page loaded in the background (section 6, Boot):
+ * its session begins when it is first shown, and the time it waited unseen is no part of its load
+ * time.
  */
 
 const NIGHT = 3;
@@ -200,3 +207,125 @@ for (const size of [
     });
   }
 }
+
+// --- The load time of a page that waited in the background (DESIGN.md section 6, Boot) -------------
+
+/** How long the page waits unseen before it is first shown. */
+const HIDDEN_MS = 5000;
+/**
+ * The most `load_time.ms` may say for a page that waited HIDDEN_MS unseen before anything could be
+ * drawn. What it should say is at most the time from being shown to the first board, which this
+ * machine measures at about 0.35 s (the annotation of each run records it); a page that counts its
+ * wait says more than HIDDEN_MS. Half of HIDDEN_MS is far from both.
+ */
+const SHOWN_TO_READY_BOUND_MS = HIDDEN_MS / 2;
+/**
+ * How far a first-night `t_ms` may be from the time measured here by the page's own date clock.
+ * The two clocks are read in different tasks, and a game may start the hidden stretch at its first
+ * script rather than at the page's first moment: both are well under this, and the wait is 5 s.
+ */
+const CLOCKS_APART_MS = 500;
+const FTUE_STEPS = ['ftue_step_1', 'ftue_step_2', 'ftue_step_3', 'ftue_step_4', 'ftue_step_5'] as const;
+
+declare global {
+  interface Window {
+    /** Put there by `startUnseen`: the page comes to the front; returns the page's two clocks at that moment. */
+    __e2eShow?: () => { now: number; date: number };
+  }
+}
+
+/**
+ * The page is in the background from its first moment, as a link opened in a new tab is, until
+ * `window.__e2eShow()`: the browser itself is told nothing, only the page's own scripts are.
+ */
+async function startUnseen(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let state: DocumentVisibilityState = 'hidden';
+    Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get: () => state });
+    Object.defineProperty(Document.prototype, 'hidden', { configurable: true, get: () => state === 'hidden' });
+    window.__e2eShow = () => {
+      state = 'visible';
+      const shown = { now: performance.now(), date: Date.now() };
+      document.dispatchEvent(new Event('visibilitychange'));
+      return shown;
+    };
+  });
+}
+
+/**
+ * Holds back the game engine's file (a file every page load needs before the game's own script can
+ * run) until `release()`. Opening the page then cannot wait for its load event.
+ */
+async function holdEngine(page: Page): Promise<{ release(): void }> {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((done) => {
+    release = done;
+  });
+  await page.route(/\/assets\/phaser-[^/]*\.js$/, async (route) => {
+    await held;
+    await route.continue().catch(() => undefined);
+  });
+  return { release };
+}
+
+/** The first night's steps, played by dragging (the second step is the first move), with the sheet that ends it answered. */
+async function firstNightSteps(page: Page): Promise<Array<LoggedEvent<(typeof FTUE_STEPS)[number]>>> {
+  await playFirstNightBoards(page);
+  await answerSheet(page, 'primary');
+  await page.waitForFunction(() => window.__kl!.state().sheet?.kind !== 'prologue');
+  const steps = (await events(page)).filter((event): event is LoggedEvent<(typeof FTUE_STEPS)[number]> =>
+    (FTUE_STEPS as readonly string[]).includes(event.name),
+  );
+  expect(steps.map((step) => step.name)).toEqual([...FTUE_STEPS]);
+  return steps;
+}
+
+async function loadTime(page: Page): Promise<LoggedEvent<'load_time'>> {
+  const all = (await events(page)).filter((event): event is LoggedEvent<'load_time'> => event.name === 'load_time');
+  expect(all).toHaveLength(1);
+  return all[0]!;
+}
+
+// The page's own script notes its visibility from its first moment, so the wait before boot() is known too (DESIGN.md section 6, Boot).
+test('a page that waits 5 s unseen before it can draw leaves the wait out of load_time and of the first night\'s t_ms', async ({ page }) => {
+  await startUnseen(page);
+  const engine = await holdEngine(page);
+  // In a background tab nothing is drawn until it is shown. Here the engine's file arrives only
+  // then, so the whole hidden stretch comes before the first board is ready, as on a slow line.
+  await page.goto(gameUrl(), { waitUntil: 'commit' });
+  await page.waitForFunction((ms) => performance.now() >= ms, HIDDEN_MS);
+  const shown = await page.evaluate(() => window.__e2eShow!());
+  engine.release();
+  await ready(page);
+  const readyBy = await page.evaluate(() => performance.now());
+
+  const loaded = await loadTime(page);
+  test.info().annotations.push({ type: 'measured', description: `load_time ${loaded.props.ms} ms; shown to ready within ${Math.round(readyBy - shown.now)} ms` });
+  expect(loaded.props.ms).toBeGreaterThanOrEqual(0);
+  expect(loaded.props.ms, 'no more than the time from being shown to the first board').toBeLessThanOrEqual(Math.ceil(readyBy - shown.now));
+  expect(loaded.props.ms).toBeLessThan(SHOWN_TO_READY_BOUND_MS);
+
+  // Each step's t_ms is the time since the page was shown when it was taken.
+  for (const step of await firstNightSteps(page)) {
+    const sinceShown = step.at - shown.date;
+    expect(Math.abs(step.props.t_ms - sinceShown), `${step.name}: t_ms ${step.props.t_ms}, shown ${sinceShown} ms before`).toBeLessThanOrEqual(CLOCKS_APART_MS);
+  }
+});
+
+test('a page in front all along counts the whole wait for its files in load_time and the first night\'s t_ms', async ({ page }) => {
+  const engine = await holdEngine(page);
+  await page.goto(gameUrl(), { waitUntil: 'commit' });
+  await page.waitForFunction((ms) => performance.now() >= ms, HIDDEN_MS);
+  engine.release();
+  await ready(page);
+  // The page's date clock at its first moment.
+  const opened = await page.evaluate(() => Date.now() - performance.now());
+
+  const loaded = await loadTime(page);
+  test.info().annotations.push({ type: 'measured', description: `load_time ${loaded.props.ms} ms, of which ${HIDDEN_MS} ms waiting for the engine` });
+  expect(loaded.props.ms).toBeGreaterThanOrEqual(HIDDEN_MS);
+  for (const step of await firstNightSteps(page)) {
+    const sinceOpened = step.at - opened;
+    expect(Math.abs(step.props.t_ms - sinceOpened), `${step.name}: t_ms ${step.props.t_ms}, opened ${sinceOpened} ms before`).toBeLessThanOrEqual(CLOCKS_APART_MS);
+  }
+});

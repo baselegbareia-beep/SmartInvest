@@ -226,6 +226,8 @@ export const DAILY_DONE = {
   done: 'Done for today',
   closing: (countdown: string): string =>
     `That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, ${countdown}.`,
+  /** The sheet stayed open past 00:00 UTC: the next puzzle is already waiting under it. */
+  closingReady: (night: number): string => `That was the whole of night ${night}'s puzzle. The next one is ready.`,
   lateDone: 'On to tonight',
   lateClosing: (night: number): string => `That was night ${night}, and it counts for its own night. Tonight's puzzle is waiting.`,
 };

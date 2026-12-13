@@ -1,5 +1,5 @@
 import { countSession, createApp } from '../../../src/app/controller';
-import type { App, BrowserPort, Timers } from '../../../src/app/ports';
+import type { App, BrowserPort, Timers, UnseenBefore } from '../../../src/app/ports';
 import type { AppState, Intent, Sheet, SheetAction } from '../../../src/app/state';
 import { GAME, MS_PER_DAY, type Mechanic } from '../../../src/config/game';
 import { DEFAULT_TUNABLES, type Tunables } from '../../../src/config/tunables';
@@ -401,9 +401,11 @@ interface Job {
 
 /** Timers that fire only when advance() is called. */
 export class ManualTimers implements Timers {
-  private time = 0;
   private seq = 0;
   private jobs: Job[] = [];
+
+  /** `time`: the page time at the start (how long the page had been open), ms. */
+  constructor(private time = 0) {}
 
   now = (): number => this.time;
 
@@ -953,6 +955,13 @@ export interface WorldOptions {
    * world starts in front unless it asks again.
    */
   startHidden?: boolean;
+  /**
+   * Page time (Timers.now) when the controller is made: how long the page's files took to arrive
+   * and run. Default 0. The wall clock still starts at `nowMs`.
+   */
+  pageMs?: number;
+  /** What the page's own script saw before the controller was made (AppDeps.unseen). Default: never hidden. */
+  unseen?: UnseenBefore;
   /** The hint in place of the fake one below (fakeHint), for a mark that keeps more than the keeper. */
   computeHint?: (run: LevelRun) => Hint | null;
 }
@@ -1019,12 +1028,13 @@ export function veteran(save: SaveData): void {
 
 export function createWorld(options: WorldOptions = {}): World {
   const store = options.store ?? memoryStore();
-  const timers = new ManualTimers();
+  const pageMs = options.pageMs ?? 0;
+  const timers = new ManualTimers(pageMs);
   const startMs = options.nowMs ?? noonOf(TONIGHT);
   let offset = options.dayOffset ?? 0;
   let skew = 0;
   const clock: FakeClock = {
-    now: () => startMs + timers.now() + skew + offset * MS_PER_DAY,
+    now: () => startMs + timers.now() - pageMs + skew + offset * MS_PER_DAY,
     setDayOffset(days) {
       offset = days;
     },
@@ -1079,6 +1089,7 @@ export function createWorld(options: WorldOptions = {}): World {
     session,
     assignments: variants,
     erased,
+    unseen: options.unseen ?? { ms: 0, since: null },
   });
 
   const states: AppState[] = [];
@@ -1114,6 +1125,8 @@ export function createWorld(options: WorldOptions = {}): World {
         seed: undefined,
         prepare: undefined,
         startHidden: undefined,
+        pageMs: undefined,
+        unseen: undefined,
         launch: { ...platform.launch },
         ...overrides,
         store,
@@ -1127,6 +1140,8 @@ export function createWorld(options: WorldOptions = {}): World {
         seed: undefined,
         prepare: undefined,
         startHidden: undefined,
+        pageMs: undefined,
+        unseen: undefined,
         launch: undefined,
         ...overrides,
         store,

@@ -65,7 +65,8 @@ export interface Problems {
   unexpected(): string[];
 }
 
-function bodyText(request: Request): string | null {
+/** A request's body as text: gunzipped or base64-decoded where the sender packed it. Null without one. */
+export function bodyText(request: Request): string | null {
   const raw = request.postDataBuffer();
   if (raw === null) return null;
   if (raw.length > 2 && raw[0] === 0x1f && raw[1] === 0x8b) {

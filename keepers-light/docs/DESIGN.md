@@ -177,6 +177,12 @@ is interactive (the time since the page opened, less the time it spent hidden be
 first night's `t_ms` leave that time out too), then `session_start` (and `notif_open` when the visit came from a reminder) once
 `platform.init()` has settled as well: in the same task on the web and in the artifact build,
 later on a slow portal, where `load_time`, `ftue_step_1` or a quick `level_start` may come first.
+That hidden time is known from the page's first moment: the page's own script in `index.html`
+notes every change of visibility on the page's clock (`performance.now()`), and `main.ts` takes
+that record over (which ends the noting) in the same task in which the game starts listening
+itself. So the wait for the game's files counts as hidden when the page was hidden, and a hidden
+stretch still going on when the controller is made counts from its own beginning. Where a host
+refused that script there is no record, and only hidden time after the game started counts.
 A page hidden or closed before that, with its first board ready, sends `session_start` with what
 is known, then `session_end`: never two `session_start`s for one page load, never a `session_end`
 without one. A page that starts in the background (a restored tab, a link opened in a new tab) is
@@ -259,8 +265,11 @@ journal page with "Read more", then **Share** (which opens the share sheet of se
 sheet and gives it back as it was), **One more night (Night Watch)** as an offer, and
 **Done for today**. It closes by saying plainly that this was the whole
 of tonight's puzzle and when the next arrives; while the sheet is open that time counts down minute
-by minute, in step with the note under tonight's lit board. Reopening the Tonight tab shows the lit board and
-that same note.
+by minute, in step with the note under tonight's lit board. Left open past 00:00 UTC, the sheet
+does not start counting down to the night after: its closing line becomes "That was the whole of
+night N's puzzle. The next one is ready." and the note under the lit board says "The next puzzle
+is ready"; neither ever shows 24 hours, and closing the sheet brings the new night's board.
+Reopening the Tonight tab shows the lit board and that same note.
 
 After **Done for today** at most ONE follow-up may appear per session, in this order of priority:
 the reminder offer (section 8) if eligible, else the monthly wellbeing question if due.
@@ -293,6 +302,15 @@ started fresh. If the next island cannot be prepared, the error is reported (`er
 could not be prepared. Please try once more.", and its button asks again; a skip counts only once
 the next island has arrived. With no board on the table the tab says "This island could not be
 prepared." and offers **Try once more**.
+A friend's island that cannot be prepared goes back to where it was before it was opened: waiting
+in Night Watch. Its link counts as unread again, so following the same link asks again, and
+whatever offered it offers it again. On the Night Watch tab a board already on the table comes
+back with the same toast, and the tab, with its badge, asks for the friend's island when tapped;
+with no board on the table the tab says "This island could not be prepared." with **Try once
+more**, which asks for the friend's island. On another tab, the Night Watch badge offers it. Its
+`night_watch_start` (source `challenge_link`) is recorded only when the island arrives. As the
+first screen of a page load, the tab with **Try once more** is what the page shows when it is
+ready.
 In the `afterDaily` arm a new night closes the watch again until tonight is lit, also when one of
 its boards is on the table: the board is put away with its line kept in the save and the tab shows
 the locked view. A board whose celebration is running and a friend's island are left alone. A
@@ -600,12 +618,25 @@ controls form a column on the right. On screens up to 600 px high the card of a 
 docked under the map and never lies over it. Every sheet has a fixed head (title and close mark)
 that its body scrolls under.
 
-**Toasts.** A toast rests over the caption's place on the play tabs, never over the controls row.
-While a sheet is open it moves to the top, clear of the sheet's buttons. While a lit board shows its
-stars and line in the caption's place, it rests at the top of the stage (8 px under its top edge,
-measured as drawn), so the result and the controls stay in view; the board sits low, so on a tall
-phone the toast lies over open sea. A phone on its side keeps the toast in the right-hand column
-under the header.
+**Toasts.** A toast rests over the caption's place on the play tabs, never over the controls row:
+where the row stands higher than usual (a taller tab bar with large text), the toast is lifted to
+end 6 px above it, measured as drawn. While a sheet is open it moves to the top, clear of the
+sheet's buttons. When the open sheet's head reaches into that place, the toast rests just under
+the head instead (6 px below it, measured as drawn), over the start of the sheet's scrolling body
+and as wide as the body less 12 px at each side; if a control in the body would start under it,
+the body's start is given room so that the control begins below the toast. A sheet with no body,
+or one too short to hold the toast, keeps it at the top with its right edge 6 px short of the
+close mark. A toast never covers the close mark, the sheet's actions or a control in the body
+that cannot be scrolled clear; a notice that stays follows the same rules. While a lit board shows
+its stars and line in the caption's place, it rests at the top of the stage (8 px under its top
+edge, measured as drawn), so the result and the controls stay in view; the board sits low, so on
+a tall phone the toast lies over open sea. A phone on its side keeps the toast in the right-hand
+column: just under the header, as drawn, where it ends above the counters; otherwise over the
+caption, ending just above the controls row, where that keeps the counters clear and no result
+is shown there; otherwise under the header, over the counters (they are read at a glance; the
+board is where the thumb works). Only where the column cannot hold it above the controls row does
+it reach across the stage as well. Each place is measured after every draw that shows a toast and
+on every resize while one is shown (`src/ui/lib/notice.ts`).
 
 **Focus.** One focus ring, 2 px fog white, is drawn on `:focus` and hidden by
 `.kl :focus:not(:focus-visible)` after it, so a browser that does not know `:focus-visible` (Safari
