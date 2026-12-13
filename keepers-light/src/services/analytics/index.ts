@@ -19,10 +19,20 @@ export interface AnalyticsDeps {
   enabled?: boolean;
 }
 
-/** The browser's Global Privacy Control signal: the visitor asks not to be tracked. */
-export function privacySignal(): boolean {
+interface PrivacySignals {
+  globalPrivacyControl?: unknown;
+  doNotTrack?: unknown;
+}
+
+/**
+ * The browser asks, on the visitor's behalf, not to be tracked: Global Privacy Control, or the
+ * older Do Not Track ('1'; some browsers said 'yes'). Either one keeps every remote sink off for
+ * the whole visit, whatever the player's own switch says.
+ */
+export function privacySignal(source?: PrivacySignals): boolean {
   try {
-    return typeof navigator !== 'undefined' && (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true;
+    const signals = source ?? (typeof navigator === 'undefined' ? {} : (navigator as PrivacySignals));
+    return signals.globalPrivacyControl === true || signals.doNotTrack === '1' || signals.doNotTrack === 'yes';
   } catch {
     return false;
   }

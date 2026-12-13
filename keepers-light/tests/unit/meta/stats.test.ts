@@ -32,10 +32,10 @@ describe('statRows', () => {
       { label: 'Current streak', value: '0 nights', highlight: false },
       { label: 'Best streak', value: '0 nights', highlight: true },
       { label: 'Clean lines', value: '0', highlight: false },
-      { label: 'Night Watch boards', value: '0', highlight: false },
+      { label: 'Night Watch islands', value: '0', highlight: false },
       { label: 'Hints used', value: '0', highlight: false },
-      { label: 'Days played', value: '0', highlight: false },
-      { label: 'Play time today', value: '0 s', highlight: false },
+      { label: 'Nights played', value: '0', highlight: false },
+      { label: 'Play time tonight', value: '0 s', highlight: false },
       { label: 'Play time in all', value: '0 s', highlight: false },
     ]);
   });
@@ -46,10 +46,10 @@ describe('statRows', () => {
       { label: 'Current streak', value: '4 nights', highlight: false },
       { label: 'Best streak', value: '4 nights', highlight: true },
       { label: 'Clean lines', value: '4', highlight: false },
-      { label: 'Night Watch boards', value: '2', highlight: false },
+      { label: 'Night Watch islands', value: '2', highlight: false },
       { label: 'Hints used', value: '3', highlight: false },
-      { label: 'Days played', value: '4', highlight: false },
-      { label: 'Play time today', value: '25 min', highlight: false },
+      { label: 'Nights played', value: '4', highlight: false },
+      { label: 'Play time tonight', value: '25 min', highlight: false },
       { label: 'Play time in all', value: '1 h 25 min', highlight: false },
     ]);
   });
@@ -57,25 +57,25 @@ describe('statRows', () => {
   it('leaves the streak rows out when the streak is hidden, and keeps everything else', () => {
     const save = played();
     const rows = statRows(save, NOW, false);
-    expect(rows.map((row) => row.label)).toEqual(['Nights lit', 'Clean lines', 'Night Watch boards', 'Hints used', 'Days played', 'Play time today', 'Play time in all']);
+    expect(rows.map((row) => row.label)).toEqual(['Nights lit', 'Clean lines', 'Night Watch islands', 'Hints used', 'Nights played', 'Play time tonight', 'Play time in all']);
     expect(rows.some((row) => row.highlight)).toBe(false);
     expect(rows).toEqual(statRows(save, NOW, true).filter((row) => !row.label.includes('streak')));
   });
 
-  it('always shows play time today and in all', () => {
+  it('always shows play time tonight and in all', () => {
     for (const showStreak of [true, false]) {
       const labels = statRows(played(), NOW, showStreak).map((row) => row.label);
-      expect(labels).toContain('Play time today');
+      expect(labels).toContain('Play time tonight');
       expect(labels).toContain('Play time in all');
     }
   });
 
-  it('"today" is the UTC day of the time given', () => {
+  it('"tonight" is the UTC day of the time given', () => {
     const save = played();
-    const today = (nowMs: number) => statRows(save, nowMs, true).find((row) => row.label === 'Play time today')!.value;
-    expect(today(NOW + 3 * HOUR)).toBe('25 min');
-    expect(today(NOW + 4 * HOUR)).toBe('0 s');
-    expect(today(NOW - DAY)).toBe('20 min');
+    const tonight = (nowMs: number) => statRows(save, nowMs, true).find((row) => row.label === 'Play time tonight')!.value;
+    expect(tonight(NOW + 3 * HOUR)).toBe('25 min');
+    expect(tonight(NOW + 4 * HOUR)).toBe('0 s');
+    expect(tonight(NOW - DAY)).toBe('20 min');
   });
 
   it('a resting streak shows zero nights and the best it reached', () => {

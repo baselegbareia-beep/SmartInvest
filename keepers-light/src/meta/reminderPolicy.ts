@@ -1,12 +1,12 @@
-import { MS_PER_DAY } from '../config/game';
 import type { Tunables } from '../config/tunables';
 import type { SaveData } from '../contracts/save';
 import type { ReminderCapability } from '../contracts/services';
 import { dailiesLit } from './progress';
 
 /**
- * When the game may offer a daily reminder. Reminders are off by default and the offer is rare
- * on purpose: after a few lit dailies, once, and again only long after a "not now".
+ * When the game may offer a daily reminder. Reminders are off by default and the offer is made
+ * once: after a few lit dailies, and never again, whatever the player answered and however long
+ * ago. A player who changes their mind finds reminders in More.
  */
 
 /**
@@ -14,43 +14,50 @@ import { dailiesLit } from './progress';
  *  - reminders can be offered here at all (`capability` is not 'none');
  *  - they are not already switched on;
  *  - at least `minDailiesBeforePrompt` dailies are lit;
- *  - the player never accepted (after an acceptance the offer never returns, even if they later
- *    switch reminders off: they know where the switch is);
- *  - the player was never asked, or `promptCooldownDays` have passed since they were last asked
- *    and declined. An offer that was closed without a choice rests for the same time.
+ *  - the offer has never been on screen (recordReminderPrompt) and the player has never answered
+ *    it or set a reminder up themselves (recordReminderDecision). An offer that was closed
+ *    without a choice has been made all the same.
  */
-export function shouldOfferReminder(
-  save: SaveData,
-  nowMs: number,
-  tuning: Tunables['reminders'],
-  capability: ReminderCapability,
-): boolean {
+export function shouldOfferReminder(save: SaveData, tuning: Tunables['reminders'], capability: ReminderCapability): boolean {
   if (capability === 'none' || save.settings.reminders.enabled) return false;
   if (dailiesLit(save) < tuning.minDailiesBeforePrompt) return false;
-  const { promptedAt, decision } = save.reminders;
-  if (decision === 'accepted') return false;
-  return promptedAt === null || nowMs - promptedAt >= tuning.promptCooldownDays * MS_PER_DAY;
+  return save.reminders.promptedAt === null && save.reminders.decision === null;
 }
 
-/** The offer is on screen. */
+/** The offer is on screen. From this moment it is never shown again. */
 export function recordReminderPrompt(save: SaveData, nowMs: number): void {
   save.reminders.promptedAt = nowMs;
 }
 
 /**
  * The player answered the offer.
- *  - 'declined': the cooldown starts at `nowMs`.
- *  - 'accepted': reminders are switched on in the settings, at `time` when one is given (a time
- *    outside a day is ignored). Record it only once the reminder really is set up; if the
- *    browser's own permission dialog was refused, record 'declined' instead.
- * Recording 'accepted' is also right when the player switches reminders on in Settings by
- * themselves: after that the offer has nothing left to say.
+ *  - 'declined': nothing is switched on; `nowMs` is kept as the time the offer was last seen.
+ *  - 'accepted': the chosen `time` is kept (a time outside a day is ignored), and what else
+ *    happens depends on what a reminder is here (`capability`, from Reminders.capability()):
+ *      'exact', 'best_effort': reminders are switched on in the settings.
+ *      'calendar': the player saved a daily entry into their own calendar. The game switches
+ *        nothing on and has nothing to switch off, so `settings.reminders.enabled` is left as it
+ *        is (false, unless another copy of the game on this device really sends reminders).
+ *      'none': nothing can be set up, so nothing is switched on.
+ *    Record it only once the reminder really is set up (the browser granted it, the calendar
+ *    file was saved); if the browser's own permission dialog was refused, record 'declined'.
+ * Recording 'accepted' is also right when the player sets a reminder up in More by themselves:
+ * after that the offer has nothing left to say.
  */
+export function recordReminderDecision(save: SaveData, decision: 'declined', nowMs: number): void;
+export function recordReminderDecision(
+  save: SaveData,
+  decision: 'accepted',
+  nowMs: number,
+  time: { hour: number; minute: number } | undefined,
+  capability: ReminderCapability,
+): void;
 export function recordReminderDecision(
   save: SaveData,
   decision: 'accepted' | 'declined',
   nowMs: number,
   time?: { hour: number; minute: number },
+  capability?: ReminderCapability,
 ): void {
   save.reminders.decision = decision;
   if (decision === 'declined') {
@@ -58,7 +65,7 @@ export function recordReminderDecision(
     return;
   }
   const reminders = save.settings.reminders;
-  reminders.enabled = true;
+  if (capability === 'exact' || capability === 'best_effort') reminders.enabled = true;
   if (time && isTimeOfDay(time.hour, 23) && isTimeOfDay(time.minute, 59)) {
     reminders.hour = time.hour;
     reminders.minute = time.minute;

@@ -46,7 +46,7 @@ export function createServices(input: ServicesInput): { services: Services; assi
 
   const reminders = createReminders({ platform, clock });
 
-  if (import.meta.env.VITE_REMOTE_CONFIG_URL) setTimeout(() => void config.refresh(), REMOTE_CONFIG_DELAY_MS);
+  if (config.fetchesFile) setTimeout(() => void config.refresh(), REMOTE_CONFIG_DELAY_MS);
 
   return {
     services: { clock, store, analytics, config, platform, reminders, sfx: createSfx(), haptics: createHaptics() },

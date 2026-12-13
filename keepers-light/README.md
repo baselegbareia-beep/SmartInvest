@@ -73,9 +73,11 @@ Night 1 is the UTC day of `GAME.launchEpochUtcMs` in `src/config/game.ts`, which
 the same board whatever version they run.
 
 **Before a public launch:** set the epoch to the Monday of launch week, then
-`npm run gen:dailies` and commit the file. **After launch** published nights must never change:
-only append (`npm run gen:dailies -- --extend`). If the generator's output changes for an existing
-seed, bump `GAME.generatorVersion` (see CLAUDE.md, "Changing the generator").
+`npm run gen:dailies` and commit the file (the boards do not depend on the epoch, so the hash
+pinned in `tests/unit/core/data.test.ts` stays as it is). **After launch** published nights must
+never change: only append (`npm run gen:dailies -- --extend`, which keeps every stored night under
+the generator version that made it), and check the file with `npm run gen:dailies -- --check`.
+If the generator's output changes for an existing seed, follow CLAUDE.md, "Changing the generator".
 
 ## Experiments and tuning
 
@@ -125,7 +127,9 @@ tests/unit    vitest          tests/e2e   Playwright
 
 ## Launch checklist
 
-1. Move `GAME.launchEpochUtcMs` to launch Monday; regenerate and commit the dailies.
+1. Move `GAME.launchEpochUtcMs` to launch Monday; regenerate and commit the dailies (a bare
+   `npm run gen:dailies`: after the epoch has moved, `--check` and `--extend` refuse the file until
+   that run has rewritten its header).
 2. Create the analytics projects, put the keys in the host's build variables, and check that the
    27 planned events arrive (the debug panel shows what is sent).
 3. Host the remote config JSON (any static host) and set `VITE_REMOTE_CONFIG_URL`.

@@ -110,7 +110,7 @@ describe('seven weeks of play through src/meta', () => {
   it('the stats screen and the share text read it back', () => {
     const rows = meta.statRows(final.save, start + 48 * DAY + 20 * HOUR, true);
     expect(rows.find((row) => row.label === 'Nights lit')!.value).toBe('42');
-    expect(rows.find((row) => row.label === 'Play time today')!.value).toBe('4 min');
+    expect(rows.find((row) => row.label === 'Play time tonight')!.value).toBe('4 min');
     expect(rows.find((row) => row.label === 'Play time in all')!.value).toBe('2 h 48 min');
     const result = meta.dailyResult(final.save, 49)!;
     expect(meta.dailyShareText({ night: 49, lanterns: result.lanterns, stars: result.stars, attempts: result.attempts, url: 'https://example.com/', wording: 'a' })).toBe(

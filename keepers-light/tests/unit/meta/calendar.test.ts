@@ -124,20 +124,55 @@ describe('utcDayNumber', () => {
 describe('formatCountdown', () => {
   it.each([
     [5 * HOUR + 12 * MINUTE, 'in 5 h 12 min'],
-    [5 * HOUR + 12 * MINUTE + 59_999, 'in 5 h 12 min'],
+    [5 * HOUR + 11 * MINUTE + 1, 'in 5 h 12 min'],
+    [5 * HOUR + 12 * MINUTE + 1, 'in 5 h 13 min'],
+    [5 * HOUR + 12 * MINUTE + 59_999, 'in 5 h 13 min'],
     [5 * HOUR + 5 * MINUTE, 'in 5 h 5 min'],
     [5 * HOUR, 'in 5 h'],
+    [5 * HOUR - 1, 'in 5 h'],
+    [5 * HOUR + 1, 'in 5 h 1 min'],
     [23 * HOUR + 59 * MINUTE, 'in 23 h 59 min'],
+    [23 * HOUR + 59 * MINUTE + 30_000, 'in 24 h'],
+    [DAY, 'in 24 h'],
     [HOUR, 'in 1 h'],
-    [HOUR - 1, 'in 59 min'],
+    [HOUR - 1, 'in 1 h'],
+    [59 * MINUTE, 'in 59 min'],
     [12 * MINUTE, 'in 12 min'],
+    [MINUTE + 1, 'in 2 min'],
     [MINUTE, 'in 1 min'],
-    [MINUTE - 1, 'in under a minute'],
+    [MINUTE - 1, 'in 1 min'],
+    [1, 'in 1 min'],
     [0, 'in under a minute'],
     [-5000, 'in under a minute'],
     [Number.NaN, 'in under a minute'],
+    [Number.POSITIVE_INFINITY, 'in under a minute'],
   ])('%d ms reads "%s"', (ms, text) => {
     expect(formatCountdown(ms)).toBe(text);
+  });
+
+  // ui-8: the sheet said 'in 14 h 22 min' and, a second later, the line under the board 'in 14 h 23 min'.
+  it('rounds up like the line under the board, so the two agree at the same instant', () => {
+    expect(formatCountdown(14 * HOUR + 22 * MINUTE + 20_000)).toBe('in 14 h 23 min');
+    expect(formatCountdown(HOUR + 1000)).toBe('in 1 h 1 min');
+  });
+
+  it('never promises the next puzzle sooner than it comes, and never more than a minute later', () => {
+    const minutesIn = (text: string): number => {
+      const match = /^in (?:(\d+) h)?(?: ?(\d+) min)?$/.exec(text)!;
+      return Number(match[1] ?? 0) * 60 + Number(match[2] ?? 0);
+    };
+    for (let ms = 1; ms <= 26 * HOUR; ms += 7919) {
+      const promised = minutesIn(formatCountdown(ms)) * MINUTE;
+      expect(promised).toBeGreaterThanOrEqual(ms);
+      expect(promised - ms).toBeLessThan(MINUTE);
+    }
+  });
+
+  it('the time until the next night, at any moment of a day, is between 1 min and 24 h', () => {
+    const start = nightStartMs(7);
+    expect(formatCountdown(nextNightAtMs(start) - start)).toBe('in 24 h');
+    expect(formatCountdown(nextNightAtMs(start + 1) - (start + 1))).toBe('in 24 h');
+    expect(formatCountdown(nextNightAtMs(start + DAY - 1) - (start + DAY - 1))).toBe('in 1 min');
   });
 });
 

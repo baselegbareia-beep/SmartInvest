@@ -1,12 +1,14 @@
 import { GAME } from '../../config/game';
 import type { EventName, EventProps, LoggedEvent } from '../../contracts/events';
-import type { AnalyticsSink } from './core';
+import type { AnalyticsContext, AnalyticsSink } from './core';
 
 /**
  * GameAnalytics. Level events become progression events (Start / Complete / Fail with the mode
  * and the level id), everything else becomes a design event `event:subevent` with a numeric
- * value where the event has a natural one. The context (app version, platform, experiment
- * variants) travels as custom fields.
+ * value where the event has a natural one. The event's own properties, the session number and
+ * the context (app version, platform, experiment variants) travel as custom fields, so nothing
+ * the catalogue declares is lost on the way: see `gaCustomFields` for what the SDK's limits do
+ * to them.
  */
 
 /** The part of the GameAnalytics SDK this sink uses, so tests can pass a fake. */
@@ -108,6 +110,48 @@ export function mapToGameAnalytics(event: LoggedEvent): GaCall {
   return { kind: 'design', id, value: finite(mapped.value) };
 }
 
+/** The SDK's limits on custom fields (GAState.MAX_CUSTOM_FIELDS_* in gameanalytics 5.1.0). */
+export const GA_FIELD_LIMITS = { count: 50, keyLength: 64, textLength: 256 } as const;
+
+const GA_FIELD_KEY = new RegExp(`^[a-zA-Z0-9_]{1,${GA_FIELD_LIMITS.keyLength}}$`);
+
+export type GaFields = Record<string, string | number>;
+
+/**
+ * One value as the SDK will take it. It accepts strings (1 to 256 characters) and numbers, and
+ * silently leaves out anything falsy, so a zero cannot be sent as a number: it is left out here
+ * on purpose (an absent count reads as zero) rather than sent as the text '0', which would make
+ * the field a number in one event and a text in the next. A boolean becomes 'true' or 'false',
+ * a text that is too long is cut.
+ */
+function gaFieldValue(value: unknown): string | number | undefined {
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return Number.isFinite(value) && value !== 0 ? value : undefined;
+  if (typeof value === 'string') return value.length > 0 ? value.slice(0, GA_FIELD_LIMITS.textLength) : undefined;
+  return undefined;
+}
+
+/**
+ * The custom fields of one event: its own properties, then `session`, then the context. That is
+ * also the order of precedence (a property of the event is never replaced by a context value of
+ * the same name) and the order in which fields give way at the SDK's limit of fifty.
+ */
+export function gaCustomFields(event: LoggedEvent, context: Readonly<AnalyticsContext>): GaFields {
+  const fields: GaFields = {};
+  let count = 0;
+  for (const source of [event.props, { session: event.session }, context]) {
+    for (const [key, raw] of Object.entries(source)) {
+      if (count >= GA_FIELD_LIMITS.count) return fields;
+      if (Object.hasOwn(fields, key) || !GA_FIELD_KEY.test(key)) continue;
+      const value = gaFieldValue(raw);
+      if (value === undefined) continue;
+      fields[key] = value;
+      count += 1;
+    }
+  }
+  return fields;
+}
+
 export function createGameAnalyticsSink(sdk: GameAnalyticsLike, options: { gameKey: string; secretKey: string; playerId: string }): AnalyticsSink {
   sdk.setEnabledInfoLog?.(false);
   sdk.configureBuild(`web ${GAME.version}`);
@@ -123,7 +167,7 @@ export function createGameAnalyticsSink(sdk: GameAnalyticsLike, options: { gameK
         sdk.onResume?.();
       }
       const call = mapToGameAnalytics(event);
-      const fields = { ...context };
+      const fields = gaCustomFields(event, context);
       if (call.kind === 'progression') sdk.addProgressionEvent(call.status, call.mode, call.id, undefined, call.score, fields);
       else sdk.addDesignEvent(call.id, call.value, fields);
     },

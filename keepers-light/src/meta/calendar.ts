@@ -46,8 +46,8 @@ export function weekdayName(night: number): string {
   return WEEKDAYS[weekdayOfNight(night)]!;
 }
 
-function wholeMinutes(ms: number): { hours: number; minutes: number } {
-  const total = Math.floor(ms / MS_PER_MINUTE);
+/** `total` whole minutes as hours and the minutes left over. */
+function hoursAndMinutes(total: number): { hours: number; minutes: number } {
   return { hours: Math.floor(total / 60), minutes: total % 60 };
 }
 
@@ -56,13 +56,16 @@ function atLeastZero(ms: number): number {
 }
 
 /**
- * Time left until something, for a sentence: 'in 5 h 12 min', 'in 5 h', 'in 12 min',
- * 'in under a minute'. Whole minutes are rounded down, so it never promises more time than is left.
+ * Time left until something, for a sentence: 'in 5 h 12 min', 'in 5 h', 'in 12 min', 'in 1 min'.
+ * Rounded UP to the whole minute, the same way as the line under the board (src/ui/lib/time.ts),
+ * so the two never disagree and neither promises the next puzzle sooner than it comes: 14 h 22 min
+ * and one second is 'in 14 h 23 min', exactly five hours is 'in 5 h', the last minute is
+ * 'in 1 min'. Nothing left (or not a time at all) is 'in under a minute'.
  */
 export function formatCountdown(ms: number): string {
   const left = atLeastZero(ms);
-  if (left < MS_PER_MINUTE) return 'in under a minute';
-  const { hours, minutes } = wholeMinutes(left);
+  if (left === 0) return 'in under a minute';
+  const { hours, minutes } = hoursAndMinutes(Math.ceil(left / MS_PER_MINUTE));
   if (hours === 0) return `in ${minutes} min`;
   return minutes === 0 ? `in ${hours} h` : `in ${hours} h ${minutes} min`;
 }
@@ -75,7 +78,7 @@ export function formatDuration(ms: number): string {
   const length = atLeastZero(ms);
   if (length < MS_PER_MINUTE) return `${Math.floor(length / 1000)} s`;
   if (length < MS_PER_HOUR) return `${Math.floor(length / MS_PER_MINUTE)} min`;
-  const { hours, minutes } = wholeMinutes(length);
+  const { hours, minutes } = hoursAndMinutes(Math.floor(length / MS_PER_MINUTE));
   return `${hours} h ${String(minutes).padStart(2, '0')} min`;
 }
 

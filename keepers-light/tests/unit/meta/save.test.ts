@@ -3,9 +3,10 @@ import { GAME } from '../../../src/config/game';
 import { DEFAULT_TUNABLES } from '../../../src/config/tunables';
 import type { SaveData } from '../../../src/contracts/save';
 import { addPlayTime, discover, equipGlass, noteSessionStart, recordDaily, recordWatchSolved } from '../../../src/meta/progress';
-import { recordReminderDecision, recordReminderPrompt } from '../../../src/meta/reminderPolicy';
+import { recordReminderDecision, recordReminderPrompt, shouldOfferReminder } from '../../../src/meta/reminderPolicy';
 import {
   createSaveStore,
+  erasedSave,
   newSave,
   parseSave,
   SAVE_CAPS,
@@ -14,7 +15,7 @@ import {
   SAVE_WRITE_INTERVAL_MS,
 } from '../../../src/meta/save';
 import { recordSurvey } from '../../../src/meta/wellbeing';
-import { DAY, manualScheduler, memoryStore, seededRandom } from './helpers';
+import { DAY, manualScheduler, memoryStore, seededRandom, type MemoryStore } from './helpers';
 
 const NOW = Date.UTC(2026, 11, 12, 20, 0);
 const KEY = GAME.storage.save;
@@ -40,10 +41,15 @@ function busySave(): SaveData {
   equipGlass(save, 'rose');
   save.daily.progress = { levelId: 'daily-10', path: [4, 5, 6], undos: 1, hints: 0, attempts: 2, moves: 5, activeMs: 12_345 };
   save.watch.progress = { levelId: 'watch-abc', path: [0], undos: 0, hints: 0, attempts: 1, moves: 0, activeMs: 0 };
+  save.watch.challenge = {
+    code: '0A1B2-C3D4E-5F6G',
+    progress: { levelId: 'watch-friend', path: [2, 3], undos: 0, hints: 1, attempts: 1, moves: 1, activeMs: 2_000 },
+  };
+  save.firstSource = 'share_daily';
   save.chapter.read = [0, 1, 2, 3];
   save.settings = { ...save.settings, sound: false, contrast: 'high', textSize: 'large', reduceMotion: true };
   recordReminderPrompt(save, NOW - 3 * DAY);
-  recordReminderDecision(save, 'accepted', NOW - 3 * DAY, { hour: 7, minute: 30 });
+  recordReminderDecision(save, 'accepted', NOW - 3 * DAY, { hour: 7, minute: 30 }, 'best_effort');
   save.reminders.lastNotifiedNight = 9;
   recordSurvey(save, 'yes', NOW - DAY);
   save.ab = { juice: 'full', streak: 'freeze' };
@@ -78,6 +84,24 @@ function expectValid(save: SaveData): void {
   expect(again.save).toEqual(save);
 }
 
+/** `save` with a value that is not the default in everything "Erase progress" keeps. */
+function aboutThePlayer(save: SaveData): SaveData {
+  save.settings = {
+    sound: false,
+    ambience: false,
+    haptics: false,
+    contrast: 'high',
+    textSize: 'large',
+    reduceMotion: true,
+    analytics: false,
+    reminders: { enabled: true, hour: 7, minute: 30 },
+  };
+  save.reminders = { promptedAt: NOW - 3 * DAY, decision: 'accepted', lastNotifiedNight: 9 };
+  save.wellbeing = { lastSurveyAt: NOW - DAY, answers: [{ at: NOW - DAY, answer: 'yes' }] };
+  save.firstSource = 'share_daily';
+  return save;
+}
+
 describe('newSave', () => {
   const save = newSave(NOW, seededRandom(1));
 
@@ -87,12 +111,13 @@ describe('newSave', () => {
       playerId: save.playerId,
       createdAt: NOW,
       lastSeenAt: NOW,
+      firstSource: 'direct',
       ftue: { boardsDone: 0, done: false, skipped: false },
       daily: { results: {}, progress: null, lastLine: null },
       streak: { current: 0, best: 0, lastNight: null, freezes: 2, broken: null },
       chapter: { pages: 0, houses: 0, read: [] },
       discoveries: {},
-      watch: { seedBase: save.watch.seedBase, level: 0, solved: 0, clean: 0, progress: null },
+      watch: { seedBase: save.watch.seedBase, level: 0, solved: 0, clean: 0, progress: null, challenge: null },
       cosmetics: { owned: ['amber'], equipped: 'amber' },
       settings: {
         sound: true,
@@ -238,6 +263,66 @@ describe('parseSave: round trip', () => {
   });
 });
 
+describe('parseSave: the fields added after the first release', () => {
+  /** The busy save as the first release wrote it: no firstSource, no watch.challenge. */
+  function firstRelease(): Record<string, unknown> {
+    const stored = JSON.parse(JSON.stringify(busySave())) as Record<string, unknown>;
+    delete stored.firstSource;
+    delete (stored.watch as Record<string, unknown>).challenge;
+    return stored;
+  }
+
+  it('a save written before they existed loads with their defaults and is not reported as repaired', () => {
+    const result = parse(firstRelease());
+    expect(result).toMatchObject({ fresh: false, repaired: false, future: false, repairs: [] });
+    expect(result.save).toEqual({ ...busySave(), firstSource: 'direct', watch: { ...busySave().watch, challenge: null } });
+    expectValid(result.save);
+  });
+
+  it('such a save is not rewritten on load, and gains the fields with its next change', () => {
+    const store = memoryStore();
+    store.values.set(KEY, JSON.stringify(firstRelease()));
+    const timer = manualScheduler();
+    const saves = createSaveStore(store, () => NOW, seededRandom(1), timer.schedule);
+    expect(saves.loaded.repaired).toBe(false);
+    expect(timer.pending).toHaveLength(0);
+    saves.update((save) => (save.stats.sessions += 1));
+    timer.runAll();
+    expect(JSON.parse(store.values.get(KEY)!)).toMatchObject({ firstSource: 'direct', watch: { challenge: null } });
+  });
+
+  it.each(['direct', 'notification', 'installed', 'crazygames', 'share_daily', 'share_watch', 'share_reply', 'share_game', 'newsletter-12', 'a', 'x'.repeat(24)])(
+    'the source "%s" is kept',
+    (source) => {
+      const result = parse(withValue('firstSource', source));
+      expect(result.repairs).toEqual([]);
+      expect(result.save.firstSource).toBe(source);
+    },
+  );
+
+  it.each(['0A1B2-C3D4E-5F6G', '0a1b2c3d4e5f6g', 'Z', 'A'.repeat(40)])('the challenge code "%s" is kept, with its line', (code) => {
+    const result = parse(withValue('watch.challenge.code', code));
+    expect(result.repairs).toEqual([]);
+    expect(result.save.watch.challenge).toEqual({ code, progress: busySave().watch.challenge!.progress });
+  });
+
+  it('a challenge keeps its code when only its line is unusable, and a line that was never stored is noted', () => {
+    const damaged = parse(withValue('watch.challenge.progress', { levelId: 'watch-friend', path: 'east' }));
+    expect(damaged.repairs).toEqual(['watch.challenge.progress']);
+    expect(damaged.save.watch.challenge).toEqual({ code: '0A1B2-C3D4E-5F6G', progress: null });
+
+    const missing = parse(withValue('watch.challenge', { code: '0A1B2-C3D4E-5F6G' }));
+    expect(missing.repairs).toEqual(['watch.challenge.progress']);
+    expect(missing.save.watch.challenge).toEqual({ code: '0A1B2-C3D4E-5F6G', progress: null });
+  });
+
+  it('a challenge line is validated like the other two: usable cells are kept and its counters repaired', () => {
+    const result = parse(withValue('watch.challenge.progress', { levelId: 'watch-friend', path: [2, 3, 4], undos: -1, hints: 0, attempts: 1, moves: 2, activeMs: 5, slips: 1 }));
+    expect(result.repairs).toEqual(['watch.challenge.progress.undos']);
+    expect(result.save.watch.challenge!.progress).toEqual({ levelId: 'watch-friend', path: [2, 3, 4], undos: 0, hints: 0, attempts: 1, moves: 2, activeMs: 5, slips: 1 });
+  });
+});
+
 describe('parseSave: unknown fields', () => {
   it('are dropped everywhere without counting as a repair', () => {
     const stored = JSON.parse(JSON.stringify(busySave())) as Record<string, Record<string, unknown>>;
@@ -270,6 +355,14 @@ describe('parseSave: one damaged field falls back alone', () => {
     ['createdAt', 1e300, NOW],
     ['lastSeenAt', null, NOW],
     ['lastSeenAt', [], NOW],
+    ['firstSource', 42, 'direct'],
+    ['firstSource', null, 'direct'],
+    ['firstSource', '', 'direct'],
+    ['firstSource', 'Share_Daily', 'direct'],
+    ['firstSource', 'two words', 'direct'],
+    ['firstSource', 'https://example.com/?from=me', 'direct'],
+    ['firstSource', 'a'.repeat(25), 'direct'],
+    ['firstSource', ['share_daily'], 'direct'],
     // first night
     ['ftue.boardsDone', 4, 0],
     ['ftue.boardsDone', -1, 0],
@@ -383,6 +476,18 @@ describe('parseSave: one damaged field falls back alone', () => {
     ['daily.lastLine', [0, 1, 2], null],
     ['watch.progress', { levelId: 'watch-abc', path: [null] }, null],
     ['watch.progress', 12, null],
+    // a friend's challenge
+    ['watch.challenge', 'XXXXX-XXXXX-XXXX', null],
+    ['watch.challenge', ['0A1B2-C3D4E-5F6G'], null],
+    ['watch.challenge', { progress: null }, null],
+    ['watch.challenge', { code: 7, progress: null }, null],
+    ['watch.challenge', { code: '', progress: null }, null],
+    ['watch.challenge', { code: '0A1B2 C3D4E 5F6G', progress: null }, null],
+    ['watch.challenge', { code: '<script>', progress: null }, null],
+    ['watch.challenge', { code: 'A'.repeat(41), progress: null }, null],
+    ['watch.challenge.progress', 'half', null],
+    ['watch.challenge.progress', { levelId: 'watch-friend', path: [] }, null],
+    ['watch.challenge.progress', { levelId: 'watch-friend', path: [1, 2.5] }, null],
   ];
 
   it.each(cases)('%s = %j', (path, stored, expected) => {
@@ -412,7 +517,7 @@ describe('parseSave: one damaged field falls back alone', () => {
   });
 
   it('null is a valid value where the contract allows it', () => {
-    for (const path of ['daily.progress', 'daily.lastLine', 'watch.progress', 'streak.lastNight', 'reminders.promptedAt', 'wellbeing.lastSurveyAt']) {
+    for (const path of ['daily.progress', 'daily.lastLine', 'watch.progress', 'watch.challenge', 'watch.challenge.progress', 'streak.lastNight', 'reminders.promptedAt', 'wellbeing.lastSurveyAt']) {
       const result = parse(withValue(path, null));
       expect(result.repairs).toEqual([]);
       expect(at(result.save, path)).toBeNull();
@@ -781,7 +886,7 @@ describe('createSaveStore', () => {
     expect(JSON.parse(store.values.get(KEY)!).v).toBe(1);
   });
 
-  it('erase goes back to a brand-new save at once, in the same object', () => {
+  it('erase starts the game over at once, in the same object, and drops a kept newer save', () => {
     const store = memoryStore();
     store.values.set(KEY, JSON.stringify(busySave()));
     store.values.set(`${KEY}.future`, '{"v":2}');
@@ -806,12 +911,37 @@ describe('createSaveStore', () => {
     expect(store.writes).toHaveLength(1);
   });
 
-  it('erasing twice gives two different players', () => {
+  // ui-1: erasing switched anonymous statistics back on and dropped high contrast, large text, reduced motion and sound.
+  it('erase keeps what the player told the game about themselves, in memory and in storage', () => {
+    const store = memoryStore();
+    const before = aboutThePlayer(busySave());
+    store.values.set(KEY, JSON.stringify(before));
+    const { saves } = open(store);
+
+    saves.erase();
+    for (const save of [saves.data, JSON.parse(store.values.get(KEY)!) as SaveData]) {
+      expect(save.settings).toEqual(before.settings);
+      expect(save.settings.analytics).toBe(false);
+      expect(save.reminders).toEqual(before.reminders);
+      expect(save.wellbeing).toEqual({ lastSurveyAt: before.wellbeing.lastSurveyAt, answers: [] });
+      expect(save.firstSource).toBe('share_daily');
+      expect(save.streak.current).toBe(0);
+      expect(save.ab).toEqual({});
+    }
+
+    const reloaded = open(store);
+    expect(reloaded.saves.loaded).toEqual({ fresh: false, repaired: false, future: false, repairs: [] });
+    expect(reloaded.saves.data).toEqual(saves.data);
+  });
+
+  it('erasing twice gives two different players and still keeps the settings', () => {
     const { saves } = open();
+    saves.update((save) => (save.settings.textSize = 'large'));
     saves.erase();
     const first = saves.data.playerId;
     saves.erase();
     expect(saves.data.playerId).not.toBe(first);
+    expect(saves.data.settings.textSize).toBe('large');
   });
 
   it('reports storage the browser refused', () => {
@@ -871,5 +1001,456 @@ describe('createSaveStore', () => {
     expect(store.writes).toHaveLength(1);
     vi.advanceTimersByTime(1000);
     expect(store.writes).toHaveLength(1);
+  });
+});
+
+describe('erasedSave', () => {
+  const LATER = NOW + 5000;
+  const KEPT = ['settings', 'reminders', 'wellbeing', 'firstSource'] as const;
+
+  it('the save it is tested on differs from a new one in every kept field and in every section of progress', () => {
+    const before = aboutThePlayer(busySave());
+    const blank = newSave(LATER, seededRandom(5));
+    for (const [name, value] of Object.entries(before.settings)) expect(value, name).not.toEqual(blank.settings[name as keyof SaveData['settings']]);
+    for (const [name, value] of Object.entries(before.settings.reminders)) expect(value, name).not.toBe(blank.settings.reminders[name as 'enabled' | 'hour' | 'minute']);
+    for (const [name, value] of Object.entries(before.reminders)) expect(value, name).not.toBeNull();
+    expect(before.wellbeing.lastSurveyAt).not.toBeNull();
+    expect(before.firstSource).not.toBe(blank.firstSource);
+    for (const name of Object.keys(blank) as Array<keyof SaveData>) {
+      if (name !== 'v') expect(before[name], name).not.toEqual(blank[name]);
+    }
+  });
+
+  it('keeps every setting, the record of the reminder offer, the time of the last wellbeing question and the first source', () => {
+    const before = aboutThePlayer(busySave());
+    const after = erasedSave(before, LATER, seededRandom(5));
+    expect(after.settings).toEqual({
+      sound: false,
+      ambience: false,
+      haptics: false,
+      contrast: 'high',
+      textSize: 'large',
+      reduceMotion: true,
+      analytics: false,
+      reminders: { enabled: true, hour: 7, minute: 30 },
+    });
+    expect(after.reminders).toEqual({ promptedAt: NOW - 3 * DAY, decision: 'accepted', lastNotifiedNight: 9 });
+    expect(after.wellbeing.lastSurveyAt).toBe(NOW - DAY);
+    expect(after.firstSource).toBe('share_daily');
+  });
+
+  it('everything else is exactly as in a new save: player id, first night, dailies, streak, chapter, Night Watch, glass, statistics, answers, experiments', () => {
+    const before = aboutThePlayer(busySave());
+    const after = erasedSave(before, LATER, seededRandom(5));
+    const blank = newSave(LATER, seededRandom(5));
+    for (const name of Object.keys(blank) as Array<keyof SaveData>) {
+      if (!(KEPT as readonly string[]).includes(name)) expect(after[name], name).toEqual(blank[name]);
+    }
+    expect(after.wellbeing.answers).toEqual([]);
+    expect(Object.keys(after)).toEqual(Object.keys(blank));
+    expect(after.createdAt).toBe(LATER);
+    expect(after.playerId).not.toBe(before.playerId);
+    expect(after.watch.seedBase).not.toBe(before.watch.seedBase);
+    expect(after.watch.challenge).toBeNull();
+    expect(after.ab).toEqual({});
+    expectValid(after);
+  });
+
+  it('a player who declined the reminder is not offered it again after erasing and relighting three nights', () => {
+    const before = busySave();
+    before.settings.reminders.enabled = false;
+    before.reminders = { promptedAt: NOW - 3 * DAY, decision: 'declined', lastNotifiedNight: null };
+    const after = erasedSave(before, LATER, seededRandom(5));
+    for (let night = 1; night <= 3; night++) {
+      recordDaily(after, { night, stars: 3, attempts: 1, undos: 0, hints: 0, timeMs: 1000, lanterns: 2, cells: 9, path: [0], nowMs: LATER }, DEFAULT_TUNABLES.streak);
+    }
+    expect(shouldOfferReminder(after, DEFAULT_TUNABLES.reminders, 'best_effort')).toBe(false);
+  });
+
+  it('erasing a new save changes nothing but the player', () => {
+    const before = newSave(NOW, seededRandom(4));
+    const after = erasedSave(before, NOW, seededRandom(5));
+    expect(after).toEqual(newSave(NOW, seededRandom(5)));
+  });
+
+  it('shares nothing with the save it was made from', () => {
+    const before = aboutThePlayer(busySave());
+    const snapshot = JSON.stringify(before);
+    const after = erasedSave(before, LATER, seededRandom(5));
+    after.settings.sound = true;
+    after.settings.reminders.hour = 12;
+    after.reminders.decision = null;
+    after.wellbeing.lastSurveyAt = null;
+    expect(JSON.stringify(before)).toBe(snapshot);
+  });
+});
+
+describe('createSaveStore: two copies of the game on one device', () => {
+  const lightNight = (night: number) => (save: SaveData) => {
+    recordDaily(save, { night, stars: 3, attempts: 1, undos: 0, hints: 0, timeMs: 30_000, lanterns: 4, cells: 20, path: [0, 1, 2], nowMs: NOW }, DEFAULT_TUNABLES.streak);
+  };
+
+  /** A copy of the game over `store`, counting how often it was told that it is stale. */
+  function copy(store: MemoryStore, seed: number) {
+    const timer = manualScheduler();
+    const saves = createSaveStore(store, () => NOW, seededRandom(seed), timer.schedule);
+    const told = { times: 0 };
+    saves.onStale(() => {
+      told.times += 1;
+    });
+    return { saves, timer, told };
+  }
+
+  function seeded(options?: Parameters<typeof memoryStore>[0]): MemoryStore {
+    const store = memoryStore(options);
+    store.values.set(KEY, JSON.stringify(busySave()));
+    return store;
+  }
+
+  // app-1, platform-1: tab B open, tab A lights a night, tab B is hidden and writes its old copy over A's.
+  it('a copy that was only looked at does not write over a night lit in another copy', () => {
+    const store = seeded();
+    const b = copy(store, 2);
+    const a = copy(store, 1);
+
+    a.saves.update(lightNight(10));
+    a.saves.flush();
+    const lit = store.values.get(KEY)!;
+    expect(JSON.parse(lit).streak).toMatchObject({ current: 10, lastNight: 10 });
+
+    // What hiding a page does: the play time is committed, then the save is flushed.
+    b.saves.update((save) => addPlayTime(save, 3_656, NOW));
+    b.saves.flush();
+    expect(store.values.get(KEY)).toBe(lit);
+    expect(b.saves.isStale()).toBe(true);
+    expect(b.told.times).toBe(1);
+    expect(a.saves.isStale()).toBe(false);
+    expect(a.told.times).toBe(0);
+
+    const next = copy(store, 3);
+    expect(next.saves.loaded).toEqual({ fresh: false, repaired: false, future: false, repairs: [] });
+    expect(next.saves.data).toEqual(a.saves.data);
+    expect(next.saves.data.daily.results['10']).toBeDefined();
+  });
+
+  it('the scheduled write of a stale copy is refused as well', () => {
+    const store = seeded();
+    const b = copy(store, 2);
+    const a = copy(store, 1);
+    a.saves.update(lightNight(10));
+    a.timer.runAll();
+    const lit = store.values.get(KEY)!;
+
+    b.saves.update((save) => (save.daily.progress = { levelId: 'daily-10', path: [0, 1, 2], undos: 0, hints: 0, attempts: 1, moves: 2, activeMs: 900 }));
+    expect(b.told.times).toBe(0);
+    b.timer.runAll();
+    expect(store.values.get(KEY)).toBe(lit);
+    expect(b.told.times).toBe(1);
+    expect(b.saves.isStale()).toBe(true);
+  });
+
+  it('asking tells at once, before anything was written; the listener runs once however often it is asked', () => {
+    const store = seeded();
+    const b = copy(store, 2);
+    const a = copy(store, 1);
+    expect(b.saves.isStale()).toBe(false);
+    a.saves.update(lightNight(10));
+    expect(b.saves.isStale()).toBe(false);
+    a.saves.flush();
+
+    expect(b.saves.isStale()).toBe(true);
+    expect(b.told.times).toBe(1);
+    for (let i = 0; i < 5; i++) expect(b.saves.isStale()).toBe(true);
+    b.saves.flush();
+    expect(b.told.times).toBe(1);
+  });
+
+  it('a stale copy goes on being played in memory and never writes, now or later', () => {
+    const store = seeded();
+    const b = copy(store, 2);
+    const a = copy(store, 1);
+    a.saves.update(lightNight(10));
+    a.saves.flush();
+    const lit = store.values.get(KEY)!;
+    const writesSoFar = store.writes.length;
+
+    b.saves.update((save) => (save.stats.undos += 1));
+    b.timer.runAll();
+    expect(b.saves.isStale()).toBe(true);
+    const undos = b.saves.data.stats.undos;
+    for (let i = 0; i < 20; i++) {
+      b.saves.update((save) => (save.stats.undos += 1));
+      b.timer.runAll();
+      b.saves.flush();
+    }
+    expect(b.saves.data.stats.undos).toBe(undos + 20);
+    expect(b.timer.pending).toHaveLength(0);
+    expect(store.values.get(KEY)).toBe(lit);
+    expect(store.writes).toHaveLength(writesSoFar);
+    expect(b.told.times).toBe(1);
+
+    // Still stale after the other copy's text is gone: its memory is older than what was saved.
+    store.values.delete(KEY);
+    b.saves.update((save) => (save.stats.undos += 1));
+    b.saves.flush();
+    expect(b.saves.isStale()).toBe(true);
+    expect(store.values.has(KEY)).toBe(false);
+  });
+
+  it('a stale copy reports storage as it is: staleness is not a failed write', () => {
+    const store = seeded();
+    const b = copy(store, 2);
+    const a = copy(store, 1);
+    a.saves.update(lightNight(10));
+    a.saves.flush();
+    b.saves.update((save) => (save.stats.undos += 1));
+    b.saves.flush();
+    expect(b.saves.isStale()).toBe(true);
+    expect(b.saves.persistent).toBe(true);
+  });
+
+  it('the copy that saved last is not stale, and the two can take turns only until one falls behind', () => {
+    const store = seeded();
+    const a = copy(store, 1);
+    a.saves.update((save) => (save.stats.undos += 1));
+    a.saves.flush();
+    const b = copy(store, 2);
+    b.saves.update((save) => (save.stats.hints += 1));
+    b.saves.flush();
+    expect(b.saves.isStale()).toBe(false);
+    expect(a.saves.isStale()).toBe(true);
+    expect(JSON.parse(store.values.get(KEY)!).stats).toMatchObject({ undos: busySave().stats.undos + 1, hints: busySave().stats.hints + 1 });
+  });
+
+  it('one copy alone is never stale, whatever it does', () => {
+    const store = seeded();
+    const a = copy(store, 1);
+    for (let i = 0; i < 30; i++) {
+      a.saves.update((save) => (save.stats.undos += 1));
+      if (i % 3 === 0) a.timer.runAll();
+      if (i % 7 === 0) a.saves.flush();
+      expect(a.saves.isStale()).toBe(false);
+    }
+    a.saves.flush();
+    expect(JSON.parse(store.values.get(KEY)!).stats.undos).toBe(busySave().stats.undos + 30);
+    expect(a.told.times).toBe(0);
+  });
+
+  it('a first visit in two tabs at once: the second copy does not replace the first player', () => {
+    const store = memoryStore();
+    const a = copy(store, 1);
+    const b = copy(store, 2);
+    expect(a.saves.loaded.fresh && b.saves.loaded.fresh).toBe(true);
+    a.timer.runAll();
+    const first = store.values.get(KEY)!;
+    b.timer.runAll();
+    expect(store.values.get(KEY)).toBe(first);
+    expect(JSON.parse(first).playerId).toBe(a.saves.data.playerId);
+    expect(b.saves.isStale()).toBe(true);
+    expect(b.told.times).toBe(1);
+  });
+
+  it('a first visit, a repaired save and an unreadable save still get their first write', () => {
+    const fresh = copy(memoryStore(), 1);
+    fresh.timer.runAll();
+    expect(fresh.saves.isStale()).toBe(false);
+
+    const damaged = memoryStore();
+    damaged.values.set(KEY, JSON.stringify(withValue('settings.reminders.hour', 99)));
+    const repaired = copy(damaged, 1);
+    repaired.timer.runAll();
+    expect(JSON.parse(damaged.values.get(KEY)!).settings.reminders.hour).toBe(20);
+    expect(repaired.saves.isStale()).toBe(false);
+
+    const garbage = memoryStore();
+    garbage.values.set(KEY, '<html>');
+    const replaced = copy(garbage, 1);
+    replaced.timer.runAll();
+    expect(JSON.parse(garbage.values.get(KEY)!).playerId).toBe(replaced.saves.data.playerId);
+    expect(replaced.saves.isStale()).toBe(false);
+    expect(fresh.told.times + repaired.told.times + replaced.told.times).toBe(0);
+  });
+
+  it('a newer version of the game saving in another copy makes this one stale too', () => {
+    const store = seeded();
+    const old = copy(store, 1);
+    const newer = JSON.stringify({ ...busySave(), v: 2, somethingNew: true });
+    store.values.set(KEY, newer);
+    old.saves.update((save) => (save.stats.undos += 1));
+    old.saves.flush();
+    expect(store.values.get(KEY)).toBe(newer);
+    expect(old.saves.isStale()).toBe(true);
+  });
+
+  it.each([
+    ['removed', (store: MemoryStore) => store.values.delete(KEY)],
+    ['emptied', (store: MemoryStore) => store.values.set(KEY, '')],
+  ])('storage cleared under a copy (the key %s) is not staleness: the save is written again', (_name, clear) => {
+    const store = seeded();
+    const a = copy(store, 1);
+    a.saves.update((save) => (save.stats.undos += 1));
+    a.saves.flush();
+
+    clear(store);
+    expect(a.saves.isStale()).toBe(false);
+    a.saves.flush();
+    expect(store.values.get(KEY) || null).toBeNull();
+
+    a.saves.update((save) => (save.stats.undos += 1));
+    a.saves.flush();
+    expect(a.saves.isStale()).toBe(false);
+    expect(JSON.parse(store.values.get(KEY)!)).toEqual(a.saves.data);
+    expect(a.told.times).toBe(0);
+  });
+
+  it('a failed write is not staleness when the store keeps the refused text in memory', () => {
+    const store = seeded({ accept: false });
+    const a = copy(store, 1);
+    for (let i = 0; i < 3; i++) {
+      a.saves.update((save) => (save.stats.undos += 1));
+      a.timer.runAll();
+      a.saves.flush();
+      expect(a.saves.persistent).toBe(false);
+      expect(a.saves.isStale()).toBe(false);
+    }
+    expect(JSON.parse(store.values.get(KEY)!).stats.undos).toBe(busySave().stats.undos + 3);
+    expect(a.told.times).toBe(0);
+  });
+
+  it('a failed write is not staleness when the old text stays in storage, and the save goes through once storage accepts again', () => {
+    const full = { on: true };
+    const store = seeded();
+    const quota: MemoryStore = {
+      ...store,
+      set: (key, value) => (full.on ? false : store.set(key, value)),
+    };
+    const a = copy(quota, 1);
+    const stored = store.values.get(KEY)!;
+    for (let i = 0; i < 3; i++) {
+      a.saves.update((save) => (save.stats.undos += 1));
+      a.timer.runAll();
+      a.saves.flush();
+      expect(store.values.get(KEY)).toBe(stored);
+      expect(a.saves.persistent).toBe(false);
+      expect(a.saves.isStale()).toBe(false);
+    }
+
+    full.on = false;
+    a.saves.flush();
+    expect(JSON.parse(store.values.get(KEY)!).stats.undos).toBe(busySave().stats.undos + 3);
+    expect(a.saves.persistent).toBe(true);
+    expect(a.saves.isStale()).toBe(false);
+    expect(a.told.times).toBe(0);
+  });
+
+  it('while its own writes fail, a copy still notices that another one saved', () => {
+    const store = seeded();
+    const quota: MemoryStore = { ...store, set: () => false };
+    const a = copy(quota, 1);
+    a.saves.update((save) => (save.stats.undos += 1));
+    a.saves.flush();
+    expect(a.saves.isStale()).toBe(false);
+
+    const b = copy(store, 2);
+    b.saves.update(lightNight(10));
+    b.saves.flush();
+    expect(a.saves.isStale()).toBe(true);
+    expect(a.told.times).toBe(1);
+  });
+
+  it('a memory store is never stale, even if what it returns changes', () => {
+    const store = seeded({ persistent: false });
+    const a = copy(store, 1);
+    store.values.set(KEY, JSON.stringify({ ...busySave(), lastSeenAt: NOW + 1 }));
+    expect(a.saves.isStale()).toBe(false);
+    a.saves.update((save) => (save.stats.undos += 1));
+    a.saves.flush();
+    expect(a.saves.isStale()).toBe(false);
+    expect(JSON.parse(store.values.get(KEY)!)).toEqual(a.saves.data);
+    expect(a.told.times).toBe(0);
+  });
+
+  it('erase on a stale copy is the player\'s wish: it writes over what is stored, and the copy is no longer stale', () => {
+    const store = seeded();
+    const b = copy(store, 2);
+    const a = copy(store, 1);
+    a.saves.update(lightNight(10));
+    a.saves.flush();
+    b.saves.update((save) => (save.settings.contrast = 'normal'));
+    b.saves.flush();
+    expect(b.saves.isStale()).toBe(true);
+
+    b.saves.erase();
+    expect(b.saves.isStale()).toBe(false);
+    expect(JSON.parse(store.values.get(KEY)!)).toEqual(b.saves.data);
+    expect(b.saves.data.daily.results).toEqual({});
+    expect(b.saves.data.settings.contrast).toBe('normal');
+
+    b.saves.update((save) => (save.ftue.boardsDone = 1));
+    expect(b.timer.pending).toHaveLength(1);
+    b.timer.runAll();
+    expect(JSON.parse(store.values.get(KEY)!).ftue.boardsDone).toBe(1);
+    expect(b.saves.isStale()).toBe(false);
+    expect(b.told.times).toBe(1);
+
+    // The other copy now holds the erased player's nights: it must not bring them back.
+    a.saves.update((save) => (save.stats.undos += 1));
+    a.saves.flush();
+    expect(JSON.parse(store.values.get(KEY)!)).toEqual(b.saves.data);
+    expect(a.saves.isStale()).toBe(true);
+    expect(a.told.times).toBe(1);
+  });
+
+  it('after an erase a copy can fall behind again, and is told again', () => {
+    const store = seeded();
+    const b = copy(store, 2);
+    const a = copy(store, 1);
+    a.saves.update(lightNight(10));
+    a.saves.flush();
+    expect(b.saves.isStale()).toBe(true);
+    b.saves.erase();
+    expect(b.told.times).toBe(1);
+
+    const c = copy(store, 3);
+    c.saves.update(lightNight(1));
+    c.saves.flush();
+    expect(b.saves.isStale()).toBe(true);
+    expect(b.told.times).toBe(2);
+  });
+
+  it('every listener is told; one added after the copy went stale is not', () => {
+    const store = seeded();
+    const b = copy(store, 2);
+    const also = { times: 0 };
+    b.saves.onStale(() => {
+      also.times += 1;
+    });
+    const a = copy(store, 1);
+    a.saves.update(lightNight(10));
+    a.saves.flush();
+    expect(b.saves.isStale()).toBe(true);
+    expect([b.told.times, also.times]).toEqual([1, 1]);
+
+    const late = { times: 0 };
+    b.saves.onStale(() => {
+      late.times += 1;
+    });
+    expect(b.saves.isStale()).toBe(true);
+    expect(late.times).toBe(0);
+  });
+
+  it('a store that cannot be read is never stale and never interrupts play', () => {
+    const blind = {
+      persistent: true,
+      get: (): string | null => {
+        throw new Error('SecurityError');
+      },
+      set: (): boolean => true,
+      remove: (): void => {},
+    };
+    const saves = createSaveStore(blind, () => NOW, seededRandom(1), manualScheduler().schedule);
+    saves.update((save) => (save.stats.sessions = 1));
+    saves.flush();
+    expect(saves.isStale()).toBe(false);
   });
 });

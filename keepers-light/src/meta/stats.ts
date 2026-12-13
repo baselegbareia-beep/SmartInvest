@@ -11,7 +11,8 @@ export function nightsText(nights: number): string {
  * The rows of the stats screen, top to bottom. Play time is always among them: the player can
  * see how long they have played today and in all. With `showStreak` false (the no-streak arm) the
  * two streak rows are left out. Only the best streak is highlighted.
- * "Days played" stops counting at the 400 days the save remembers.
+ * "Nights played" stops counting at the 400 the save remembers. A night is one UTC day (see
+ * calendar.ts), so the days the save counts are nights, and "tonight" is the UTC day of `nowMs`.
  */
 export function statRows(
   save: SaveData,
@@ -25,10 +26,10 @@ export function statRows(
       ? [row('Current streak', nightsText(save.streak.current)), row('Best streak', nightsText(save.streak.best), true)]
       : []),
     row('Clean lines', String(save.stats.cleanLines)),
-    row('Night Watch boards', String(save.watch.solved)),
+    row('Night Watch islands', String(save.watch.solved)),
     row('Hints used', String(save.stats.hints)),
-    row('Days played', String(save.stats.daysPlayed.length)),
-    row('Play time today', formatDuration(playTimeToday(save, nowMs))),
+    row('Nights played', String(save.stats.daysPlayed.length)),
+    row('Play time tonight', formatDuration(playTimeToday(save, nowMs))),
     row('Play time in all', formatDuration(save.stats.playMs)),
   ];
 }

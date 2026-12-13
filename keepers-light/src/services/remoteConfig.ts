@@ -25,33 +25,47 @@ type Rule =
 const flag: Rule = { kind: 'boolean' };
 const oneOf = (...values: string[]): Rule => ({ kind: 'oneOf', values });
 const count = (min: number, max: number): Rule => ({ kind: 'number', min, max, integer: true });
-const chance: Rule = { kind: 'number', min: 0, max: 1, integer: false };
+const fraction = (min: number, max: number): Rule => ({ kind: 'number', min, max, integer: false });
 
 /**
  * Every tunable that may be overridden, by dotted path. A path that is not here, a value of the
- * wrong type, an unknown word or a number outside its bounds is ignored. A unit test keeps this
- * table in step with DEFAULT_TUNABLES.
+ * wrong type, an unknown word or a number outside its bounds is ignored: the default stays, the
+ * value is never pulled to the nearest bound. A unit test keeps this table in step with
+ * DEFAULT_TUNABLES.
+ *
+ * The bounds are where the player-first rules of CLAUDE.md are enforced against the remote file
+ * (and against an experiment arm, which passes the same check). The file may tune inside them;
+ * it cannot switch a promise off.
  */
 export const TUNABLE_RULES: Readonly<Record<string, Rule>> = {
   'ftue.enabled': flag,
-  'ftue.idleHintMs': count(0, 60_000),
+  // The ghost finger of the first boards is help: it may come sooner or later, not never.
+  'ftue.idleHintMs': count(0, 20_000),
   juice: oneOf('full', 'minimal'),
   'watch.curve': oneOf('saw', 'linear'),
   'watch.access': oneOf('always', 'afterDaily'),
-  'watch.rareLanternChance': chance,
-  'watch.rareLanternMinSolved': count(0, 10_000),
+  // The lamp glass the game shows as "to find" must stay findable: no fake scarcity. So the
+  // chance has a floor (one board in twenty) and the wait before the first one has a ceiling.
+  'watch.rareLanternChance': fraction(0.05, 1),
+  'watch.rareLanternMinSolved': count(0, 30),
   'daily.reward': oneOf('journal', 'lantern'),
   'share.wording': oneOf('a', 'b'),
   'streak.mode': oneOf('freeze', 'none'),
-  'streak.maxFreezes': count(0, 10),
-  // At least 1: "a freeze every 0 nights" has no meaning.
-  'streak.freezeEveryNights': count(1, 365),
-  'streak.repairMaxMissedNights': count(0, 365),
-  'wellbeing.breakReminderMinutes': count(0, 1_440),
-  'wellbeing.surveyIntervalDays': count(0, 3_650),
-  'wellbeing.surveyMinDailies': count(0, 10_000),
-  'reminders.minDailiesBeforePrompt': count(0, 10_000),
-  'reminders.promptCooldownDays': count(0, 3_650),
+  // "Streak freezes are free and automatic": at least one can be held, and one is earned back
+  // at least every thirty nights ("every 0 nights" would also have no meaning).
+  'streak.maxFreezes': count(1, 10),
+  'streak.freezeEveryNights': count(1, 30),
+  // "A broken streak can be mended by playing": never zero nights.
+  'streak.repairMaxMissedNights': count(1, 365),
+  // "Play-time statistics are visible ... a one-question wellbeing check once a month": the
+  // break note cannot be switched off or made a nag, the check stays about monthly and cannot
+  // be put off behind a count of dailies nobody reaches.
+  'wellbeing.breakReminderMinutes': count(10, 240),
+  'wellbeing.surveyIntervalDays': count(28, 35),
+  'wellbeing.surveyMinDailies': count(1, 30),
+  // "Reminders are ... offered once after three daily puzzles": later is allowed, earlier is not.
+  'reminders.minDailiesBeforePrompt': count(3, 365),
+  // "Hints are always free": a hint always shows at least one step.
   'hint.steps': count(1, 20),
 };
 
@@ -299,6 +313,9 @@ export function createRemoteConfig(deps: RemoteConfigDeps): RemoteConfigService 
     tunables,
     variants: Object.freeze(variants),
     assignments,
+    // An address is built in exactly when the build variable was set for this target (the
+    // sandboxed preview blanks it at build time), and `refresh` fetches exactly then.
+    fetchesFile: url !== '',
     refresh(): Promise<void> {
       // Once a session is enough: the file only takes effect in the next one.
       if (url === '' || fetched) return Promise.resolve();

@@ -9,8 +9,10 @@ import type { Analytics, Clock, KeyValueStore } from '../../contracts/services';
  *
  * Two kinds of sink exist. Local sinks (the ring buffer, the development console) stay on this
  * device and always run. Remote sinks send data elsewhere: they run only while the player's
- * "anonymous statistics" setting is on AND the browser does not send a Global Privacy Control
- * signal. A remote sink's SDK is not even loaded until both hold.
+ * "anonymous statistics" setting is on AND the browser sends no privacy signal (Global Privacy
+ * Control or Do Not Track). A remote sink's SDK is not even loaded until both hold, and a sink
+ * that is loaded is told the moment either stops holding: its `setEnabled(false)` must leave
+ * nothing waiting to be sent.
  */
 
 export type AnalyticsContext = Record<string, string | number | boolean>;
@@ -19,13 +21,16 @@ export interface AnalyticsSink {
   event(event: LoggedEvent, context: Readonly<AnalyticsContext>): void;
   /** The page is being hidden: send whatever is buffered. */
   flush?(): void;
-  /** Called when the player's setting or the privacy signal turns this sink off or on again. */
+  /**
+   * The player's setting turned this sink off or on again. After `false` the sink sends nothing,
+   * not even what it had already accepted; after `true` it carries on with later events.
+   */
   setEnabled?(on: boolean): void;
 }
 
 export interface SinkSpec {
   name: string;
-  /** Remote sinks obey setEnabled(false) and Global Privacy Control. */
+  /** Remote sinks obey setEnabled(false) and the browser's privacy signal. */
   remote: boolean;
   /** Called at most once, the first time the sink is needed. May resolve later (a lazy SDK). */
   load(): AnalyticsSink | Promise<AnalyticsSink>;
@@ -34,9 +39,10 @@ export interface SinkSpec {
 export interface AnalyticsCoreDeps {
   store: KeyValueStore;
   clock: Clock;
+  /** The session number at start; `setSession` moves it on without a page load. */
   session: number;
   sinks: SinkSpec[];
-  /** navigator.globalPrivacyControl === true */
+  /** The browser asks not to be tracked (see `privacySignal` in ./index). Fixed for the visit. */
   privacySignal: boolean;
   /** The "anonymous statistics" setting at start. Default on; the app sets the saved value. */
   enabled?: boolean;
@@ -80,7 +86,8 @@ function isThenable(value: AnalyticsSink | Promise<AnalyticsSink>): value is Pro
 }
 
 export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
-  const { store, clock, session } = deps;
+  const { store, clock } = deps;
+  let session = deps.session;
   const ring = readEventLog(store);
   let ringDirty = false;
   let enabled = deps.enabled ?? true;
@@ -175,6 +182,10 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
       context = { ...context, ...next };
     },
 
+    setSession(next): void {
+      session = next;
+    },
+
     flush(): void {
       if (ringDirty) {
         ringDirty = false;
@@ -193,5 +204,15 @@ export function createAnalyticsCore(deps: AnalyticsCoreDeps): Analytics {
     recent: () => ring.slice(),
 
     sinks: () => ['local', ...slots.filter((slot) => slot.state !== 'failed' && allowed(slot)).map((slot) => slot.spec.name)],
+
+    // Decided by the build and the browser alone, so the privacy text built from it cannot change
+    // while the player reads it: neither the switch nor an SDK that failed to load moves it.
+    remoteSinks: () => (deps.privacySignal ? [] : slots.filter((slot) => slot.spec.remote).map((slot) => slot.spec.name)),
+
+    forget(): void {
+      ring.length = 0;
+      ringDirty = false;
+      store.remove(GAME.storage.eventLog);
+    },
   };
 }
