@@ -6,6 +6,10 @@ import type { Sfx } from '../contracts/services';
  * rings one step higher up a pentatonic scale than the one before it.
  *
  * All methods are safe before unlock(), when audio is unavailable, and when sound is off.
+ *
+ * While nothing can be heard (sound switched off, or muted by the portal) no audio context is
+ * made, and one that exists is put to rest: an open context keeps a phone's audio hardware awake
+ * even when it plays silence.
  */
 
 /** Semitone offsets of a major pentatonic scale over two and a half octaves. */
@@ -16,6 +20,9 @@ const semitones = (n: number): number => Math.pow(2, n / 12);
 
 /** How long a chime that could not play yet is worth playing late. */
 const KEEP_MISSED_MS = 1200;
+
+/** After sound is switched off: long enough for the fade, then the audio context rests. */
+const REST_AFTER_MS = 400;
 
 const clock = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -39,6 +46,12 @@ export function createSfx(): Sfx {
   let lastStepAt = 0;
   /** The last chime asked for while the browser still held audio back, and when it was asked. */
   let missed: { at: number; play: (g: Graph) => void } | null = null;
+  /** The player has done something since the page loaded: only then may audio be started. */
+  let gestured = false;
+  let restTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Whether anything could be heard at all with the present settings (the ambience needs sound too). */
+  const audible = (): boolean => sound && !muted;
 
   function build(): Graph | null {
     if (graph || failed) return graph;
@@ -250,11 +263,46 @@ export function createSfx(): Sfx {
     tone(g, freq * 3.01, length * 0.3, volume * 0.12, { delay, bus: g.chimeBus });
   }
 
+  /**
+   * Brings audio in line with the settings: running when something can be heard and the player
+   * has made a gesture, at rest when nothing can.
+   */
+  function wake(): void {
+    if (restTimer !== null) {
+      clearTimeout(restTimer);
+      restTimer = null;
+    }
+    if (!audible()) {
+      if (!graph) return;
+      restTimer = setTimeout(() => {
+        restTimer = null;
+        if (audible() || !graph) return;
+        try {
+          if (graph.ctx.state === 'running') void graph.ctx.suspend().catch(() => undefined);
+        } catch {
+          /* ignore */
+        }
+      }, REST_AFTER_MS);
+      return;
+    }
+    if (!gestured) return;
+    const g = build();
+    if (!g) return;
+    try {
+      // Asked on every gesture, because browsers differ on which one counts (a touch only when
+      // the finger lifts) and may take audio away again: iOS reports 'interrupted' after a call.
+      if (g.ctx.state === 'running') updateAmbience();
+      else if (g.ctx.state !== 'closed' && !document.hidden) void g.ctx.resume().then(onRunning, () => undefined);
+    } catch {
+      /* ignore */
+    }
+  }
+
   function onVisibility(): void {
     if (!graph) return;
     try {
-      if (document.hidden) void graph.ctx.suspend();
-      else void graph.ctx.resume().then(onRunning, () => undefined);
+      if (document.hidden) void graph.ctx.suspend().catch(() => undefined);
+      else if (audible()) void graph.ctx.resume().then(onRunning, () => undefined);
     } catch {
       /* ignore */
     }
@@ -264,16 +312,8 @@ export function createSfx(): Sfx {
 
   return {
     unlock(): void {
-      const g = build();
-      if (!g) return;
-      try {
-        // Called on every gesture, because browsers differ on which one counts (a touch only when
-        // the finger lifts) and may take audio away again: iOS reports 'interrupted' after a call.
-        if (g.ctx.state === 'running') updateAmbience();
-        else if (g.ctx.state !== 'closed' && !document.hidden) void g.ctx.resume().then(onRunning, () => undefined);
-      } catch {
-        /* ignore */
-      }
+      gestured = true;
+      wake();
     },
 
     configure(options): void {
@@ -281,6 +321,8 @@ export function createSfx(): Sfx {
       ambience = options.ambience;
       muted = options.muted;
       applyLevels();
+      // Switching sound on is itself a gesture: audio starts with it, not with the next touch.
+      wake();
     },
 
     step(progress): void {
@@ -360,6 +402,11 @@ export function createSfx(): Sfx {
     },
 
     ui(kind): void {
+      // The switch that turns sound on answers with its own tick, a moment late if audio is just starting.
+      if (kind === 'toggle') {
+        chime((g) => tone(g, 520, 0.11, 0.035, { type: 'triangle' }));
+        return;
+      }
       const g = live();
       if (!g) return;
       switch (kind) {
@@ -373,9 +420,6 @@ export function createSfx(): Sfx {
         case 'close':
           tone(g, 560, 0.08, 0.025, { type: 'triangle' });
           tone(g, 400, 0.1, 0.025, { type: 'triangle', delay: 0.05 });
-          break;
-        case 'toggle':
-          tone(g, 520, 0.11, 0.035, { type: 'triangle' });
           break;
         case 'page':
           noiseBurst(g, 0.22, 0.045, { from: 1400, to: 3200, q: 0.6 });

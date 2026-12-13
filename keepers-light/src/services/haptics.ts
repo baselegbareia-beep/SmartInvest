@@ -8,8 +8,8 @@ export function createHaptics(): Haptics {
   let enabled = true;
   let lastStepAt = 0;
 
-  function buzz(pattern: number | number[]): void {
-    if (!enabled) return;
+  /** One call to the Vibration API, or none where it is missing, blocked or not yet allowed. */
+  function vibrate(pattern: number | number[]): void {
     try {
       if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
       // Browsers refuse to vibrate, and say so in the console, until the player has completed a
@@ -22,16 +22,17 @@ export function createHaptics(): Haptics {
     }
   }
 
+  function buzz(pattern: number | number[]): void {
+    if (enabled) vibrate(pattern);
+  }
+
   return {
     configure(options): void {
       enabled = options.enabled;
-      if (!enabled) {
-        try {
-          navigator.vibrate?.(0);
-        } catch {
-          /* ignore */
-        }
-      }
+      // Switched off: stop a pattern that may still be running. Before the first gesture nothing
+      // can be running, and asking would only put a refusal in the console (the game applies the
+      // saved settings at start, long before any touch).
+      if (!enabled) vibrate(0);
     },
     step(): void {
       // One tick per step, but never a continuous buzz when several tiles are crossed in a frame.
