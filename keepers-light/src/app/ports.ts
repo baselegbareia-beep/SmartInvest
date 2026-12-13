@@ -27,8 +27,8 @@ export interface BrowserPort {
   /** Copy text to the clipboard. False when the browser would not. */
   copy(text: string): Promise<boolean>;
   /**
-   * The text of a file that is served next to the game (`path` relative to the page, same origin
-   * only). Null on any failure: no network, no such file, a frame that may not fetch.
+   * The text of a file that is served next to the game (`path` relative to the page; never
+   * another host). Null on any failure: no network, no such file, a frame that may not fetch.
    */
   readText(path: string): Promise<string | null>;
   /** Hand a file to the player. Must be called inside a tap. False when it could not be offered. */

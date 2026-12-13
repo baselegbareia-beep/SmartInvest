@@ -77,6 +77,24 @@ export function withoutLaunchSource(search: string): string {
   return kept.length === 0 ? '' : `?${kept.join('&')}`;
 }
 
+/** What a browser tells a document about the features its host can withhold from it. */
+export interface FeaturePolicy {
+  allowsFeature(feature: string): boolean;
+  /** Every feature this browser has a policy for. */
+  features?(): string[];
+}
+
+/**
+ * True unless `policy` withholds `feature`. A browser with no policy at all withholds nothing, and
+ * neither does one that has never heard of the feature: asked about it, it would answer "no" (and
+ * warn in the console) although nothing is forbidden.
+ */
+export function allowedBy(policy: FeaturePolicy | null | undefined, feature: string): boolean {
+  if (!policy) return true;
+  if (typeof policy.features === 'function' && !policy.features().includes(feature)) return true;
+  return policy.allowsFeature(feature);
+}
+
 /**
  * May this document use a feature its host can withhold (`clipboard-write`, `web-share`)? A frame
  * that has not been granted one is refused on every attempt, with an error in the console, so the
@@ -84,24 +102,8 @@ export function withoutLaunchSource(search: string): string {
  */
 function policyAllows(feature: string): boolean {
   try {
-    const policied = document as Document & {
-      permissionsPolicy?: { allowsFeature(feature: string): boolean };
-      featurePolicy?: { allowsFeature(feature: string): boolean };
-    };
-    const policy = policied.permissionsPolicy ?? policied.featurePolicy;
-    return policy ? policy.allowsFeature(feature) : true;
-  } catch {
-    return true;
-  }
-}
-
-/**
- * A frame without an origin of its own (sandboxed, without `allow-same-origin`): to it every
- * address is another origin, its own files included.
- */
-function hasNoOrigin(): boolean {
-  try {
-    return window.origin === 'null';
+    const policied = document as Document & { permissionsPolicy?: FeaturePolicy; featurePolicy?: FeaturePolicy };
+    return allowedBy(policied.permissionsPolicy ?? policied.featurePolicy, feature);
   } catch {
     return true;
   }
@@ -148,10 +150,15 @@ export function createBrowserPort(): BrowserPort {
     },
 
     async readText(path) {
-      // Asked for only where it can be answered: a refused request would put an error in the console.
-      if (hasNoOrigin()) return null;
       try {
-        const response = await fetch(path, { mode: 'same-origin', credentials: 'same-origin' });
+        // A file of the game's own and nothing else: the address is resolved against the page and
+        // must stay on the page's host.
+        const url = new URL(path, document.baseURI);
+        if (url.host !== window.location.host) return null;
+        // Not `mode: 'same-origin'`: a sandboxed frame has no origin of its own, so its own files
+        // are another origin to it. They are served to it all the same (the game's scripts arrive
+        // that way), and this file is asked for the way they are.
+        const response = await fetch(url.href, { credentials: 'same-origin' });
         if (!response.ok) return null;
         // A host that answers every unknown address with its start page has no such file.
         if ((response.headers.get('content-type') ?? '').includes('text/html')) return null;

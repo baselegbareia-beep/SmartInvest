@@ -328,8 +328,8 @@
 }
 
 /*
- * The row of a lesson island: three one-word controls and a phrase (the way on to tonight's
- * puzzle). The words give up their side padding and never get narrower than their word; the
+ * A row with a phrase: three one-word controls and the way on from a board that is not the
+ * player's own puzzle (past a lesson island, or out of a friend's island). The words give up their side padding and never get narrower than their word; the
  * phrase takes the larger share in smaller type and folds to two lines. Its type stops growing
  * where three lines of it would no longer fit inside the button (3 x 1.15 em and the border), so
  * that the row keeps its height however the phrase folds, and the board does not move when
@@ -613,7 +613,7 @@ body.hc .season__bar {
   }
 
   /*
-   * A lesson island's row here: four equal shares, as on Night Watch, and the phrase on three
+   * A row with a phrase here: four equal shares, as on Night Watch, and the phrase on three
    * lines at one plain size (large text leaves it be, as it does the tab labels).
    */
   .controls--phrase .btn {

@@ -172,10 +172,12 @@ describe('"Back to your own watch"', () => {
   it('is the quiet fourth control of a friend\'s island in play, and of nothing else', async () => {
     const world = await begun();
     expect(world.state().play.controls[3]).toEqual({ id: 'leave_challenge', label: 'Back to your own watch', style: 'quiet', glow: false, disabled: false });
-    // Not on the lit island: there the way on is the filled button.
+    // Not on the lit island: there the way on is the filled button. A friend's island is not the player's to send on.
     world.view.light();
     world.answer('primary');
     expect(world.state().play.controls.map((control) => [control.id, control.label])).toEqual([['next_watch', 'On to your own watch']]);
+    world.press('challenge_friend');
+    expect(world.state().sheet).toBeNull();
 
     const ownWatch = createWorld({ seed: veteran });
     await openWatchTab(ownWatch);

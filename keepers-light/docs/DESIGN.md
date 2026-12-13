@@ -362,7 +362,15 @@ true and false go as text; at most 50 fields, names up to 64 letters, digits or 
 up to 256); its SDK adds what it always adds (browser and system version, platform, device and
 manufacturer names, connection type), and the privacy text says so in a build that has it.
 The player's "anonymous statistics" switch stops sending at once, including events waiting for
-another try. `forget()` empties the local log and its stored copy.
+another try. Fetching an SDK's file starts nothing: the facade starts an SDK only when it hands
+it an event, and it hands over events only while the switch is on and the browser sends no
+privacy signal. A file that arrives after the switch went off is kept and not started (an SDK
+that starts reports the visit by itself); the first event after statistics are switched on again
+starts it, never the switch itself, and events tracked before the switch went off are not sent
+later. A GameAnalytics SDK that is already running is switched through its own flag at once and
+not through its queue, which stands still while its first call is unanswered; that first call
+leaves the moment the SDK is started. So nothing follows a switch-off: no first call, no
+session-start event, no queued event. `forget()` empties the local log and its stored copy.
 
 *The privacy text in More* is assembled from what this copy can really do. No remote sink: the
 game sends nothing at all. A remote sink: which islands were started and finished, how long they
@@ -498,7 +506,10 @@ falls during a page's life and is not saved.
 - **Unit (vitest):** rules, run counting, generator determinism and pinned hashes, 500 generated
   boards all proven solvable by the independent solver, grade bands, stored data validity, hints,
   streak tables, calendar edges, share text, challenge codes, experiments, config overrides,
-  analytics call sites for every planned event, journal text rules.
+  analytics call sites for every planned event, journal text rules. Where a fix is a single
+  statement in a scene, which cannot run without the engine, a source-text check holds it
+  (`tests/unit/game/wiring.test.ts`, `tests/unit/game-island/wiring.test.ts`); the page's inline
+  script is run against a stand-in document (`tests/unit/services/page.test.ts`).
 - **End to end (Playwright):** the first night with real pointer drags, the daily flow, sharing,
   Night Watch, persistence across reload, day rollover, challenge link, storage blocked, keyboard
   only play, restart under 300 ms, and the artifact build inside a sandboxed, CSP-restricted iframe.

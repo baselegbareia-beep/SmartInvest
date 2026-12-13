@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { withoutChallenge, withoutLaunchSource } from '../../../src/app/browserPort';
+import { allowedBy, withoutChallenge, withoutLaunchSource } from '../../../src/app/browserPort';
 import { dailyNightOf, toastDurationMs } from '../../../src/app/controller';
 import {
   lessonWords,
@@ -27,6 +27,41 @@ describe('the address after a challenge link is read', () => {
     expect(withoutChallenge('#debug')).toBe('#debug');
     expect(withoutChallenge('')).toBe('');
     expect(withoutChallenge('#')).toBe('');
+  });
+});
+
+describe('a feature the host of the page can withhold (clipboard, the system share sheet)', () => {
+  const policy = (known: string[], allowed: string[]) => {
+    const asked: string[] = [];
+    return {
+      asked,
+      features: () => known,
+      allowsFeature: (feature: string) => {
+        asked.push(feature);
+        return allowed.includes(feature);
+      },
+    };
+  };
+
+  it('is allowed where the browser has no policy to ask', () => {
+    expect(allowedBy(undefined, 'web-share')).toBe(true);
+    expect(allowedBy(null, 'clipboard-write')).toBe(true);
+  });
+
+  it('follows the policy for a feature the browser knows', () => {
+    expect(allowedBy(policy(['web-share', 'clipboard-write'], ['web-share']), 'web-share')).toBe(true);
+    expect(allowedBy(policy(['web-share', 'clipboard-write'], ['web-share']), 'clipboard-write')).toBe(false);
+  });
+
+  it('is not withheld by a browser that has never heard of it, and that browser is not even asked', () => {
+    const unknown = policy(['clipboard-write'], []);
+    expect(allowedBy(unknown, 'web-share')).toBe(true);
+    expect(unknown.asked).toEqual([]);
+  });
+
+  it('asks a policy that cannot list what it knows', () => {
+    expect(allowedBy({ allowsFeature: () => false }, 'web-share')).toBe(false);
+    expect(allowedBy({ allowsFeature: () => true }, 'web-share')).toBe(true);
   });
 });
 

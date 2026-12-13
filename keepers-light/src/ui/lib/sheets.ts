@@ -39,6 +39,14 @@ export function sheetStep(from: string | null, to: string | null, beneath: strin
 }
 
 /**
+ * The share sheet has just been given its note (copying was refused). The note is the answer to
+ * the player's tap and the last thing in the sheet: on a small screen it must be brought into view.
+ */
+export function gainedItsNote(before: Sheet | null, after: Sheet | null): boolean {
+  return before?.kind === 'share' && after?.kind === 'share' && before.note === null && after.note !== null;
+}
+
+/**
  * The button that had the focus is gone from a sheet that is still open: the share sheet lost
  * its Share button (the device's share sheet failed), and Copy stands in its place. The focus
  * must be put on the button that took over, or the keyboard is left on nothing.

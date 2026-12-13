@@ -6,7 +6,7 @@ import { stepHouse } from './lib/format';
 import { popoverAfterState, popoverAfterTap } from './lib/popover';
 import { discoveryReadId, pageReadId, Stopwatch, VisitLog } from './lib/reading';
 import type { ReadReport } from './lib/reading';
-import { lostItsFocus, sheetKey, sheetStep } from './lib/sheets';
+import { gainedItsNote, lostItsFocus, sheetKey, sheetStep } from './lib/sheets';
 import { isClockTime, msUntilNextPuzzleTextChanges } from './lib/time';
 import { buildShell } from './shell';
 import { headerView, tabsView } from './view/chrome';
@@ -127,7 +127,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   let focusSheet = false;
   /** The sheet button that takes the focus next, where that is not the one marked for it. */
   let sheetFocus: string | null = null;
-  /** Where to scroll the sheet's body once it is drawn again, CSS px. */
+  /** Where to scroll the sheet's body once it is drawn again, CSS px (past the end: to its end). */
   let sheetScroll: number | null = null;
   let restoreFocus = false;
   /** A selector inside the interface to focus after the next render, when the focused control was replaced. */
@@ -316,6 +316,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     const step = sheetStep(openSheetKey, key, beneath?.key ?? null);
     if (step === 'stay') {
       if (lostItsFocus(before, next.sheet)) focusSheet = true;
+      if (gainedItsNote(before, next.sheet)) sheetScroll = Number.MAX_SAFE_INTEGER;
       return;
     }
     const t = now();

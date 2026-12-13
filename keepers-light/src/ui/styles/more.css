@@ -181,6 +181,68 @@ body.large-text .glasses {
   user-select: text;
 }
 
+/* --- About: the licence notices ---------------------------------------------------------------------- */
+
+.licences {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* The text button of the journal, standing on a line of its own here: nothing to pull it into. */
+.licences__toggle {
+  gap: 2px;
+  margin: -8px -8px -6px;
+}
+
+.licences__toggle .icon {
+  width: 1.25em;
+  height: 1.25em;
+  transition: transform var(--t-fast) var(--ease);
+}
+
+.licences.is-open .licences__toggle .icon {
+  transform: rotate(90deg);
+}
+
+.licences__block {
+  align-self: stretch;
+}
+
+/* Empty unless the file is being read or cannot be; it is kept in the page so that its arrival is announced. */
+.licences__status:not(:empty),
+.licences__scroll {
+  margin-top: 10px;
+}
+
+/*
+ * The file as it is written, in a window of its own: it is some fifty screens long, and the rest
+ * of the page stays within reach above and below it. It takes the keyboard, so it can be scrolled
+ * without a pointer.
+ */
+.licences__scroll {
+  max-height: min(60vh, 420px);
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--sea);
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--slate-light) transparent;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.licences__text {
+  margin: 0;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .more__version {
   color: var(--text-dim);
   font-size: var(--fs-sm);

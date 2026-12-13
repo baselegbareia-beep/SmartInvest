@@ -2,7 +2,9 @@ import type { AppState, ControlVM, DebugVM, DiscoveryVM, GlassVM, PageVM, PlayVM
 import { GLASSES } from '../../content/cosmetics';
 import { DISCOVERIES } from '../../content/discoveries';
 import { CHAPTER_ONE, journalPage } from '../../content/journal';
+import { MORE, SHARE } from '../../content/strings';
 import { cssColor } from '../../game/palette';
+import { challengeReplyText, dailyShareText, gameLinkText, watchChallengeText } from '../../meta/share';
 
 /**
  * Named states for looking at the interface without the game behind it. The wording follows what
@@ -105,6 +107,8 @@ const base: AppState = {
       note: 'One reminder a day at most, never after tonight’s puzzle is lit. On the web it may arrive late, or not at all on some days; it works best with the game installed.',
     },
     canInstall: true,
+    canShareGame: true,
+    licences: { state: 'closed', text: '' },
     progressIsSaved: true,
     howToPlay: [
       'Drag one unbroken line from the keeper over every tile. Lanterns light as the line passes.',
@@ -130,6 +134,48 @@ const base: AppState = {
 function withSheet(sheet: Sheet, extra: Partial<AppState> = {}): AppState {
   return { ...base, ...extra, sheet };
 }
+
+type ShareSheet = Extract<Sheet, { kind: 'share' }>;
+
+/** The share sheet as the app composes it: with the device's share sheet on offer unless `extra` says otherwise. */
+function shareSheet(title: string, text: string, extra: Partial<ShareSheet> = {}): ShareSheet {
+  return { kind: 'share', title, text, note: null, shareLabel: SHARE.share, copyLabel: SHARE.copy, closeLabel: SHARE.close, ...extra };
+}
+
+const SHARE_LINK = 'https://keeperslight.example/';
+/** A challenge link at its full length: the mark of where it came from, and the island's code. */
+const CHALLENGE_LINK = `${SHARE_LINK}?source=share_watch#watch-1-7k3f9q2m8x4c6v0b5n1d7g3h9j2l4p6r8t0w`;
+
+/** A few lines in the shape of public/licenses.txt, which is some fifty screens of the same. */
+const LICENCES_SAMPLE = [
+  'Keeper’s Light: licence notices',
+  '',
+  'The game includes the third-party software and fonts listed here. Each one is named with',
+  'its version, what it is in the game, its licence and its full notice.',
+  '',
+  'Contents',
+  '',
+  '  @fontsource-variable/figtree 5.3.1 (OFL-1.1)',
+  '  lit-html 3.3.3 (BSD-3-Clause)',
+  '  phaser 4.2.1 (MIT)',
+  '',
+  '==============================================================================',
+  'phaser 4.2.1',
+  '  Licence: MIT',
+  '  The game engine that draws the board and the island. In every build.',
+  '------------------------------------------------------------------------------',
+  '',
+  'Permission is hereby granted, free of charge, to any person obtaining a copy of this software',
+  'and associated documentation files (the "Software"), to deal in the Software without',
+  'restriction, including without limitation the rights to use, copy, modify, merge, publish,',
+  'distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the',
+  'Software is furnished to do so, subject to the following conditions:',
+  '',
+  'The above copyright notice and this permission notice shall be included in all copies or',
+  'substantial portions of the Software.',
+  '',
+  ...Array.from({ length: 40 }, (_, i) => `THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED (${i + 1}).`),
+].join('\n');
 
 const debug: DebugVM = {
   night: 6,
@@ -261,6 +307,23 @@ export const FIXTURES: Record<string, () => AppState> = {
       result: { stars: 2, text: 'Lit with 2 steps back. Watch 4 kept.' },
     },
   }),
+  // A friend's island in play: the way back to the player's own watch among the one-word controls.
+  challenge: () => ({
+    ...base,
+    tab: 'watch',
+    header: { ...base.header, subtitle: 'A friend’s island' },
+    play: {
+      ...base.play,
+      hud: { lit: 1, lanterns: 4, covered: 6, total: 20 },
+      caption: caption('One line, over every tile.'),
+      controls: [
+        control('undo', 'Undo'),
+        control('restart', 'Restart'),
+        control('hint', 'Hint'),
+        control('leave_challenge', 'Back to your own watch', 'quiet'),
+      ],
+    },
+  }),
   'watch-locked': () => ({
     ...base,
     tab: 'watch',
@@ -343,13 +406,33 @@ export const FIXTURES: Record<string, () => AppState> = {
     }),
   'sheet-survey': () =>
     withSheet({ kind: 'survey', question: 'Does Keeper’s Light make your day a little better?', yes: 'Yes', unsure: 'Not sure', no: 'No', skip: 'Skip' }),
+  // The share sheet, from each of the four places it opens. First with the device's own share sheet on offer.
   'sheet-share': () =>
-    withSheet({
-      kind: 'share_fallback',
-      title: 'Copy your result',
-      body: 'Copying was not allowed here. Select the text and copy it by hand.',
-      text: 'Keeper’s Light · Night 6\n🏮🏮🏮🏮🏮 ★★★ · 1 try\nhttps://keeperslight.example/',
-      closeLabel: 'Done',
+    withSheet(
+      shareSheet(
+        SHARE.title('daily_result', 'a'),
+        dailyShareText({ night: 6, lanterns: 5, stars: 3, attempts: 1, url: `${SHARE_LINK}?source=share_daily`, wording: 'a' }),
+      ),
+    ),
+  // No share sheet on this device: copying is the one thing to do. The longest text, with the inviting line and a full link.
+  'sheet-share-copy': () =>
+    withSheet(
+      shareSheet(SHARE.title('watch_challenge', 'b'), watchChallengeText({ stars: 2, url: CHALLENGE_LINK, wording: 'b' }), { shareLabel: null }),
+      { tab: 'watch' },
+    ),
+  // Copying was refused: the sheet stays, and says how the text can still be taken.
+  'sheet-share-note': () =>
+    withSheet(
+      shareSheet(SHARE.title('challenge_reply', 'a'), challengeReplyText({ stars: 3, attempts: 2, url: `${SHARE_LINK}?source=share_reply` }), {
+        shareLabel: null,
+        note: SHARE.copyRefused,
+      }),
+      { tab: 'watch' },
+    ),
+  'sheet-share-game': () =>
+    withSheet(shareSheet(SHARE.title('game_link', 'b'), gameLinkText(`${SHARE_LINK}?source=share_game`)), {
+      tab: 'more',
+      header: { ...base.header, subtitle: 'Collection and settings' },
     }),
   journal: () => ({ ...base, tab: 'journal', header: { ...base.header, subtitle: 'The keeper’s journal' }, badges: [] }),
   // A late month: a two-digit streak in the header and every house lit, for the tightest layouts.
@@ -401,6 +484,12 @@ export const FIXTURES: Record<string, () => AppState> = {
   }),
   'island-plain': () => ({ ...base, tab: 'island', header: { ...base.header, subtitle: 'Skerry Wick' }, badges: ['journal'] }),
   more: () => ({ ...base, tab: 'more', header: { ...base.header, subtitle: 'Collection and settings' } }),
+  // The sandboxed preview: it has no address of its own to send and cannot be installed, so neither is offered.
+  'more-preview': () => ({ ...FIXTURES['more']!(), more: { ...base.more, canInstall: false, canShareGame: false, reminder: null } }),
+  // The licence notices under About: being read, open, and where the file cannot be read.
+  'more-licences-loading': () => ({ ...FIXTURES['more']!(), more: { ...base.more, licences: { state: 'loading', text: MORE.licencesLoading } } }),
+  'more-licences': () => ({ ...FIXTURES['more']!(), more: { ...base.more, licences: fixtureLicences() } }),
+  'more-licences-missing': () => ({ ...FIXTURES['more']!(), more: { ...base.more, licences: { state: 'missing', text: MORE.licencesMissing } } }),
   'more-unsaved': () => ({
     ...base,
     tab: 'more',
@@ -438,6 +527,16 @@ export function fixtureHouse(house: number): NonNullable<AppState['island']['sel
   const stars = ['Three stars', 'Two stars', 'One star'][house % 3]!;
   const tries = house % 4 === 0 ? 'in 3 tries' : 'on the first try';
   return { house, title: `The ${HOUSE_ORDINALS[house - 1] ?? `${house}th`} house`, detail: `Lit on night ${house}. ${stars}, ${tries}.`, page: house };
+}
+
+/** The licence notices, open, for the harness's stand-in app. */
+export function fixtureLicences(): AppState['more']['licences'] {
+  return { state: 'ready', text: LICENCES_SAMPLE };
+}
+
+/** The sheet the app opens for "Share the game". */
+export function fixtureShareSheet(): Sheet {
+  return FIXTURES['sheet-share-game']!().sheet!;
 }
 
 /** The sheet the app opens when a resting streak's chip is tapped. */

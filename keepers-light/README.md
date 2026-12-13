@@ -11,7 +11,9 @@ nothing for sale. Every picture and sound is made in code.
 
 - `docs/DESIGN.md` is the rulebook: rules of the puzzle, every flow, every analytics event.
 - `CLAUDE.md` holds the working rules for anyone (or any assistant) changing the code.
-- `LICENSES.md` lists every third-party package and font, and states how the art and sound are made.
+- `LICENSES.md` lists every third-party package and font and the code by others inside them
+  (Matter.js and poly-decomp inside Phaser among them), and states how the art and sound are
+  made; the notices themselves ship with the game as `licenses.txt` (`npm run gen:licences`).
 
 ## Run it
 

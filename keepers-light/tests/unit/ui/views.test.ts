@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { AppState, Sheet } from '../../../src/app/state';
+import { MORE, SHARE } from '../../../src/content/strings';
 import { FIXTURES } from '../../../src/ui/dev/fixtures';
 import { pageReadId } from '../../../src/ui/lib/reading';
 import { headerView, streakPopover } from '../../../src/ui/view/chrome';
 import { islandBelowView } from '../../../src/ui/view/island';
 import { journalView } from '../../../src/ui/view/journal';
-import { ERASE_TEXT, moreView } from '../../../src/ui/view/more';
+import { ERASE_TEXT, LICENCES_LABEL, moreView } from '../../../src/ui/view/more';
 import { pageLabelId } from '../../../src/ui/view/parts';
 import { hudLabels, hudView, playBelowView } from '../../../src/ui/view/play';
 import { sheetView } from '../../../src/ui/view/sheet';
-import { localState, markup, noHandlers } from './flatten';
+import { flatten, localState, markup, noHandlers } from './flatten';
 
 function state(name: string): AppState {
   return FIXTURES[name]!();
@@ -70,6 +71,80 @@ describe('the row of a lesson island (plan-2: four controls in the thumb zone)',
       expect(html, name).not.toContain('controls--phrase');
       expect(html, name).not.toContain('btn--onward');
       expect(html, name).not.toContain('<svg');
+    }
+  });
+});
+
+describe('the row of a friend\'s island (app-7: the way back to the player\'s own watch)', () => {
+  const html = markup(playBelowView(state('challenge'), localState(), noHandlers));
+
+  it('draws "Back to your own watch" as the lesson row draws its phrase: same row, same button, same mark', () => {
+    expect(html).toContain('<div class="controls controls--phrase" role="group" aria-label="Board controls">');
+    expect(html).toContain(
+      'class="btn btn--quiet btn--onward" type="button" data-control=leave_challenge ?disabled=false @click=><span class="btn__phrase">Back to your own watch</span><svg class="icon "',
+    );
+    const lesson = markup(playBelowView(state('lesson'), localState(), noHandlers));
+    const drawing = (text: string, id: string): string => text.slice(text.indexOf(`<button class="btn btn--quiet btn--onward" type="button" data-control=${id}`)).replace(/<span class="btn__phrase">[^<]+/, '').replace(id, '');
+    expect(drawing(html, 'leave_challenge')).toBe(drawing(lesson, 'skip_lesson'));
+  });
+
+  it('puts it last, after the three one-word controls', () => {
+    expect([...html.matchAll(/data-control=(\w+)/g)].map((match) => match[1])).toEqual(['undo', 'restart', 'hint', 'leave_challenge']);
+  });
+});
+
+describe('the share sheet (plan-3: the text is shown before anything is sent)', () => {
+  type ShareSheet = Extract<Sheet, { kind: 'share' }>;
+  const SHARE_FIXTURES = SHEET_FIXTURES.filter((name) => state(name).sheet?.kind === 'share');
+  const sheetOf = (name: string): ShareSheet => state(name).sheet as ShareSheet;
+  const buttons = (html: string): string[] => [...html.matchAll(/class="btn btn--(\w+)" type="button" data-action=(\w+) data-value= \?data-autofocus=(\w+)>([^<]+)</g)].map((m) => m.slice(1).join(' '));
+
+  it('has a fixture for each of the four places it opens from, with and without the device\'s share sheet, and with the note', () => {
+    expect(SHARE_FIXTURES).toHaveLength(4);
+    expect(SHARE_FIXTURES.map((name) => sheetOf(name).title)).toEqual(['Share result', 'Send this island to a friend', 'Send your result back', 'Send the game to a friend']);
+    expect(SHARE_FIXTURES.map((name) => sheetOf(name).shareLabel)).toEqual(['Share', null, null, 'Share']);
+    expect(SHARE_FIXTURES.map((name) => sheetOf(name).note)).toEqual([null, null, SHARE.copyRefused, null]);
+  });
+
+  it.each(SHARE_FIXTURES)('%s: shows the whole text with its link, line breaks kept, in a read-only field named by the title', (name) => {
+    const sheet = sheetOf(name);
+    const exact = flatten(sheetView(sheet, localState(), noHandlers));
+    expect(sheet.text.split('\n').length).toBeGreaterThan(2);
+    expect(sheet.text).toMatch(/\nhttps:\/\/keeperslight\.example\/\?source=share_(daily|watch|reply|game)\S*$/);
+    expect(exact).toContain(`.value=${sheet.text} @focus= @click=></textarea>`);
+    const html = sheetMarkup(sheet);
+    expect(html).toContain('<textarea class="sharetext" readonly rows="2" spellcheck="false" aria-labelledby=kl-sheet-title data-share-text');
+    expect(html).toContain(`<h2 class="sheet__title" id=kl-sheet-title>${sheet.title}</h2>`);
+    expect(html.indexOf('class="sharetext"')).toBeGreaterThan(html.indexOf('class="sheet__body"'));
+    expect(html.indexOf('class="sharetext"')).toBeLessThan(html.indexOf('class="sheet__foot"'));
+  });
+
+  it('offers the device\'s share sheet first and copying beside it: primary shares, secondary copies, Close dismisses', () => {
+    expect(buttons(sheetMarkup(sheetOf('sheet-share')))).toEqual(['plain secondary false Copy the text', 'primary primary true Share', 'quiet dismiss false Close']);
+  });
+
+  it('where there is no share sheet, copying is the one filled button and takes the focus; nothing is secondary', () => {
+    const html = sheetMarkup(sheetOf('sheet-share-copy'));
+    expect(buttons(html)).toEqual(['primary primary true Copy the text', 'quiet dismiss false Close']);
+    expect(html).not.toContain('data-action=secondary');
+    expect(html).not.toContain('>Share<');
+  });
+
+  it('marks exactly one button for the focus in every variant', () => {
+    for (const name of SHARE_FIXTURES) expect(sheetMarkup(sheetOf(name)).match(/\?data-autofocus=true/g), name).toHaveLength(1);
+  });
+
+  it('keeps a status line under the text: empty until copying is refused, then the one calm sentence', () => {
+    expect(sheetMarkup(sheetOf('sheet-share'))).toContain('<p class="sharenote" role="status"></p>');
+    expect(sheetMarkup(sheetOf('sheet-share-note'))).toContain(`<p class="sharenote" role="status">${SHARE.copyRefused}</p>`);
+    expect(SHARE.copyRefused).not.toMatch(/!|sorry|error|fail/i);
+  });
+
+  it('has no link and nothing that opens another window', () => {
+    for (const name of SHARE_FIXTURES) {
+      const html = sheetMarkup(sheetOf(name));
+      expect(html, name).not.toMatch(/<a[ >]/);
+      expect(html, name).not.toContain('target=');
     }
   });
 });
@@ -149,6 +224,85 @@ describe('erase progress (ui-1: the armed state says what happens)', () => {
     expect(html).toContain('data-erase-cancel');
     expect(html).toContain('>Cancel</button>');
     expect(html).not.toContain('Erase everything');
+  });
+});
+
+describe('More offers only what can work (L7, platform-9)', () => {
+  const more = (name: string, extra: Partial<AppState['more']> = {}): string => {
+    const base = state(name);
+    return markup(moreView({ ...base, more: { ...base.more, ...extra } }, localState(), noHandlers));
+  };
+
+  it('offers "Share the game" where the game has an address to send', () => {
+    const html = more('more');
+    expect(html).toContain('data-intent="share_game" @click=>Share the game</button>');
+    expect(html).toContain('data-intent="install" @click=>Install the game</button>');
+  });
+
+  it('does not offer it where it has none, and leaves the other offer alone', () => {
+    const html = more('more', { canShareGame: false });
+    expect(html).not.toContain('Share the game');
+    expect(html).not.toContain('share_game');
+    expect(html).toContain('>Install the game</button>');
+  });
+
+  it('draws no empty row when neither can be offered (the sandboxed preview)', () => {
+    const html = more('more-preview');
+    expect(html).not.toContain('Share the game');
+    expect(html).not.toContain('Install the game');
+    expect(html).not.toContain('more__actions');
+  });
+});
+
+describe('licence notices in More (platform-10: readable in the game)', () => {
+  const about = (name: string): string => {
+    const html = flatten(moreView(state(name), localState(), noHandlers));
+    return html.slice(html.indexOf('id="kl-more-about"'), html.indexOf('class="erase"'));
+  };
+  const oneLine = (text: string): string => text.replace(/\s+/g, ' ');
+
+  it('is a disclosure under About, after the credits and before the version: shut, with nothing in it', () => {
+    const html = oneLine(about('more'));
+    expect(html).toContain(`aria-expanded=false aria-controls="kl-licences" data-intent="licences" @click=>${LICENCES_LABEL}<svg`);
+    expect(LICENCES_LABEL).toBe('Open-source licences');
+    expect(html).toContain('<div class="licences__block" id="kl-licences"> <p class="more__note licences__status" role="status"></p> </div>');
+    expect(html).not.toContain('<pre');
+    expect(html.indexOf('class="licences')).toBeGreaterThan(html.indexOf('SIL Open Font License.</p>'));
+    expect(html.indexOf('class="licences')).toBeLessThan(html.indexOf('class="more__version"'));
+  });
+
+  it('says one quiet line while the file is read', () => {
+    const html = oneLine(about('more-licences-loading'));
+    expect(html).toContain('aria-expanded=true');
+    expect(html).toContain(`role="status">${MORE.licencesLoading}</p>`);
+    expect(html).not.toContain('<pre');
+  });
+
+  it('shows the file as it is written, line for line, in a block that scrolls and takes the keyboard', () => {
+    const exact = about('more-licences');
+    const text = state('more-licences').more.licences.text;
+    expect(text.split('\n').length).toBeGreaterThan(40);
+    expect(exact).toContain(`<div class="licences__scroll" role="group" aria-label=${LICENCES_LABEL} tabindex="0"><pre class="licences__text">${text}</pre></div>`);
+    expect(oneLine(exact)).toContain('aria-expanded=true');
+    // The file is not read out unasked: the status line stays empty beside it.
+    expect(oneLine(exact)).toContain('role="status"></p>');
+  });
+
+  it('says where the notices are when the file cannot be read', () => {
+    const html = oneLine(about('more-licences-missing'));
+    expect(html).toContain('aria-expanded=true');
+    expect(html).toContain(`role="status">${MORE.licencesMissing}</p>`);
+    expect(MORE.licencesMissing).toContain('licenses.txt');
+    expect(html).not.toContain('<pre');
+  });
+
+  it('never links out of the game', () => {
+    for (const name of ['more', 'more-licences-loading', 'more-licences', 'more-licences-missing', 'more-preview']) {
+      const html = about(name);
+      expect(html, name).not.toMatch(/<a[ >]/);
+      expect(html, name).not.toContain('target=');
+      expect(html, name).not.toContain('href');
+    }
   });
 });
 

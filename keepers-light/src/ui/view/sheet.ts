@@ -132,13 +132,14 @@ function parts(sheet: Sheet, local: LocalState, on: Handlers): Parts {
       // The text is a read-only field: every browser lets its content be selected and copied by
       // hand, also where the game itself may not copy. A tap selects all of it. The field is named
       // by the sheet's title; the interface fits its height to the text (data-share-text), so the
-      // whole of what goes out is in view. The note's paragraph is always there, empty until
-      // copying is refused, so that a screen reader hears it arrive.
+      // whole of what goes out is in view and no empty line follows it (`rows` is only the least
+      // it can be). The note's paragraph is always there, empty until copying is refused, so that
+      // a screen reader hears it arrive.
       return {
         title: sheet.title,
         crown: false,
         body: html`<div class="sharebox">
-          <textarea class="sharetext" readonly rows="4" spellcheck="false" aria-labelledby=${SHEET_TITLE_ID} data-share-text
+          <textarea class="sharetext" readonly rows="2" spellcheck="false" aria-labelledby=${SHEET_TITLE_ID} data-share-text
             .value=${sheet.text} @focus=${on.selectAll} @click=${on.selectAll}></textarea>
           <p class="sharenote" role="status">${sheet.note ?? nothing}</p>
         </div>`,

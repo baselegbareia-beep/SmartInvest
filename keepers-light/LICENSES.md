@@ -46,7 +46,7 @@ end of `public/licenses.txt` with the notice the package ships for it:
 | Earcut | not stated | ISC | Mapbox | phaser | a comment of the bundled file |
 | Simplify.js | not stated | BSD 2-Clause | Vladimir Agafonkin | phaser | a comment of the bundled file |
 | psrdnoise | 2021-12-02 | MIT | Stefan Gustavson and Ian McEwan | phaser | a comment of the bundled file |
-| Three pieces inside Matter.js: javascript-algorithms, an SVG path conversion, a polygon convexity test | not stated | MIT; "reuse licence"; "use permitted" | Minko Gechev; Gavin Kistner; Paul Bourke | phaser | comments of the bundled file |
+| Three pieces inside Matter.js: javascript-algorithms, an SVG path conversion, a polygon convexity test | not stated | "MIT license"; named by a link (`phrogz.net/js/_ReuseLicense.txt`); "use permitted" | Minko Gechev; Gavin Kistner; Paul Bourke | phaser | comments of the bundled file |
 | Phaser.Math.Median | part of Phaser | MIT | RoboWhale | phaser | the file's header in the bundled file |
 | PhysicsEditor parser (in Phaser's Matter.js physics) | part of Phaser | MIT | CodeAndWeb GmbH, with Phaser Studio Inc. | phaser | the file's header in the bundled file |
 | CryptoJS | 3.1.2 | named by a link only | Jeff Mott | gameanalytics | a comment of the bundled file; the package ships no fuller text |

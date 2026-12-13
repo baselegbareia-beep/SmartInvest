@@ -1,6 +1,6 @@
 import type { AppState, AppStore, ControlId, Intent } from '../../app/state';
 import { createUi } from '../index';
-import { FIXTURES, fixtureHouse, fixtureRepairSheet } from './fixtures';
+import { FIXTURES, fixtureHouse, fixtureLicences, fixtureRepairSheet, fixtureShareSheet } from './fixtures';
 
 /**
  * A page for looking at the interface on its own: a mock store, named states (`?state=<name>`),
@@ -71,6 +71,10 @@ function reduce(state: AppState, intent: Intent): AppState {
       return state.more.reminder ? { ...state, more: { ...state.more, reminder: { ...state.more.reminder, enabled: intent.on } } } : state;
     case 'reminder_time':
       return state.more.reminder ? { ...state, more: { ...state.more, reminder: { ...state.more.reminder, time: intent.time } } } : state;
+    case 'share_game':
+      return state.more.canShareGame ? { ...state, sheet: fixtureShareSheet() } : state;
+    case 'licences':
+      return { ...state, more: { ...state.more, licences: state.more.licences.state === 'closed' ? fixtureLicences() : { state: 'closed', text: '' } } };
     default:
       return state;
   }
@@ -96,8 +100,9 @@ function unspoken(state: AppState, text: string): AppState {
 function reduceControl(state: AppState, id: ControlId): AppState {
   if (id === 'hint') return spoken(state, 'Follow the glow.', 'calm');
   if (id === 'restart') return unspoken(state, 'One line, over every tile.');
-  // As the app does: the lesson gives way to tonight's puzzle.
+  // As the app does: the lesson gives way to tonight's puzzle, and a friend's island to the player's own watch.
   if (id === 'skip_lesson') return { ...state, header: FIXTURES['tonight']!().header, play: FIXTURES['tonight']!().play };
+  if (id === 'leave_challenge') return { ...state, header: FIXTURES['watch']!().header, play: FIXTURES['watch']!().play };
   return state;
 }
 

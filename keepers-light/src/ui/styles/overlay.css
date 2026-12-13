@@ -400,19 +400,48 @@
   line-height: 1.35;
 }
 
-.copyfield {
+/* --- The share sheet ----------------------------------------------------------------------------------- */
+
+.sharebox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/*
+ * What goes out, exactly as it goes: a read-only field, so that it can be selected and copied by
+ * hand where the game may not copy. The interface makes it as tall as its text (fitToText), so
+ * nothing scrolls inside it and a long text scrolls with the sheet; should that ever fail, the
+ * field still scrolls. A link folds anywhere. Never under 16 px: below that a phone zooms in on a
+ * field that takes the focus.
+ */
+.sharetext {
+  display: block;
   width: 100%;
-  min-height: 6.5em;
   padding: 12px 14px;
   border: 1px solid var(--outline);
   border-radius: var(--r-md);
   background: var(--sea);
   color: var(--text);
-  font-size: var(--fs-md);
+  font-size: max(1rem, var(--fs-md));
   line-height: 1.5;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  scrollbar-width: none;
   resize: none;
   -webkit-user-select: text;
   user-select: text;
+}
+
+/* Empty until copying is refused; it is kept in the sheet so that its arrival is announced. */
+.sharenote {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.sharenote:empty {
+  margin-top: -10px;
 }
 
 /* --- Debug panel (development only) ------------------------------------------------------------------ */

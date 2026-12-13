@@ -1080,14 +1080,14 @@ export function createApp(deps: AppDeps): App {
 
   /**
    * The `afterDaily` arm: Night Watch opens once tonight's puzzle is lit. A streak waiting to be
-   * mended keeps it open (mending is done there), and so does a friend's island: one waiting to be
-   * played, and one that was begun and is kept in the save.
+   * mended keeps it open (mending is done there), and so does a friend's island waiting to be
+   * played. One that was begun and is kept in the save never gets as far as this question:
+   * enterWatch puts it on the table before it asks.
    */
   function watchClosed(): boolean {
     return (
       tunables.watch.access === 'afterDaily' &&
       pendingChallenge === null &&
-      save.watch.challenge === null &&
       dailyResult(save, currentNight) === null &&
       repairPending(save.streak, tunables.streak) === null
     );
@@ -1538,7 +1538,7 @@ export function createApp(deps: AppDeps): App {
         if (slot) showHint(slot);
         return;
       case 'share_result':
-        if (slot && slot.mode === 'daily') shareDaily(slot.night);
+        if (slot) shareDaily(slot.night);
         return;
       case 'go_watch':
         goTab('watch', 'done_screen');
