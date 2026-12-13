@@ -48,6 +48,13 @@ export interface BoardOptions {
   review: boolean;
   /** Mechanics the player is meeting for the first time here: their tiles pulse gently until the first move. */
   spotlight: Mechanic[];
+  /**
+   * A step-back mark that was still on this same run's board when it last left the screen (the
+   * player went to another tab and came back): the view draws it again as the board opens, and it
+   * then lives by the rule of showHint. Null or left out: no mark. Only a step-back hint is ever
+   * carried; a way on (`forward`) is a glance and is not shown again.
+   */
+  hint?: Hint | null;
 }
 
 export interface IslandModel {
@@ -119,8 +126,9 @@ export interface GameView {
    * Show a hint on the board. A way on (`forward`) stays a few seconds or until the next step.
    * A step-back mark (the ring on the tile to go back to, the dimmed tail) stays as long as it is
    * needed: until the head is back on the marked tile (the line is no longer than `keepLength`),
-   * or the line grows, or the board is restarted or replaced. The app keeps its caption by the
-   * same rule.
+   * or the line grows, or the board is restarted or replaced. Putting the same run back on screen
+   * (a return to its tab) is not replacing it: the app passes the mark in `BoardOptions.hint` and
+   * it is drawn again. The app keeps its caption by the same rule.
    */
   showHint(hint: Hint): void;
 

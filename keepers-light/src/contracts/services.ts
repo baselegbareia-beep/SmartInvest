@@ -69,7 +69,9 @@ export interface Analytics {
    * The player erased their progress: empty the local event log, its stored copy included.
    * Nothing of the erased player may stay on the device under a statistics SDK's own names
    * either (GameAnalytics keeps `GA::<game key>::...` entries in localStorage): they are gone
-   * before any statistics SDK is started for the next player.
+   * before any statistics SDK is started for the next player. Every remote sink is let go for the
+   * rest of the page: a running SDK is switched off (setEnabled(false)) and hears nothing more,
+   * whatever the switch says later; a file still on its way is not started when it arrives.
    */
   forget(): void;
 }

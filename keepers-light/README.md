@@ -85,9 +85,18 @@ Chromium.
   `color-mix()` is asked for with `@supports`, `text-wrap` is skipped.
 - A browser that cannot read the scripts gets one sentence instead of an empty page: "Keeper's
   Light needs a newer browser than this one. Your progress is not affected."
-- On the oldest of these browsers one thing differs: the screen behind an open sheet is not made
-  inert (that needs Chrome 102, Safari 15.5 or Firefox 112). The scrim still takes every tap and
-  the sheet keeps the Tab key to itself.
+- On the oldest of these browsers a few things differ, and none of them stops play:
+  - the screen behind an open sheet is not made inert (that needs Chrome 102, Safari 15.5 or
+    Firefox 112), but the scrim still takes every tap and the sheet keeps the Tab key to itself;
+  - before Safari 15.4 and Firefox 85 the focus ring also shows after a click or a tap
+    (`:focus-visible`);
+  - before Safari 16 the page and its scrolling panels do not hold back the browser's own bounce
+    and pull-to-refresh (`overscroll-behavior`);
+  - before Chrome 105, Safari 15.4 and Firefox 121 the edge of the page keeps its normal colour in
+    high contrast (`:has()`);
+  - before Safari 15 and Firefox 114 a browser cannot start the board maker as a module worker, so
+    boards are made on the page itself and a new one can take a moment longer. That fallback has
+    been tried only by making the worker refuse in Chromium.
 
 ## The daily puzzle and the calendar
 

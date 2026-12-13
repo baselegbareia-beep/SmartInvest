@@ -69,8 +69,8 @@ dozen tiles later. It is feedback after the move, never advice before it.
 Monday. Difficulty by UTC weekday: Monday easiest, Sunday hardest. A player who arrives at a
 weekend therefore meets the hardest islands straight after the first night; the puzzle stays the
 same for everyone, so until three dailies are lit a `hard` or `expert` night says so under the
-board before the first move ("This is one of the week's harder islands. Undo and hints are
-always free.").
+board before the first move ("This is one of the week's harder islands. Undo and hints never run
+out.").
 
 **Mechanics over time (decided here).** The daily puzzle is identical for everyone, so mechanics
 arrive by calendar: nights 1-7 base rules, mirrors from night 8, fog from night 15, bridges from
@@ -169,7 +169,8 @@ upper-cased.
 
 **Boot.** Create services, load the save, freeze tunables and experiment variants for the session,
 mount the DOM shell, mount the canvas, show the first board. Fire `load_time` when the first board
-is interactive, then `session_start` (and `notif_open` when the visit came from a reminder) once
+is interactive (the time since the page opened, less the time it spent hidden before that; the
+first night's `t_ms` leave that time out too), then `session_start` (and `notif_open` when the visit came from a reminder) once
 `platform.init()` has settled as well: in the same task on the web and in the artifact build,
 later on a slow portal, where `load_time`, `ftue_step_1` or a quick `level_start` may come first.
 A page hidden or closed before that, with its first board ready, sends `session_start` with what
@@ -253,7 +254,8 @@ night earned (new lamp glass, the end of the chapter), streak, house and season 
 journal page with "Read more", then **Share** (which opens the share sheet of section 8 over this
 sheet and gives it back as it was), **One more night (Night Watch)** as an offer, and
 **Done for today**. It closes by saying plainly that this was the whole
-of tonight's puzzle and when the next arrives. Reopening the Tonight tab shows the lit board and
+of tonight's puzzle and when the next arrives; while the sheet is open that time counts down minute
+by minute, in step with the note under tonight's lit board. Reopening the Tonight tab shows the lit board and
 that same note.
 
 After **Done for today** at most ONE follow-up may appear per session, in this order of priority:
@@ -277,6 +279,16 @@ sheet, so the loop stays one tap long. A rare
 lantern (chance `watch.rareLanternChance`, never before `rareLanternMinSolved` boards, only while
 rare glass remains) carries one lamp glass; lighting the board keeps it (`cosmetic_unlock`), told by
 a toast. `night_watch_start` fires on entering the mode with its source.
+Entered from the sheet that offers to mend a resting streak (source `streak_repair`) while the
+board on the table is already lit, Night Watch goes on to the next watch at once, as **Next watch**
+does, with its own `night_watch_start` (source `next`). While a streak waits to be mended, a Night
+Watch island says "Light this island and your streak carries on." before its first move; any other
+caption the board has to show takes its place, and it is not shown once the streak is mended or
+started fresh. If the next island cannot be prepared, the error is reported (`error`, where
+`levels.watch`) and nothing is lost: a board on the table stays, with the toast "The next island
+could not be prepared. Please try once more.", and its button asks again; a skip counts only once
+the next island has arrived. With no board on the table the tab says "This island could not be
+prepared." and offers **Try once more**.
 In the `afterDaily` arm a new night closes the watch again until tonight is lit, also when one of
 its boards is on the table: the board is put away with its line kept in the save and the tab shows
 the locked view. A board whose celebration is running and a friend's island are left alone. A
@@ -305,7 +317,12 @@ arrives while that sheet is already open. No badge is set and no toast is shown 
 multiple of seven nights. If an absence outlasts the freezes the streak is "resting": on return a
 sheet offers to **mend it** by lighting one Night Watch board (free, no timer, valid until the next
 daily is lit) or to **start fresh**; the personal best is always shown. In the `none` arm no streak
-is shown anywhere.
+is shown anywhere. The streak chip says what its words mean: "3 nights in a row. 2 streak freezes
+ready: a missed night will not break it. Best: 5 nights." (one: "1 streak freeze ready: ..."; none:
+"3 nights in a row. No streak freeze ready just now. Best: 5 nights."). How to play in More has one
+line about freezes and mending, worded from `streak.maxFreezes` ("Miss a night and the streak holds
+by itself, up to two nights: each one uses a streak freeze. After a longer break, one Night Watch
+island mends the streak."), left out in the `none` arm.
 
 **Journal, island, collection.** The Journal lists unlocked pages (short text, "Read more" for
 the longer one) and discovery notes; reading time is measured while a page is on screen
@@ -395,9 +412,12 @@ question, and where the first visit came from. It is the player's explicit wish,
 even from a stale copy, which is then no longer stale. The local event log is emptied
 (`Analytics.forget`) and the page reloads, so that every later event belongs to the new player;
 from the erase until the reload nothing is reported. Nothing a statistics service kept in the
-browser outlives the erase. `forget()` removes every `localStorage` entry whose name begins with
-`GA::` (GameAnalytics keeps its player id, session count and unsent events there) and writes the
-mark `kl.erased.v1`. The next page load removes such entries again before any service is started,
+browser outlives the erase. `forget()` lets every remote sink go for the rest of the page (a running
+SDK is switched off through its own flag, so not even its session end leaves as the page closes; a
+file still on its way is not started when it arrives), removes every `localStorage` entry whose
+name begins with `GA::<this build's game key>::` (GameAnalytics keeps its player id, session count
+and unsent events there; another game's entries on the same origin stay) and writes the mark
+`kl.erased.v1`. The next page load removes such entries again before any service is started,
 because the closing page's SDK may write some after the erase, and clears the mark. PostHog runs
 with `persistence: 'memory'` and keeps nothing in the browser. The page load that follows an erase
 says so once with a toast, unless it opens on a bare first night, which is its own confirmation
@@ -435,7 +455,10 @@ copy, see Two copies). `forget()` empties the local log and its stored copy, rem
 statistics services' own entries from the browser's storage and leaves the erase mark; creating
 the facade settles a mark it finds, before any sink can start (see Erase progress).
 
-*The privacy text in More* is assembled from what this copy can really do. No remote sink: the
+*The privacy text in More* is assembled from what this copy can really do. It opens with "There are
+no accounts. Your progress stays on this device and is never sent anywhere."; inside a portal,
+whose own code runs on the page, with "The game has no accounts. It keeps your progress in this
+browser and sends it nowhere itself." (`MORE.privacyDevicePortal`). No remote sink: the
 game sends nothing at all. Inside a portal (`platform.id` is `crazygames`) that would not be true
 of the page, so the sentence reads "The game itself sends no statistics from this copy. Whatever
 the switch above says, every count the game keeps stays in this browser." A remote sink: which islands were started and finished, how long they
@@ -455,7 +478,7 @@ settings-file sentence (`MORE.privacyPortal`): the portal runs code of its own o
 game tells it when the game starts loading and has loaded, when an island is being played, and
 when tonight's island is lit or a rare lantern's glass is won; it asks the portal for the links to
 send to a friend and says what each is for (the kind of share and, for a challenge, the island);
-what the portal itself collects is described in its privacy policy. The paragraph names everything
+what the portal itself collects or keeps is described in its privacy policy. The paragraph names everything
 the game hands to the portal's SDK: a new SDK call needs a new clause.
 Where reminders cannot work, no sentence mentions them.
 
@@ -498,7 +521,10 @@ needs a newer browser than this one. Your progress is not affected." The note co
 and goes by itself as soon as the game has drawn into `#app`; the note about a missing style
 sheet stays. A refused outside script, an error in code that is not a file of the game, or a file
 blocked after the game has started, shows nothing. The inline script is written in old JavaScript
-on purpose: it has to run where the game cannot.
+on purpose: it has to run where the game cannot. If `boot()` in `src/main.ts` throws after the game
+has drawn into `#app`, the game's own note takes the place of the page's, with its words (the
+too-old sentence stays the too-old sentence, otherwise `BOOT.failed`) and the same style text; the
+page's script removes only its own note, so this one stays.
 
 **Reminders.** Off by default. Offered once, after `reminders.minDailiesBeforePrompt` (3) daily
 puzzles, on a sheet that explains the value before any browser permission dialog. Once that sheet
@@ -564,6 +590,23 @@ rail on the left, the stage fills the middle at full height, and header, counter
 controls form a column on the right. On screens up to 600 px high the card of a tapped house is
 docked under the map and never lies over it. Every sheet has a fixed head (title and close mark)
 that its body scrolls under.
+
+**Toasts.** A toast rests over the caption's place on the play tabs, never over the controls row.
+While a sheet is open it moves to the top, clear of the sheet's buttons. While a lit board shows its
+stars and line in the caption's place, it rests at the top of the stage (8 px under its top edge,
+measured as drawn), so the result and the controls stay in view; the board sits low, so on a tall
+phone the toast lies over open sea. A phone on its side keeps the toast in the right-hand column
+under the header.
+
+**Focus.** One focus ring, 2 px fog white, is drawn on `:focus` and hidden by
+`.kl :focus:not(:focus-visible)` after it, so a browser that does not know `:focus-visible` (Safari
+before 15.4, Firefox before 85) still shows where the focus is, after a click as well; rules under
+`:focus-visible` only round the ring's corners.
+
+**A part that cannot be drawn.** The interface runs each step of its reaction to a state change, and
+each region of a draw, on its own (`src/ui/lib/guard.ts`): a step that throws (a browser call that
+refuses) is reported once, thrown again from a fresh task so the page's error listener records
+`error`, and the other steps and the redraw still happen.
 
 **Palette: four colours on a dark sea.** Night sea `#0b1420` (background), slate `#1b2b42`
 (tiles and raised surfaces), fog white `#e1e8ee` (text, outlines, mirrors, mist), lantern light
