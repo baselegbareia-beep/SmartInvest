@@ -109,7 +109,10 @@ exact solver proves it anyway and a seeded playout grades it.
 5. **Aim.** Each recipe (size, island coverage, counts per mechanic, wanted tiers) is
    rejection-sampled: try attempt 0, 1, 2, ... keeping the best board so far; it is accepted as
    soon as its tier is allowed (the most wanted tier at once, each further wanted tier after two
-   more attempts); after the attempt limit keep the closest. A generated board that the walker
+   more attempts, or after `Recipe.tierPatience` attempts where a recipe sets it: the peak of a
+   Night Watch lap sets it to its attempt limit, so `hard` is held out for); after the attempt
+   limit keep the closest. The walker stops early on an attempt that can no longer replace the
+   best board so far; that saves work and changes no board. A generated board that the walker
    lights almost every time is a corridor, not a puzzle: recipes cap `casualWins`
    (`Recipe.maxWins`, 180 of 200 for every daily and Night Watch recipe), so such a board is
    passed over while anything better turns up. Attempt
@@ -131,9 +134,16 @@ implementation, and no clock is read in generation or grading.
 `tunables.hint.steps` tiles. If not, find the longest prefix of the line that can still be finished
 and show where to step back to. Budgeted; falls back to the reference solution's common prefix.
 
-**Night Watch curve.** `saw`: cycles of five boards (easy, easy, a little harder, hard, breather)
-on a baseline that rises slowly and is capped so boards stay 30-90 seconds. `linear`: the same
-baseline without the saw. Boards 1-17 of a player's Night Watch come from the hand-checked pack,
+**Night Watch curve.** `saw`: laps of five boards: three easy, one hard, then a breather. The
+three easy boards all want `easy`: the first is the lightest (the smallest island of the three,
+one mechanic at most), the second and third may carry two mechanics and take a slightly fuller
+island each. The fourth is the peak: it holds out for `hard` through all of its attempts and keeps
+`medium` only when none gave it, on an open island that never fills its box. The fifth is one box
+smaller, carries one mechanic at most and wants `gentle`, then `easy`. The lap's box grows slowly
+(5x5 for two laps, 5x6 for three, then 6x6) and stops there, so boards stay 30-90 seconds; it is
+the peak that grows with the box (21-23 tiles, then 23-27, then 26-32), while the easy boards stay
+between 16 and 25 tiles and become more broken instead. `linear`: the same boxes without the laps
+(easy, then medium, then medium and hard in turn). Boards 1-17 of a player's Night Watch come from the hand-checked pack,
 in the same order whatever the curve: the two curves differ from board 18 on, so the `watch_curve`
 experiment can only be read for players who got that far.
 

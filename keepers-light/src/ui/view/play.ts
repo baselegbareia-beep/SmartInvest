@@ -1,21 +1,32 @@
 import { html, nothing } from 'lit-html';
 import type { TemplateResult } from 'lit-html';
-import type { AppState, ControlVM, PlayVM } from '../../app/state';
+import type { AppState, ControlVM, HudVM, PlayVM } from '../../app/state';
 import { nextPuzzleText } from '../lib/time';
 import type { Handlers, LocalState } from './context';
 import { lanternMark, tileMark } from './icons';
 import { stars } from './parts';
 
-/** Counters above the board. They change on every step, so they are kept to four text nodes. */
+/** The two counters in words: what a screen reader is given in place of the marks and figures. */
+export function hudLabels(hud: HudVM): { lanterns: string; tiles: string } {
+  return { lanterns: `${hud.lit} of ${hud.lanterns} lanterns lit`, tiles: `${hud.covered} of ${hud.total} tiles covered` };
+}
+
+/**
+ * Counters above the board. They change on every step, so they are kept to four text nodes, and
+ * they are not live regions (they would talk over every move). Each is one picture with a name:
+ * `role="img"` may carry a label where a paragraph may not, so the sentence reaches a screen
+ * reader whenever the player looks for it.
+ */
 export function hudView(state: AppState): TemplateResult | typeof nothing {
   const hud = state.play.hud;
   if (hud === null) return nothing;
-  return html`<p class="hud__item" aria-label="${hud.lit} of ${hud.lanterns} lanterns lit">
-      ${lanternMark(hud.lit === hud.lanterns && hud.lanterns > 0)}<span aria-hidden="true"><b>${hud.lit}</b> / ${hud.lanterns}</span>
-    </p>
-    <p class="hud__item" aria-label="${hud.covered} of ${hud.total} tiles covered">
-      ${tileMark()}<span aria-hidden="true"><b>${hud.covered}</b> / ${hud.total}</span>
-    </p>`;
+  const labels = hudLabels(hud);
+  return html`<div class="hud__item" role="img" aria-label=${labels.lanterns}>
+      ${lanternMark(hud.lit === hud.lanterns && hud.lanterns > 0)}<span><b>${hud.lit}</b> / ${hud.lanterns}</span>
+    </div>
+    <div class="hud__item" role="img" aria-label=${labels.tiles}>
+      ${tileMark()}<span><b>${hud.covered}</b> / ${hud.total}</span>
+    </div>`;
 }
 
 export function controlButton(control: ControlVM, on: Handlers, extraClass = ''): TemplateResult {
@@ -54,10 +65,4 @@ export function playBelowView(state: AppState, local: LocalState, on: Handlers):
   const play = state.play;
   return html`${captionView(play, local)}
     <div class="controls" role="group" aria-label="Board controls">${play.controls.map((control) => controlButton(control, on))}</div>`;
-}
-
-/** What a screen reader should hear without being asked: a refused move, or a finished board. */
-export function announcement(play: PlayVM): string {
-  if (play.result !== null) return `${play.result.stars} of 3 stars. ${play.result.text}`;
-  return play.caption.tone === 'notice' ? play.caption.text : '';
 }

@@ -609,7 +609,8 @@ export class IslandScene extends Phaser.Scene {
 
   private handleTap(pointer: Phaser.Input.Pointer): void {
     const layout = this.layout;
-    if (!layout) return;
+    // A touch the system took away (a gesture from the screen's edge) ends like a tap, and is none.
+    if (!layout || pointer.wasCanceled) return;
     const dx = pointer.upX - pointer.downX;
     const dy = pointer.upY - pointer.downY;
     if (Math.sqrt(dx * dx + dy * dy) > TAP_SLOP_CSS * this.cssPx) return;
@@ -633,16 +634,16 @@ export class IslandScene extends Phaser.Scene {
       ring.setVisible(false);
       return;
     }
-    const look = this.look();
     const scale = house.size / this.ringHouse;
+    const alpha = this.model.highContrast ? 1 : 0.9;
     ring
       .setPosition(house.x, house.y - house.size * 0.03)
       .setScale(scale)
-      .setAlpha(look.highContrast ? 1 : 0.9)
+      .setAlpha(alpha)
       .setVisible(true);
     if (arrive && !this.model.reduceMotion) {
       ring.setScale(scale * 1.3).setAlpha(0);
-      this.tweens.add({ targets: ring, scale, alpha: look.highContrast ? 1 : 0.9, duration: 180, ease: 'Quad.easeOut' });
+      this.tweens.add({ targets: ring, scale, alpha, duration: 180, ease: 'Quad.easeOut' });
     }
   }
 

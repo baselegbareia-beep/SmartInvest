@@ -34,17 +34,25 @@ function paragraphs(text: string, className: string): TemplateResult[] {
     .map((part) => html`<p class=${className}>${part}</p>`);
 }
 
+/** The id of a page's heading: where the keyboard focus lands when "Read page N" opens the Journal at that page. */
+export function pageLabelId(scope: CardScope, readId: string): string {
+  return `kl-${scope}-${readId}-label`;
+}
+
 /**
  * A journal page: its label, the short text, and "Read more" that unfolds the longer text in
- * place. `data-read-id` is what reading time is reported under.
+ * place. `data-read-id` is what reading time is reported under. The label can take the focus (it
+ * is not in the Tab order), so that a jump to this page can put the keyboard here.
  */
 export function pageCard(page: PageVM, scope: CardScope, local: LocalState, on: Handlers): TemplateResult {
   const readId = pageReadId(page.n);
   const open = local.expanded.has(expandedKey(scope, readId));
   const foldId = `kl-${scope}-${readId}-more`;
-  return html`<article class="page ${page.fresh ? 'page--fresh' : ''}" id="kl-${scope}-${readId}" data-read-id=${readId} data-read-source="journal">
+  const labelId = pageLabelId(scope, readId);
+  return html`<article class="page ${page.fresh ? 'page--fresh' : ''}" id="kl-${scope}-${readId}" aria-labelledby=${labelId}
+    data-read-id=${readId} data-read-source="journal">
     <header class="page__head">
-      <h3 class="page__label">${page.label}</h3>
+      <h3 class="page__label" id=${labelId} tabindex="-1">${page.label}</h3>
       ${page.fresh ? html`<span class="mark-new">new</span>` : nothing}
     </header>
     ${paragraphs(page.short, 'page__text')}

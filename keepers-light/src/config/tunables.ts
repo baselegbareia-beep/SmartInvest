@@ -19,7 +19,7 @@ export interface Tunables {
   /** 'minimal' turns off particles, shake, slow motion and the warm wash (A/B: full vs minimal juice). */
   juice: 'full' | 'minimal';
   watch: {
-    /** Difficulty curve of Night Watch: 3 easy, 1 hard, 1 breather ('saw') or a steady climb. */
+    /** Difficulty curve of Night Watch from its 18th board on: laps of three easy boards, one hard and a breather ('saw'), or a steady climb with no laps ('linear'). */
     curve: 'saw' | 'linear';
     /** 'afterDaily' locks Night Watch until tonight's puzzle is lit. */
     access: 'always' | 'afterDaily';

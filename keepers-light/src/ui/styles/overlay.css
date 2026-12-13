@@ -178,11 +178,39 @@
   transition: opacity 180ms var(--ease), transform 180ms var(--ease);
 }
 
+/*
+ * The head never scrolls: the title on the left, the close mark on the right, and the sheet's own
+ * ground behind both. It is at least as tall as the mark, so the body begins below the mark and
+ * whatever scrolls leaves under the head's lower edge, never under the mark or the rounded top.
+ */
+.sheet__head {
+  position: relative;
+  flex: none;
+  min-height: 52px;
+  padding: 16px 56px 0 var(--pad);
+}
+
+.sheet__head--crown {
+  padding-left: 56px;
+  text-align: center;
+}
+
+/* The same fade as at the foot: it lies over the body's own top space until something scrolls into it. */
+.sheet__head::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: 12px;
+  background: linear-gradient(var(--slate-deep), transparent);
+  pointer-events: none;
+}
+
 .sheet__close {
   position: absolute;
   top: 8px;
   right: 8px;
-  z-index: 1;
 }
 
 .sheet__body {
@@ -191,7 +219,7 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 26px var(--pad) 0;
+  padding: 12px var(--pad) 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -218,7 +246,6 @@
 }
 
 .sheet__title {
-  padding-right: 36px;
   font-family: var(--font-serif);
   font-size: var(--fs-xl);
   font-weight: 460;
@@ -232,11 +259,6 @@
   font-size: var(--fs-md);
   line-height: 1.55;
   text-wrap: pretty;
-}
-
-.sheet__text--serif {
-  font-family: var(--font-serif);
-  font-size: var(--fs-read);
 }
 
 .sheet__note {
@@ -290,24 +312,69 @@
   background: var(--surface);
 }
 
+/* A sheet with nothing to scroll: the buttons follow the title at a reading distance. */
+.sheet__head + .sheet__foot {
+  padding-top: 18px;
+}
+
 /* Done for today: centred and unhurried, like closing a book for the night. */
 .sheet__crown {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 4px 0 2px;
+  gap: 8px;
+  padding-bottom: 2px;
   text-align: center;
-}
-
-.sheet__crown .sheet__title {
-  padding: 0 36px;
 }
 
 .sheet__summary {
   color: var(--text-dim);
   font-size: var(--fs-md);
   font-variant-numeric: tabular-nums;
+}
+
+/*
+ * What tonight earned beyond its house (new lamp glass, the end of the chapter) stands in the lamp
+ * light, straight under the stars, where it is on screen the moment the sheet opens.
+ */
+.earned {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--glass);
+  border-radius: var(--r-lg);
+  background: var(--glass-wash);
+}
+
+.earned__chapter {
+  font-family: var(--font-serif);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.unlocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.unlocks li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: var(--fs-md);
+  line-height: 1.4;
+}
+
+.unlocks li::before {
+  content: '';
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+  background: var(--glass);
+  transform: translateY(-0.1em) rotate(45deg);
 }
 
 .tally {
@@ -326,28 +393,6 @@
 
 .tally .season {
   margin-top: 2px;
-}
-
-.unlocks {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.unlocks li {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  font-size: var(--fs-md);
-}
-
-.unlocks li::before {
-  content: '';
-  flex: none;
-  width: 0.5em;
-  height: 0.5em;
-  background: var(--glass);
-  transform: translateY(-0.1em) rotate(45deg);
 }
 
 .sheet--survey .sheet__title {

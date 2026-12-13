@@ -1,7 +1,9 @@
 import { render } from 'lit-html';
 import type { AppState, CreateUi, Intent, Sheet, SheetAction, TabId } from '../app/state';
+import { announcement, liveStep, saysAgain } from './lib/announce';
 import { focusableIn, trapTab, watchHalfVisible } from './lib/dom';
 import { stepHouse } from './lib/format';
+import { popoverAfterState, popoverAfterTap } from './lib/popover';
 import { discoveryReadId, pageReadId, Stopwatch, VisitLog } from './lib/reading';
 import type { ReadReport } from './lib/reading';
 import { isClockTime, msUntilNextPuzzleTextChanges } from './lib/time';
@@ -13,7 +15,8 @@ import { islandBelowView } from './view/island';
 import { journalView } from './view/journal';
 import { moreView } from './view/more';
 import { layerView } from './view/overlay';
-import { announcement, coverView, hudView, playBelowView } from './view/play';
+import { pageLabelId } from './view/parts';
+import { coverView, hudView, playBelowView } from './view/play';
 import './styles/fonts.css';
 import './styles/tokens.css';
 import './styles/base.css';
@@ -104,7 +107,12 @@ export const createUi: CreateUi = (root, store, dispatch) => {
 
   /** The journal element to bring into view when the tab is next drawn: an id, or the newest page. */
   let journalScroll: string | 'newest' | null = null;
+  /** The page whose heading takes the keyboard focus once the Journal is drawn ("Read page N"). */
+  let journalFocus: number | null = null;
   let announced = '';
+  /** The caption on screen was given again: say the same words once more on the next redraw. */
+  let sayAgain = false;
+  let liveFrame = 0;
   let appliedLook: AppState['look'] | null = null;
   let stageLabel = '';
   let stageCovered = false;
@@ -157,8 +165,10 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       if (control && !control.disabled) dispatch({ type: 'control', id: control.id });
     },
     streak: () => {
-      local.streakOpen = !local.streakOpen;
-      if (local.streakOpen) dispatch({ type: 'streak_chip' });
+      const wasOpen = local.streakOpen;
+      // The app hears of the tap first: when it answers with a sheet, the sheet is the answer.
+      if (!wasOpen) dispatch({ type: 'streak_chip' });
+      local.streakOpen = popoverAfterTap(wasOpen, state.sheet !== null);
       schedule();
     },
     toggleCard: (event) => {
@@ -197,7 +207,9 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     },
     houseClose: () => dispatch({ type: 'house', house: null }),
     readPage: (event) => {
-      journalScroll = `kl-journal-${pageReadId(Number(dataOf(event, 'page')))}`;
+      const page = Number(dataOf(event, 'page'));
+      journalScroll = `kl-journal-${pageReadId(page)}`;
+      journalFocus = page;
       dispatch({ type: 'tab', tab: 'journal' });
     },
     glass: (event) => {
@@ -324,14 +336,22 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     state = next;
     syncToast(next);
     syncSheet(next);
-    if (previous === null || previous.tab !== next.tab) {
+    const tabChanged = previous === null || previous.tab !== next.tab;
+    if (tabChanged) {
       if (previous?.tab === 'journal') leaveJournal();
       if (next.tab === 'journal') journalScroll ??= 'newest';
+      else journalFocus = null;
       local.eraseArmed = false;
-      local.streakOpen = false;
     }
-    if (next.header.streak === null) local.streakOpen = false;
-    if (previous !== null) followHouseCard(next, previous);
+    local.streakOpen = popoverAfterState(local.streakOpen, {
+      sheetOpen: next.sheet !== null,
+      tabChanged,
+      hasStreak: next.header.streak !== null,
+    });
+    if (previous !== null) {
+      followHouseCard(next, previous);
+      if (saysAgain(next, previous)) sayAgain = true;
+    }
     schedule();
   };
 
@@ -372,6 +392,31 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     shell.journal.scrollTop += gap - 12;
   };
 
+  /**
+   * "Read page N" took the player to the Journal: the keyboard goes with them, to that page's
+   * heading, instead of being left on a button that is no longer on screen.
+   */
+  const focusJournalPage = (): boolean => {
+    if (journalFocus === null) return false;
+    const heading = shell.journal.querySelector<HTMLElement>(`#${pageLabelId('journal', pageReadId(journalFocus))}`);
+    journalFocus = null;
+    // A page that is not in the journal (yet) still leaves the keyboard in the Journal, at its top.
+    const target = heading ?? shell.journal;
+    target.focus({ preventScroll: true });
+    return document.activeElement === target;
+  };
+
+  /** Where the keyboard goes when a sheet has closed: back to what opened it, or to the screen behind it. */
+  const focusBehindSheet = (opener: Element | null): void => {
+    if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body && focusableIn(shell.frame).includes(opener)) {
+      opener.focus({ preventScroll: true });
+    } else if (isStageTab(state.tab)) {
+      shell.stage.focus({ preventScroll: true });
+    } else {
+      shell.tabs.querySelector<HTMLElement>('.is-current')?.focus({ preventScroll: true });
+    }
+  };
+
   const moveFocus = (): void => {
     const dialog = shell.layer.querySelector<HTMLElement>('.sheet');
     if (focusSheet && dialog !== null) {
@@ -379,17 +424,13 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       // Focus cannot land while the interface is still hidden (before the first board); try again then.
       if (dialog.contains(document.activeElement)) focusSheet = false;
     }
+    const onPage = state.sheet === null && state.tab === 'journal' && focusJournalPage();
     if (restoreFocus) {
       restoreFocus = false;
-      const target = returnFocus;
+      const opener = returnFocus;
       returnFocus = null;
-      if (target instanceof HTMLElement && target.isConnected && target !== document.body && focusableIn(shell.frame).includes(target)) {
-        target.focus({ preventScroll: true });
-      } else if (isStageTab(state.tab)) {
-        shell.stage.focus({ preventScroll: true });
-      } else {
-        shell.tabs.querySelector<HTMLElement>('.is-current')?.focus({ preventScroll: true });
-      }
+      // A sheet that sent the player to a journal page has its focus there already.
+      if (!onPage) focusBehindSheet(opener);
     }
     if (focusAfterRender !== null) {
       shell.el.querySelector<HTMLElement>(focusAfterRender)?.focus({ preventScroll: true });
@@ -408,6 +449,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     applyLook(s.look);
     shell.el.classList.toggle('is-ready', s.ready);
     shell.el.classList.toggle('is-bare', s.bare === true);
+    shell.el.classList.toggle('is-debug', s.debug !== null);
     shell.el.dataset.view = s.tab;
     shell.play.dataset.panel = panel;
     shell.play.classList.toggle('is-away', !isStageTab(s.tab));
@@ -438,9 +480,19 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     render(layerView(s, s.sheet ?? shownSheet, local, on), shell.layer);
 
     const say = panel === 'board' && isStageTab(s.tab) ? announcement(s.play) : '';
-    if (say !== announced) {
+    const step = liveStep(announced, say, sayAgain);
+    sayAgain = false;
+    if (step !== 'keep') {
+      cancelAnimationFrame(liveFrame);
+      liveFrame = 0;
       announced = say;
-      shell.live.textContent = say;
+      shell.live.textContent = step === 'say' ? say : '';
+      if (step === 'repeat') {
+        liveFrame = requestAnimationFrame(() => {
+          liveFrame = 0;
+          if (!destroyed) shell.live.textContent = announced;
+        });
+      }
     }
 
     if (s.tab === 'journal') {
@@ -517,6 +569,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       destroyed = true;
       unsubscribe();
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(liveFrame);
       window.clearTimeout(toastTimer);
       window.clearTimeout(doneTimer);
       window.clearTimeout(sheetLeaveTimer);

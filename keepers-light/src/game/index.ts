@@ -6,6 +6,7 @@ import { IslandScene } from './island/IslandScene';
 import { PALETTE, cssColor, paletteFor } from './palette';
 import { Emitter } from './shared/emitter';
 import { guard } from './shared/guard';
+import { withoutVainCancel } from './shared/touch';
 
 /**
  * The game view: one Phaser game in the stage element, showing the board or the island map.
@@ -38,6 +39,21 @@ function plainTexture(textures: Phaser.Textures.TextureManager, key: string): vo
     ctx.fillRect(0, 0, 32, 32);
   }
   textures.addCanvas(key, canvas);
+}
+
+/**
+ * Puts the repaired touchcancel handler (see shared/touch.ts) in the place of the engine's own.
+ * It is stored where the engine keeps its handler, so the engine removes it when the game is
+ * destroyed. Nothing to do where the engine does not listen for touches or does not capture them.
+ */
+function quietTouchCancel(game: Phaser.Game): void {
+  const touch = game.input.touch;
+  if (!touch || !touch.enabled || !touch.capture || !(touch.target instanceof EventTarget)) return;
+  const engine = touch.onTouchCancel as (event: TouchEvent) => void;
+  const repaired = withoutVainCancel(touch, engine) as EventListener;
+  touch.target.removeEventListener('touchcancel', engine as EventListener);
+  touch.target.addEventListener('touchcancel', repaired, { passive: false });
+  touch.onTouchCancel = repaired;
 }
 
 export const createGameView: CreateGameView = (parent, deps) => {
@@ -194,6 +210,7 @@ export const createGameView: CreateGameView = (parent, deps) => {
     canvas.style.setProperty('-webkit-touch-callout', 'none');
     canvas.style.setProperty('-webkit-tap-highlight-color', 'transparent');
     canvas.setAttribute('aria-hidden', 'true');
+    quietTouchCancel(game);
     detachInput = attachBoardInput(canvas, board);
 
     observer?.observe(parent);

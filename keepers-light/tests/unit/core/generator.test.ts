@@ -487,15 +487,23 @@ describe('holding a tier out (Recipe.tierPatience) and the walker cut short', ()
     expect(medium).toBeGreaterThan(SEEDS.length / 4);
   });
 
-  it('cutting the walker short saves about a third of the pieces where most attempts are thrown away', () => {
-    let pieces = 0;
-    for (const seed of SEEDS) {
-      const steps = generateLevelSteps(held, seed, 'held');
-      do pieces++;
-      while (!steps.next().done);
-    }
-    // Measured: 8,770 pieces for these sixty boards; 13,249 when every attempt runs all 200 playouts.
-    expect(pieces).toBeLessThan(10_000);
+  it('cutting the walker short saves work: a third of the pieces of a peak, a tenth of an easy board in a large box', () => {
+    const piecesOf = (recipe: Recipe): number => {
+      let pieces = 0;
+      for (const seed of SEEDS) {
+        const steps = generateLevelSteps(recipe, seed, 'pieces');
+        do pieces++;
+        while (!steps.next().done);
+      }
+      return pieces;
+    };
+    // Measured for these sixty seeds: 8,770 pieces; 13,249 when every attempt runs all 200 playouts.
+    // The saving is the walker stopping one win past the hard tier.
+    expect(piecesOf(held)).toBeLessThan(10_000);
+    // Measured: 10,684 pieces; 11,751 when the walker only stops for too many wins. Most rejects of
+    // an easy recipe win too seldom, and that is certain only once 141 playouts are lost.
+    const snug: Recipe = { w: 6, h: 6, coverage: 70, lanterns: 4, mirrors: 0, bridges: 0, fog: 0, tiers: ['easy', 'gentle'], attempts: 64, maxWins: MAX_CASUAL_WINS };
+    expect(piecesOf(snug)).toBeLessThan(11_200);
   });
 
   it('cutting the walker short changes no board: every kind of recipe gives what grading every attempt in full gives', () => {
