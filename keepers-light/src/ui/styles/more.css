@@ -195,3 +195,14 @@ body.large-text .glasses {
   padding-top: 22px;
   border-top: 1px solid var(--hairline);
 }
+
+/* Empty until the button is armed; it is kept in the page so that its arrival is announced. */
+.erase__question {
+  flex: 0 0 100%;
+  font-size: var(--fs-md);
+  line-height: 1.45;
+}
+
+.erase__question:empty {
+  margin-bottom: -8px;
+}

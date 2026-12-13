@@ -67,16 +67,27 @@ function prose(lines: string[]): TemplateResult {
   return html`<div class="prose">${lines.map((line) => html`<p>${line}</p>`)}</div>`;
 }
 
+/** The wording of the two-step erase. The second step says what happens: progress goes, settings stay. */
+export const ERASE_TEXT = {
+  arm: 'Erase progress',
+  question: 'Erase all progress? Your settings stay as they are.',
+  confirm: 'Erase',
+  cancel: 'Cancel',
+} as const;
+
 /**
- * Two steps, in place. The same button turns from "Erase progress" into "Erase everything?", so
- * the keyboard focus stays on it, and Cancel appears beside it.
+ * Two steps, in place. The same button turns from "Erase progress" into "Erase", so the keyboard
+ * focus stays on it; the question appears above it and Cancel beside it. The question's paragraph
+ * is always there, empty until the button is armed, so that a screen reader hears it arrive.
  */
 function erase(local: LocalState, on: Handlers): TemplateResult {
+  const armed = local.eraseArmed;
   return html`<div class="erase">
-    <button class="btn btn--danger ${local.eraseArmed ? 'is-armed' : ''}" type="button" data-erase=${local.eraseArmed ? 'confirm' : 'arm'}
-      @click=${on.eraseArm}>${local.eraseArmed ? 'Erase everything?' : 'Erase progress'}</button>
-    ${local.eraseArmed
-      ? html`<button class="btn btn--plain" type="button" data-erase-cancel @click=${on.eraseCancel}>Cancel</button>`
+    <p class="erase__question" id="kl-erase-question" role="status">${armed ? ERASE_TEXT.question : nothing}</p>
+    <button class="btn btn--danger ${armed ? 'is-armed' : ''}" type="button" data-erase=${armed ? 'confirm' : 'arm'}
+      aria-describedby=${armed ? 'kl-erase-question' : nothing} @click=${on.eraseArm}>${armed ? ERASE_TEXT.confirm : ERASE_TEXT.arm}</button>
+    ${armed
+      ? html`<button class="btn btn--plain" type="button" data-erase-cancel @click=${on.eraseCancel}>${ERASE_TEXT.cancel}</button>`
       : nothing}
   </div>`;
 }
