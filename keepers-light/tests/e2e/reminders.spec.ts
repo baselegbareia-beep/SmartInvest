@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises';
-import type { BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext, BrowserContextOptions, Page } from '@playwright/test';
 import type { Sheet } from '../../src/app/state';
+import { GAME } from '../../src/config/game';
 import { REMINDER, TOASTS } from '../../src/content/strings';
 import { ADDRESS } from './helpers/addresses';
 import { expect, test } from './helpers/fixtures';
+import type { SealedContext } from './helpers/fixtures';
 import {
   answerSheet,
   eventsNamed,
@@ -25,13 +27,17 @@ import {
  * The reminder offer (DESIGN.md section 8): once, after the third lit night, in the words of what
  * this browser can really do. A browser tab without periodic background sync can only be handed
  * a calendar entry. Where the browser could wake the game's worker but blocks notifications, the
- * offer waits, unmade, until they are allowed, and More follows the browser's permission while it
- * is on screen. The sandboxed preview offers no reminder at all.
+ * offer waits, unmade, until they are no longer blocked, and More follows the browser's permission
+ * while it is on screen: a reminder the player chose is on only while notifications are allowed.
+ * The sandboxed preview offers no reminder at all.
+ *
+ * The browser's answer has three values: 'denied' (blocked: the browser shows no dialog), 'default'
+ * (Ask: no longer blocked, not allowed either) and 'granted' (allowed).
  */
 
 declare global {
   interface Window {
-    /** Put there by `blockNotifications`: what Notification.permission says. The test lifts the block by changing it. */
+    /** Put there by `blockNotifications`: what Notification.permission says. The test changes it as the player would in the browser's settings. */
     __e2eNotificationPermission?: NotificationPermission;
     /** Put there by `blockNotifications`: calls of Notification.requestPermission, which a browser dialog needs. */
     __e2ePermissionRequests?: number;
@@ -150,7 +156,7 @@ async function blockNotifications(context: BrowserContext): Promise<void> {
   });
 }
 
-test('while the browser blocks notifications the offer waits unmade, More says why, and it comes once they are allowed', async ({ page, context }) => {
+test('while the browser blocks notifications the offer waits unmade, More says why, and it comes once they are no longer blocked', async ({ page, context }) => {
   await blockNotifications(context);
   await openGame(page);
   await passFirstNight(page);
@@ -177,7 +183,8 @@ test('while the browser blocks notifications the offer waits unmade, More says w
   expect(after.reminders).toEqual({ promptedAt: null, decision: null, lastNotifiedNight: null });
   expect(after.settings.reminders.enabled).toBe(false);
 
-  // The player allows notifications for the game in the browser's settings.
+  // The player lifts the block in the browser's settings: the game's notifications are back at
+  // Ask ('default'), no longer blocked.
   await page.evaluate(() => {
     window.__e2eNotificationPermission = 'default';
   });
@@ -192,33 +199,79 @@ test('while the browser blocks notifications the offer waits unmade, More says w
   expect((await save(page)).reminders.promptedAt).not.toBeNull();
 });
 
-test('More follows the browser when notifications are allowed, or blocked again, while it is on screen', async ({ page, context }) => {
-  await blockNotifications(context);
+/** The reminder the player switched on, as the save keeps it. */
+const CHOSEN = { enabled: true, hour: 7, minute: 30 } as const;
+
+/**
+ * A player who has passed the first night and switched the reminder on (CHOSEN): the first night is
+ * played in a further context on night 1, the night every test here plays, and its save, with the
+ * reminder on, is put in place in `context` before the game's first line runs (the settings are
+ * read at start). Once per tab: a page that loads again starts from what the game wrote.
+ */
+async function seedChosenReminder(context: BrowserContext, sealedContext: (options?: BrowserContextOptions) => Promise<SealedContext>): Promise<void> {
+  const scout = await sealedContext();
+  await pinNight(scout.context, 1);
+  const page = await scout.context.newPage();
   await openGame(page);
   await passFirstNight(page);
+  const data = await save(page);
+  await scout.context.close();
+  data.settings.reminders = { ...CHOSEN };
+  await context.addInitScript(
+    ({ key, text }) => {
+      if (sessionStorage.getItem('e2e-seeded') !== null) return;
+      localStorage.setItem(key, text);
+      sessionStorage.setItem('e2e-seeded', '1');
+    },
+    { key: GAME.storage.save, text: JSON.stringify(data) },
+  );
+}
+
+/** The player changes the game's notification setting in the browser's site settings: the browser's record of it says so. */
+async function changePermission(page: Page, permission: NotificationPermission): Promise<void> {
+  await page.evaluate((next) => {
+    window.__e2eNotificationPermission = next;
+    window.__e2eNotificationStatus!.dispatchEvent(new Event('change'));
+  }, permission);
+}
+
+test('More follows the browser while it is on screen: a chosen reminder shows off while notifications are blocked or at Ask, and on once they are allowed', async ({
+  page,
+  context,
+  sealedContext,
+}) => {
+  await blockNotifications(context);
+  await seedChosenReminder(context, sealedContext);
+  await openGame(page);
+  expect((await save(page)).settings.reminders, 'the reminder the player chose, as the game read it at start').toEqual(CHOSEN);
   await openTab(page, 'more');
   const reminders = page.locator('section[aria-labelledby="kl-more-reminders"]');
   const toggle = reminders.locator('[role="switch"][data-key="reminder"]');
   const note = reminders.locator('.card__note');
+
+  // Blocked from the start: the switch shows off and More says why.
   await expect(note).toHaveText(REMINDER.settingsNoteBlocked);
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
 
-  // The player allows notifications for the game from the browser's site settings, with the game
-  // still in front: the browser's record of the permission changes and says so. No tab changes.
-  await page.evaluate(() => {
-    window.__e2eNotificationPermission = 'default';
-    window.__e2eNotificationStatus!.dispatchEvent(new Event('change'));
-  });
+  // With the game still in front and no tab change, the player lifts the block: Ask ('default').
+  // No longer blocked, so the note changes in place; not allowed either, so the switch stays off.
+  await changePermission(page, 'default');
   await expect(note).toHaveText(REMINDER.settingsNote('best_effort'));
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
 
-  // Blocked again: the note says so again, in place.
-  await page.evaluate(() => {
-    window.__e2eNotificationPermission = 'denied';
-    window.__e2eNotificationStatus!.dispatchEvent(new Event('change'));
-  });
-  await expect(note).toHaveText(REMINDER.settingsNoteBlocked);
+  // Allowed ('granted'): the reminder the player chose is on again, by itself, in place.
+  await changePermission(page, 'granted');
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  await expect(note).toHaveText(REMINDER.settingsNote('best_effort'));
 
+  // Blocked again: off again, and the note says so again, in place.
+  await changePermission(page, 'denied');
+  await expect(note).toHaveText(REMINDER.settingsNoteBlocked);
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+  // The reminder stayed chosen all along, and no browser dialog was asked for.
+  expect((await save(page)).settings.reminders).toEqual(CHOSEN);
+  expect(await page.evaluate(() => window.__e2ePermissionRequests)).toBe(0);
   // More stayed on screen all along, and the page was never hidden (that ends a session).
   expect(await page.evaluate(() => [window.__kl!.state().tab, document.visibilityState])).toEqual(['more', 'visible']);
   expect(await eventsNamed(page, 'session_end')).toEqual([]);

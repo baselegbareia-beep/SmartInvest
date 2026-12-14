@@ -1,3 +1,4 @@
+import { availableParallelism, loadavg } from 'node:os';
 import type { BrowserContext, Page } from '@playwright/test';
 import { DAILY_DONE, TOASTS } from '../../src/content/strings';
 import { expect, test } from './helpers/fixtures';
@@ -55,6 +56,10 @@ interface ToastMoment {
   id: number | null;
   text: string | null;
   sheet: string | null;
+  /** performance.now() on the first frame that showed this. */
+  at: number;
+  /** performance.now() on the frame before it: the last one that showed what came before. */
+  before: number;
 }
 
 declare global {
@@ -96,14 +101,16 @@ async function noteToasts(page: Page): Promise<void> {
     const moments: ToastMoment[] = [];
     window.__e2eToasts = moments;
     let last = '';
+    let before = performance.now();
     const look = (): void => {
       const state = window.__kl!.state();
-      const now: ToastMoment = { id: state.toast?.id ?? null, text: state.toast?.text ?? null, sheet: state.sheet?.kind ?? null };
-      const key = `${now.id}|${now.sheet}`;
+      const at = performance.now();
+      const key = `${state.toast?.id ?? null}|${state.sheet?.kind ?? null}`;
       if (key !== last) {
         last = key;
-        moments.push(now);
+        moments.push({ id: state.toast?.id ?? null, text: state.toast?.text ?? null, sheet: state.sheet?.kind ?? null, at, before });
       }
+      before = at;
       requestAnimationFrame(look);
     };
     requestAnimationFrame(look);
@@ -158,18 +165,41 @@ test('the late sheet keeps its own closing line while minutes pass, and takes th
   await openGame(page);
   await passFirstNight(page);
   await boardShown(page, `daily-${NIGHT}`);
-  await dragSolution(page, 4);
+  // The line drawn to its last tile but one: after 00:00 UTC it is finished with one short stroke,
+  // so the late sheet follows the toast by little more than the celebration, on a busy machine too.
+  const tiles = await page.evaluate(() => window.__kl!.level()!.solution.length);
+  await dragSolution(page, tiles - 2);
+  await noteToasts(page);
   // 00:00:20 UTC: the line in progress keeps its night, and finished now it gets the late sheet.
   await advanceClockTo(page, MIDNIGHT + 20_000);
   await toastShown(page, TOASTS.newNightKept);
-  const kept = await page.evaluate(() => ({ durationMs: window.__kl!.state().toast!.durationMs, shownAt: performance.now() }));
-  await noteToasts(page);
+  const keptMs = await page.evaluate(() => window.__kl!.state().toast!.durationMs);
   await dragSolution(page);
   await sheetShown(page, 'daily_done');
   expect(await closingLine(page)).toBe(DAILY_DONE.lateClosing(NIGHT));
-  // By its own time the toast would still be on screen: the sheet took it away (DESIGN.md section 6, no second message).
-  const openedAt = await page.evaluate(() => performance.now());
-  expect(openedAt - kept.shownAt, 'ms the kept toast had been on screen when the late sheet opened: less than its own time').toBeLessThan(kept.durationMs);
+
+  // The sheet took the toast away (DESIGN.md section 6, no second message). The toast's own time
+  // starts after the last frame without it (`before`); the sheet was open by the frame that first
+  // showed it (`at`). Only a sheet that came within the toast's time shows that its going was the
+  // sheet's doing; past it, this run cannot tell, and says how busy the machine was.
+  const moments = await toastMoments(page);
+  const came = moments.findIndex((moment) => moment.text === TOASTS.newNightKept);
+  const opened = moments.findIndex((moment) => moment.sheet !== null);
+  if (came === -1 || opened === -1) throw new Error(`no frame showed the kept toast, or the sheet: ${JSON.stringify(moments)}`);
+  const shownMs = moments[opened]!.at - moments[came]!.before;
+  const machine = `load average ${loadavg()[0]!.toFixed(1)} on ${availableParallelism()} cores`;
+  test.info().annotations.push({ type: 'measured', description: `the late sheet ${shownMs.toFixed(0)} ms after the kept toast, whose own time is ${keptMs} ms; ${machine}` });
+  expect(
+    shownMs,
+    `ms from the kept toast to the late sheet: over the toast's own ${keptMs} ms, this run cannot tell whether the sheet took the toast away. A busy machine draws the last stroke and the celebration slowly: ${machine}`,
+  ).toBeLessThan(keptMs);
+  expect(
+    moments.slice(came, opened + 1).map(({ text, sheet }) => ({ text, sheet })),
+    'the kept toast on screen until the frame the late sheet opened, and gone on that frame',
+  ).toEqual([
+    { text: TOASTS.newNightKept, sheet: null },
+    { text: null, sheet: 'daily_done' },
+  ]);
   expect((await snapshot(page)).toast, 'the toast with the late sheet open').toBeNull();
 
   // A minute and more, ticks included: the line every open done sheet has redrawn is not this one's.

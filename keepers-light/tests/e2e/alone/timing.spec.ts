@@ -1,3 +1,4 @@
+import { availableParallelism, loadavg } from 'node:os';
 import type { Page } from '@playwright/test';
 import { ADDRESS } from '../helpers/addresses';
 import { expect, test } from '../helpers/fixtures';
@@ -22,10 +23,15 @@ import { answerPortalSdk, sdkPresent } from '../helpers/portal';
 
 /**
  * Test 26 and the time limit of test 23: the tests that measure time, run one at a time after
- * everything else (the `alone` project). Other programs share this machine's cores, so every
- * limit here is the brief's, with the margin the measurements in results/lead-noworker.md show
- * (frame gaps p95 about 29 ms against 50; a new board in about 0.4 s against 1 s), and counts are
- * preferred where they answer the question.
+ * everything else (the `alone` project). Every limit here is the brief's, with the margin the
+ * measurements in results/lead-noworker.md show (frame gaps p95 about 29 ms against 50; a new
+ * board in about 0.4 s against 1 s), and counts are preferred where they answer the question.
+ *
+ * What they measure is the game's own pace on this machine, so they want it not busy with other
+ * work. On four cores they pass beside two busy processes as on a quiet machine (frame gaps p95
+ * 33.3 ms with the processor four times slower). Beside three that p95 is three frames, 50.1 ms,
+ * over its limit; beside four the game itself draws a frame every 50 ms or more, and Restart
+ * misses its limit too. The message of each time limit gives the load.
  */
 
 declare global {
@@ -57,6 +63,11 @@ async function recordFrames(page: Page): Promise<void> {
 const resetGaps = (page: Page): Promise<void> => page.evaluate(() => void window.__e2eGaps!.splice(0));
 /** The gaps since the last reset, without the first (it spans the reset itself). */
 const takeGaps = (page: Page): Promise<number[]> => page.evaluate(() => window.__e2eGaps!.splice(0).slice(1));
+
+/** How busy the machine is, for a time limit's message: a limit missed on a busy machine says so. */
+function machine(): string {
+  return `load average ${loadavg()[0]!.toFixed(1)} on ${availableParallelism()} cores`;
+}
 
 function quantile(values: readonly number[], q: number): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -107,7 +118,7 @@ test('frames stay smooth while a line is dragged across a 6 x 6 board', async ({
     description: `frame gaps while drawing: median ${quantile(gaps, 0.5).toFixed(1)} ms, p95 ${quantile(gaps, 0.95).toFixed(1)} ms, ${gaps.length} frames`,
   });
   expect(gaps.length, 'frames counted during the stroke').toBeGreaterThan(30);
-  expect(quantile(gaps, 0.5), `median frame gap while drawing; p95 ${quantile(gaps, 0.95).toFixed(1)} ms`).toBeLessThan(20);
+  expect(quantile(gaps, 0.5), `median frame gap while drawing; p95 ${quantile(gaps, 0.95).toFixed(1)} ms; ${machine()}`).toBeLessThan(20);
 });
 
 test('with the Journal open the canvas does no rendering work', async ({ page, context }) => {
@@ -192,8 +203,8 @@ test('without a worker and with the processor four times slower, boards made mea
     description: `CPU x4, no worker: frame gaps p50 ${quantile(playing, 0.5).toFixed(1)} ms, p95 ${p95.toFixed(1)} ms over ${playing.length} frames; waits for the next board ${waits.join(' ')} ms`,
   });
   expect(playing.length).toBeGreaterThan(200);
-  expect(p95, `frame gaps while playing and idling: p50 ${quantile(playing, 0.5).toFixed(1)}, p95 ${p95.toFixed(1)} ms`).toBeLessThan(50);
-  expect(Math.max(...waits), `each "Next watch" until its board: ${waits.join(' ')} ms`).toBeLessThan(1000);
+  expect(p95, `frame gaps while playing and idling: p50 ${quantile(playing, 0.5).toFixed(1)}, p95 ${p95.toFixed(1)} ms; ${machine()}`).toBeLessThan(50);
+  expect(Math.max(...waits), `each "Next watch" until its board: ${waits.join(' ')} ms; ${machine()}`).toBeLessThan(1000);
 });
 
 test("in the portal build the first board takes input in under 1.5 s while the portal's SDK takes 3 s", async ({ page, context, outside }) => {
@@ -211,7 +222,7 @@ test("in the portal build the first board takes input in under 1.5 s while the p
     expect(await sdkPresent(page)).toBe(false);
     const [loaded] = await eventsNamed(page, 'load_time');
     test.info().annotations.push({ type: 'measured', description: `portal build, first board after ${loaded?.props.ms} ms` });
-    expect(loaded?.props.ms, 'milliseconds from the start of the page to the first board').toBeLessThan(1500);
+    expect(loaded?.props.ms, `milliseconds from the start of the page to the first board; ${machine()}`).toBeLessThan(1500);
   } finally {
     clearTimeout(timer);
     release();
@@ -264,7 +275,7 @@ test('Restart on a drawn line has the board ready for a new stroke within 300 ms
   const seen = await page.evaluate(() => window.__e2eRestart!);
   const ready = seen.drawnAt! - seen.clickAt!;
   test.info().annotations.push({ type: 'measured', description: `Restart: line at the keeper after ${(seen.emptyAt! - seen.clickAt!).toFixed(0)} ms, next stroke taken after ${ready.toFixed(0)} ms` });
-  expect(ready, 'ms from the press on Restart to the first tile of the next stroke on the board').toBeLessThan(RESTART_READY_MS);
+  expect(ready, `ms from the press on Restart to the first tile of the next stroke on the board; ${machine()}`).toBeLessThan(RESTART_READY_MS);
 });
 
 test('the web build has its first board ready within 3 s of opening', async ({ page }) => {
@@ -274,6 +285,6 @@ test('the web build has its first board ready within 3 s of opening', async ({ p
   const sinceStart = await page.evaluate(() => performance.now());
   const [loaded] = await eventsNamed(page, 'load_time');
   test.info().annotations.push({ type: 'measured', description: `web build: first board after ${loaded?.props.ms} ms (load_time), ready ${sinceStart.toFixed(0)} ms after the page began` });
-  expect(loaded?.props.ms, 'load_time: ms from the start of the page to the first board').toBeLessThan(3000);
-  expect(sinceStart, 'ms from the start of the page until the first board takes input, read once it does').toBeLessThan(3000);
+  expect(loaded?.props.ms, `load_time: ms from the start of the page to the first board; ${machine()}`).toBeLessThan(3000);
+  expect(sinceStart, `ms from the start of the page until the first board takes input, read once it does; ${machine()}`).toBeLessThan(3000);
 });

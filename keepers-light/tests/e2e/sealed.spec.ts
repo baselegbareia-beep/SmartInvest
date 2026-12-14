@@ -43,6 +43,7 @@ plain('a request that no route handler answers dies at the dead proxy', async ({
 });
 
 plain('a context made with browser.newContext has the dead proxy too', async ({ browser }) => {
+  // Playwright Test gives a context a test makes the project's `use.proxy`, as it gives the fixtures' own.
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
@@ -50,6 +51,18 @@ plain('a context made with browser.newContext has the dead proxy too', async ({ 
     await diesAtTheDeadProxy(page);
   } finally {
     await context.close();
+  }
+});
+
+plain("the browser's own proxy, met by a context made without one, is dead too", async ({ browser }) => {
+  // `proxy: undefined` keeps Playwright Test from giving this context `use.proxy`, so its requests
+  // meet the proxy the browser was launched with, the layer behind every other. It is given no
+  // address to open: the `.invalid` host is all it asks for.
+  const bare = await browser.newContext({ proxy: undefined });
+  try {
+    await diesAtTheDeadProxy(await bare.newPage());
+  } finally {
+    await bare.close();
   }
 });
 
@@ -103,10 +116,10 @@ plain('a WebSocket to another host is recorded, closed at once, and fails the te
 
 plain("a worker's WebSocket to another host is not seen by the routes, and the dead proxy refuses it", async ({ browser }) => {
   // The worker cannot tell who refused its socket: any proxy that refuses it closes it with 1006
-  // too. Its context is made with browser.newContext, so its proxy is the one the browser was
-  // launched with. A page in another context made so, left unsealed so that no route answers in
-  // the proxy's place, shows which proxy that is. It is given no address to open: the `.invalid`
-  // host is all it asks for.
+  // too. A worker's socket meets the proxy of the worker's context, and its context is made with
+  // browser.newContext, which Playwright Test gives `use.proxy`. A page in another context made
+  // so, left unsealed so that no route answers in the proxy's place, shows which proxy that is. It
+  // is given no address to open: the `.invalid` host is all it asks for.
   const unsealed = await browser.newContext();
   try {
     await diesAtTheDeadProxy(await unsealed.newPage());

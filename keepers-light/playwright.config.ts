@@ -21,10 +21,14 @@ import { buildEnv } from './tests/e2e/helpers/builds';
  *    test: each build command sets every build variable the code reads (tests/e2e/helpers/builds.ts).
  *
  * Nothing may leave this machine, in any project:
- *  1. The browser has a dead proxy for every host but 127.0.0.1. A request that escapes a route
- *     handler (a beacon, a keep-alive fetch while a page closes, a WebSocket a worker opens, which
- *     no route sees) dies here. Chromium would otherwise take its proxy from the environment,
- *     where a `--host-resolver-rules` flag does not stop a request.
+ *  1. A dead proxy for every host but 127.0.0.1, in two layers. `use.proxy` is the proxy of every
+ *     context, a test's own `browser.newContext()` included: Playwright Test gives such a context
+ *     each `use` option the call leaves out. Behind it, the browser is launched with the same dead
+ *     proxy, which a context made with `proxy: undefined` meets, and so does the browser's own
+ *     default context. A request that escapes a route handler (a beacon, a keep-alive fetch while
+ *     a page closes, a WebSocket a worker opens, which no route sees and which meets its context's
+ *     proxy) dies here. Chromium would otherwise take its proxy from the environment, where a
+ *     `--host-resolver-rules` flag does not stop a request.
  *  2. Every request to another host is answered from a route on the context and counted
  *     (tests/e2e/helpers/fixtures.ts); a test that did not expect one fails.
  *  3. Service workers are blocked, except in the one PWA test, so no cache leaks between tests.
@@ -60,7 +64,8 @@ export default defineConfig({
     // Traces only when debugging one test: `playwright test -g "..." --trace on`.
     trace: 'off',
     proxy: DEAD_PROXY,
-    // The browser's own proxy as well, for contexts a test makes with `browser.newContext`.
+    // The browser's own proxy as well: a context made with `proxy: undefined` meets it, and so does the
+    // browser's default context, which no test uses. Every other context has `proxy` above.
     launchOptions: { proxy: DEAD_PROXY },
     serviceWorkers: 'block',
     timezoneId: 'UTC',

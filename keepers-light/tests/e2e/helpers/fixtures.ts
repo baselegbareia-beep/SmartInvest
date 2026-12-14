@@ -11,14 +11,15 @@ import { pinDefaultNight } from './game';
  *    could be set, and by other pages), and is recorded. A test fails if one went to a host it
  *    did not name with `outside.expected(host, ...)`: the web build and the sandboxed preview ask
  *    for nothing outside, the portal build only for its SDK, the keyed build only for its
- *    statistics hosts. Behind this stands the dead proxy of playwright.config.ts, for the
- *    requests a route cannot hold (a beacon sent while a page closes).
+ *    statistics hosts. Behind this stands the dead proxy of playwright.config.ts (`use.proxy`,
+ *    which Playwright Test gives every context, with the browser's own dead proxy behind it), for
+ *    the requests a route cannot hold (a beacon sent while a page closes).
  *  - WebSockets a page opens to another host are recorded too and closed at once (a route cannot
  *    answer them, `routeWebSocket` can); a test fails, with a message of their own, for one to a
  *    host it did not name. The routes do not see a WebSocket a worker opens: it is not recorded
- *    and fails no test. The dead proxy refuses it, so it never opens and nothing leaves
- *    (sealed.spec.ts shows both kinds, and that the proxy a worker's socket meets is the dead
- *    one).
+ *    and fails no test. It meets the proxy of the worker's context, the dead one, which refuses
+ *    it, so it never opens and nothing leaves (sealed.spec.ts shows both kinds, that the proxy a
+ *    worker's socket meets is the dead one, and that the browser's own proxy is dead too).
  *  - `problems`: every console error and uncaught error of every page of the context. A test
  *    fails if there was one it did not allow by pattern.
  *  - The night: every page of the context plays DEFAULT_NIGHT (helpers/game.ts) unless the test
@@ -258,8 +259,9 @@ export const test = base.extend<Fixtures>({
   problems: async ({ ownSeal }, use) => {
     await use(ownSeal.problems);
   },
-  // `browser.newContext` takes nothing from the project's `use`: the device, the dead proxy and the
-  // blocked service workers are handed over here, so a further context is the same phone.
+  // Playwright Test already gives a context made with `browser.newContext` each `use` option the
+  // call leaves out. The device, the dead proxy and the blocked service workers are named here as
+  // well, so that a further context is the same phone without leaning on that.
   sealedContext: async (
     { browser, viewport, deviceScaleFactor, isMobile, hasTouch, userAgent, proxy, serviceWorkers, locale, timezoneId, baseURL },
     use,
