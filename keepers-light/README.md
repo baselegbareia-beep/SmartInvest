@@ -44,6 +44,29 @@ npm run size           # size budget of dist/
 The generator is never changed without its tests: `tests/unit/core` proves that every generated
 board is solvable by an independent solver and that the same seed gives the same board.
 
+### End-to-end tests
+
+`npm run test:e2e` needs nothing running and nothing set. It type-checks the project, builds the
+game four times into git-ignored `dist-e2e*` folders (the web build, the CrazyGames build, the
+sandboxed preview, and a web build with made-up statistics keys) and serves them on 127.0.0.1,
+ports 5314 (web), 5317 (sandboxed preview) and 5318 (portal, and the keyed build under `/keyed/`).
+Those ports must be free. A cold run takes about five minutes on four cores. A type error or a
+failed build is printed with its file and message, and the run stops.
+
+- **The same answer on any date and any machine.** Every test plays a night it chose (night 3
+  unless it pins another), and every build sets each build variable itself, so a filled
+  `.env.local` or variables exported in the shell change nothing under test. Nothing leaves the
+  machine during a run: each request to another host is answered in the test or refused.
+- **Four projects:** `sealed` (the isolation checks, run first; if one fails nothing else runs),
+  `phone` (390 x 844), `desktop` (keyboard) and `alone` (timing, run last, one test at a time).
+- **A new machine** needs the browser once: `npx playwright install chromium` (the one that
+  matches the Playwright in `node_modules`).
+- **Switches:** `KL_E2E_REUSE=1` uses servers already running on those ports instead of building;
+  `KL_E2E_WORKERS=n` runs n tests at a time (default 3);
+  `npx playwright test tests/e2e/hint.spec.ts --no-deps` runs one file without `sealed` first.
+- Do not run `npm run build` while the suite is building: Vite refuses a second build of the same
+  mode in the same project at the same time.
+
 ## Build it
 
 | Command | Output | For |

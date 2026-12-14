@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { SLIP_GRACE_MS } from '../../src/core/run';
 import { expect, test } from './helpers/fixtures';
 import {
   answerSheet,
@@ -94,6 +95,27 @@ test('arrows draw, also after a click on Undo and after Tab and Enter on a tab; 
   // And the whole line by keyboard lights the board.
   for (const key of arrows) await page.keyboard.press(key);
   await sheetShown(page, 'daily_done');
+});
+
+test('Z within 0.8 s of the last tile is a slip of the finger: the line still earns three stars', async ({ page, context }) => {
+  await pinNight(context, 3);
+  await openGame(page);
+  await passFirstNight(page);
+  await boardShown(page, 'daily-3');
+  const arrows = await arrowsAlong(page);
+  for (const key of arrows.slice(0, 3)) await page.keyboard.press(key);
+  await expect.poll(() => pathLength(page)).toBe(4);
+  // Both moments are read in the page after the fact, so the gap they give is never shorter than the real one.
+  const drawnAt = await page.evaluate(() => performance.now());
+  await page.keyboard.press('z');
+  const pressedAt = await page.evaluate(() => performance.now());
+  await expect.poll(() => pathLength(page), { message: 'Z steps back' }).toBe(3);
+  expect(pressedAt - drawnAt, 'ms from the last tile drawn to Z').toBeLessThan(SLIP_GRACE_MS);
+
+  for (const key of arrows.slice(2)) await page.keyboard.press(key);
+  await sheetShown(page, 'daily_done');
+  const complete = (await eventsNamed(page, 'level_complete')).find((event) => event.props.id === 'daily-3');
+  expect({ stars: complete?.props.stars, undos: complete?.props.undos }).toEqual({ stars: 3, undos: 0 });
 });
 
 test('Tab reaches every control under the board and every tab', async ({ page, context }) => {

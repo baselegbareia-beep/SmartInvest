@@ -740,12 +740,19 @@ falls during a page's life and is not saved.
   analytics call sites for every planned event, journal text rules. Where a fix is a single
   statement in a scene, which cannot run without the engine, a source-text check holds it
   (`tests/unit/game/wiring.test.ts`, `tests/unit/game-island/wiring.test.ts`, and the "wired in"
-  blocks of `ghost.test.ts`, `hintLife.test.ts` and `atlas.test.ts` in `tests/unit/game`); the
-  page's two inline scripts are run against a stand-in document
+  blocks of `ghost.test.ts`, `hintLife.test.ts` and `atlas.test.ts`, and `sceneTiming.test.ts`,
+  in `tests/unit/game`); the page's two inline scripts are run against a stand-in document
   (`tests/unit/services/page.test.ts`).
-- **End to end (Playwright):** the first night with real pointer drags, the daily flow, sharing,
-  Night Watch, persistence across reload, day rollover, challenge link, storage blocked, keyboard
-  only play, restart under 300 ms, and the artifact build inside a sandboxed, CSP-restricted iframe.
+- **End to end (Playwright):** the first night with real pointer drags and the ghost's wait, the
+  daily flow, sharing, Night Watch, persistence across reload, day rollover and the new night
+  within a second of 00:00 UTC, when a board that gives way is reported, challenge link, storage
+  blocked, keyboard only play, slips of the finger, restart under 300 ms, where a toast rests, the
+  2D canvas without WebGL, what a build with statistics keys sends, the PWA offline, the portal
+  build with a stand-in SDK, and the artifact build inside a sandboxed, CSP-restricted iframe.
+  Every test plays a night it chose (night 3 unless it pins another), so the suite gives the same
+  answer on any date; each build sets every build variable itself; and nothing a test does leaves
+  the machine (a dead proxy stands behind the routes that answer outside requests). How to run it:
+  README, "End-to-end tests".
 - **Test hook.** In development, debug mode (`#debug`) or with `?e2e=1`, `window.__kl` exposes:
   `ready` (promise), `state()`, `level()`, `path()`, `cellCenter(cell)` (client coordinates),
   `events()`, `setDayOffset(days)`, `solve()` and `save()`. It is not present in normal play.

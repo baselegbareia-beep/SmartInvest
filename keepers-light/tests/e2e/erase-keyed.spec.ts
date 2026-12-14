@@ -25,7 +25,7 @@ test.use({
 });
 
 test.beforeEach(async ({ context, outside }) => {
-  outside.expected();
+  outside.expected(STATISTICS.posthogHost, STATISTICS.gameAnalyticsHost);
   await pinNight(context, 3);
   // PostHog also reads the browser's brands, which name the headless browser.
   await context.addInitScript(() => Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined }));

@@ -1,18 +1,25 @@
 import { gunzipSync } from 'node:zlib';
 import { expect, test as base } from '@playwright/test';
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from '@playwright/test';
+import { pinDefaultNight } from './game';
 
 /**
  * What every test gets without asking (the fixtures below are automatic):
  *
  *  - `outside`: every request to a host other than 127.0.0.1 is answered here, on this machine,
  *    from a route on the CONTEXT (so it also catches requests made before a page-level route
- *    could be set, and by other pages), and is recorded. A test that has not said
- *    `outside.expected()` fails if there was one: the web build and the sandboxed preview ask
- *    for nothing outside. Behind this stands the dead proxy of playwright.config.ts, for the
+ *    could be set, and by other pages), and is recorded. A test fails if one went to a host it
+ *    did not name with `outside.expected(host, ...)`: the web build and the sandboxed preview ask
+ *    for nothing outside, the portal build only for its SDK, the keyed build only for its
+ *    statistics hosts. Behind this stands the dead proxy of playwright.config.ts, for the
  *    requests a route cannot hold (a beacon sent while a page closes).
+ *  - WebSockets to another host are recorded too and closed at once (a route cannot answer them,
+ *    `routeWebSocket` can); a test fails, with a message of their own, for one to a host it did
+ *    not name.
  *  - `problems`: every console error and uncaught error of every page of the context. A test
  *    fails if there was one it did not allow by pattern.
+ *  - The night: every page of the context plays DEFAULT_NIGHT (helpers/game.ts) unless the test
+ *    pins its own with `pinNight`, so no test depends on the date it runs.
  *
  * `sealedContext` makes a further context (a friend's phone, a second visit) under the same rules.
  */
@@ -45,11 +52,24 @@ export interface OutsideAnswer {
 
 export type Responder = (request: OutsideRequest) => OutsideAnswer | undefined;
 
+/** A WebSocket a page opened to another host. It was closed at once, without reaching anyone. */
+export interface OutsideSocket {
+  url: string;
+  host: string;
+  /** Milliseconds since the context was sealed. */
+  at: number;
+}
+
 export interface Outside {
   /** Every outside request so far, in order. */
   readonly requests: OutsideRequest[];
-  /** This test knows the build asks for something outside (a portal's SDK, a statistics host). */
-  expected(): void;
+  /** Every WebSocket to another host so far, in order. */
+  readonly sockets: OutsideSocket[];
+  /**
+   * This test knows the build asks these hosts for something (a portal's SDK, a statistics host).
+   * A request to any other host still fails it.
+   */
+  expected(host: string, ...more: string[]): void;
   /** Decide the answers from now on. */
   answer(responder: Responder): void;
   /** The requests to one host. */
@@ -91,6 +111,9 @@ function isOutside(url: URL): boolean {
   return /^(https?|wss?):$/.test(url.protocol) && url.hostname !== '127.0.0.1';
 }
 
+/** Sent to the page when its WebSocket to another host is closed: 1008 is "policy violation". */
+const SOCKET_REFUSED = { code: 1008, reason: 'This machine is sealed: nothing leaves it.' } as const;
+
 interface Seal {
   outside: Outside;
   problems: Problems;
@@ -108,11 +131,18 @@ function defaultAnswer(request: OutsideRequest): OutsideAnswer {
 
 export async function seal(context: BrowserContext): Promise<Seal> {
   const requests: OutsideRequest[] = [];
+  const sockets: OutsideSocket[] = [];
   const seen: string[] = [];
   const allowed: RegExp[] = [];
   const since = Date.now();
-  let expected = false;
+  const expectedHosts = new Set<string>();
   let responder: Responder = () => undefined;
+
+  await context.routeWebSocket(isOutside, (socket) => {
+    sockets.push({ url: socket.url(), host: new URL(socket.url()).hostname, at: Date.now() - since });
+    // Never connected to the server: the page meets a socket that closes at once.
+    void socket.close(SOCKET_REFUSED).catch(() => undefined);
+  });
 
   await context.route(isOutside, async (route) => {
     const request = route.request();
@@ -154,12 +184,14 @@ export async function seal(context: BrowserContext): Promise<Seal> {
   context.on('page', watch);
 
   const unexpected = (): string[] => seen.filter((line) => !allowed.some((pattern) => pattern.test(line)));
+  const named = (): string => ['127.0.0.1', ...expectedHosts].join(', ');
 
   return {
     outside: {
       requests,
-      expected: () => {
-        expected = true;
+      sockets,
+      expected: (host, ...more) => {
+        for (const name of [host, ...more]) expectedHosts.add(name);
       },
       answer: (next) => {
         responder = next;
@@ -168,7 +200,10 @@ export async function seal(context: BrowserContext): Promise<Seal> {
     },
     problems: { seen, allow: (pattern) => void allowed.push(pattern), unexpected },
     verify: () => {
-      if (!expected) expect(requests.map((request) => `${request.method} ${request.url}`), 'requests to a host other than 127.0.0.1').toEqual([]);
+      const strays = requests.filter((request) => !expectedHosts.has(request.host)).map((request) => `${request.method} ${request.url}`);
+      expect(strays, `requests to a host other than ${named()}`).toEqual([]);
+      const strayed = sockets.filter((socket) => !expectedHosts.has(socket.host)).map((socket) => socket.url);
+      expect(strayed, `WebSockets to a host other than ${named()}`).toEqual([]);
       expect(unexpected(), 'console errors and uncaught errors').toEqual([]);
     },
   };
@@ -181,6 +216,8 @@ export interface SealedContext {
 }
 
 interface Fixtures {
+  /** Pins DEFAULT_NIGHT (helpers/game.ts) on the test's own context; a pin of the test's own wins. */
+  defaultNight: void;
   outside: Outside;
   problems: Problems;
   /** The seal of the test's own context. Not for tests: `outside` and `problems` are its two halves. */
@@ -191,11 +228,19 @@ interface Fixtures {
 
 async function openSealed(browser: Browser, options: BrowserContextOptions): Promise<SealedContext & { verify(): void }> {
   const context = await browser.newContext(options);
+  await pinDefaultNight(context);
   const made = await seal(context);
   return { context, outside: made.outside, problems: made.problems, verify: made.verify };
 }
 
 export const test = base.extend<Fixtures>({
+  defaultNight: [
+    async ({ context }, use) => {
+      await pinDefaultNight(context);
+      await use();
+    },
+    { auto: true },
+  ],
   ownSeal: [
     async ({ context }, use) => {
       const made = await seal(context);

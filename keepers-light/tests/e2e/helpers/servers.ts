@@ -3,7 +3,9 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
-import { ADDRESS, KEYED_BUILD_ENV, PORTS } from './addresses';
+import { ADDRESS, PORTS } from './addresses';
+import { buildEnv } from './builds';
+import type { BuildName } from './builds';
 
 /**
  * The builds the end-to-end tests need beside the web build, made and served by one process
@@ -17,8 +19,10 @@ import { ADDRESS, KEYED_BUILD_ENV, PORTS } from './addresses';
  *   port 5318  /            the portal build (`--mode crazygames`)
  *              /keyed/      a web build with made-up statistics keys, for the privacy tests
  *
- * The keys exist only in the environment of that one build command: no `.env` file is written,
- * and the hosts they name do not exist (`.invalid`).
+ * Each build is made with every build variable the code reads set in its own environment
+ * (./builds.ts): blank but its platform, so that no `.env` file of the project can change what is
+ * under test. The made-up keys exist only in the environment of the keyed build: no `.env` file is
+ * written, and the hosts they name do not exist (`.invalid`).
  *
  * Every build goes into a `dist-e2e-*` folder of its own (git-ignored), never into `dist/`,
  * `dist-crazygames/` or `dist-artifact/`.
@@ -44,11 +48,18 @@ const PREVIEW_HEADERS: Readonly<Record<string, string>> = {
   'content-security-policy': "default-src 'self' 'unsafe-inline' data: blob:",
 };
 
-function build(outDir: string, mode: string | null, env: Readonly<Record<string, string>> = {}): void {
+/**
+ * Builds `name` into `outDir`. Vite's own messages, a failure's among them, go to this process's
+ * output, which the test runner prints.
+ */
+function build(name: BuildName, outDir: string, mode: string | null): void {
   const vite = join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
   const args = [vite, 'build', ...(mode === null ? [] : ['--mode', mode]), '--outDir', outDir, '--emptyOutDir', '--logLevel', 'warn'];
-  const done = spawnSync(process.execPath, args, { cwd: ROOT, env: { ...process.env, ...env }, stdio: 'inherit' });
-  if (done.status !== 0) throw new Error(`vite build into ${outDir} failed`);
+  const done = spawnSync(process.execPath, args, { cwd: ROOT, env: { ...process.env, ...buildEnv(name) }, stdio: 'inherit' });
+  if (done.status !== 0) {
+    process.stderr.write(`The ${name} build (vite build into ${outDir}) failed: its messages are above.\n`);
+    process.exit(1);
+  }
 }
 
 /** Sends a file of `dir`, or 404. A path that climbs out of `dir` is not found. */
@@ -106,9 +117,9 @@ function portal(req: IncomingMessage, res: ServerResponse): void {
   }
 }
 
-build('dist-e2e-crazygames', 'crazygames');
-build('dist-e2e-artifact', 'artifact');
-build('dist-e2e-keyed', null, KEYED_BUILD_ENV);
+build('crazygames', 'dist-e2e-crazygames', 'crazygames');
+build('artifact', 'dist-e2e-artifact', 'artifact');
+build('keyed', 'dist-e2e-keyed', null);
 
 // The portal's server listens first: the test runner waits for the preview's port, the last to open.
 createServer(portal).listen(PORTS.portal, '127.0.0.1', () => {

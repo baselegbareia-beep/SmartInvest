@@ -153,8 +153,8 @@ test('a daily finished in the first minute after midnight gets the late sheet, f
   await boardShown(page, 'daily-3');
   await dragSolution(page, 4);
 
-  // 00:00:20 UTC: night 4 has begun while night 3's line is in progress. The game looks at the
-  // clock once a minute and when a puzzle is finished: here it is finished first.
+  // 00:00:20 UTC: night 4 has begun while night 3's line is in progress. The line keeps its own
+  // night, and the puzzle finished now is night 3's.
   await advanceClock(page, 80_000);
   await dragSolution(page);
   await sheetShown(page, 'daily_done');

@@ -34,38 +34,96 @@ export function nightAt(night: number, time: TimeOfDay = {}): number {
   return GAME.launchEpochUtcMs + (night - 1) * MS_PER_DAY + ((time.hour ?? 10) * 60 + (time.minute ?? 0)) * 60_000 + (time.second ?? 0) * 1000;
 }
 
+/**
+ * The night every test plays unless it pins its own: the Wednesday of launch week, which brings no
+ * new mechanic and no lesson. The fixtures pin it on every context they make
+ * (tests/e2e/helpers/fixtures.ts), so a test that pins nothing meets the same night on any date.
+ */
+export const DEFAULT_NIGHT = 3;
+
+/** The pinned clock of a page, as `pinNight` leaves it. */
+interface PinnedClock {
+  /** Milliseconds added to the real time. */
+  shift: number;
+  /** Which pin set it: 0 the fixtures' default, then 1, 2 ... in the order the test pinned. */
+  rank: number;
+  night: number;
+}
+
 declare global {
   interface Window {
+    /** Put there by `pinNight`. */
+    __e2eClock?: PinnedClock;
     /** Put there by `pinNight`: moves the page's clock on by `ms` without a page load. */
     __e2eAdvanceClock?: (ms: number) => void;
   }
+}
+
+/** Pins made by the tests of this worker: a later one outranks an earlier one and the default. */
+let pinsMade = 0;
+
+async function installClock(context: BrowserContext, night: number, time: TimeOfDay, rank: number): Promise<void> {
+  await context.addInitScript(
+    (pin: PinnedClock) => {
+      // Playwright does not promise an order between init scripts, so each pin knows its rank: the
+      // highest one sets the clock, whichever runs first, and the Date in the page is replaced once.
+      const existing = window.__e2eClock;
+      if (existing) {
+        if (existing.rank < pin.rank) Object.assign(existing, pin);
+        return;
+      }
+      const clock: PinnedClock = { ...pin };
+      window.__e2eClock = clock;
+      const RealDate = Date;
+      const now = (): number => RealDate.now() + clock.shift;
+      window.Date = new Proxy(RealDate, {
+        construct: (target, args: unknown[]) => (args.length === 0 ? new target(now()) : Reflect.construct(target, args)),
+        apply: (target) => new target(now()).toString(),
+        get: (target, key, receiver) => (key === 'now' ? now : (Reflect.get(target, key, receiver) as unknown)),
+      });
+      window.__e2eAdvanceClock = (ms) => {
+        clock.shift += ms;
+      };
+    },
+    { shift: nightAt(night, time) - Date.now(), rank, night },
+  );
 }
 
 /**
  * Makes it `night` (at 10:00 UTC unless `time` says otherwise) in every page of the context, from
  * now on: the pages' `Date` runs on from that moment at its real pace, across reloads. Without
  * this a test would meet a different puzzle every day it runs, and another set of rules from one
- * week to the next. `__kl.setDayOffset(days)` then moves whole days from there.
+ * week to the next. A test's own pin wins over the default night of the fixtures, and a later pin
+ * over an earlier one. `__kl.setDayOffset(days)` then moves whole days from there.
  */
 export async function pinNight(context: BrowserContext, night: number, time: TimeOfDay = {}): Promise<void> {
-  await context.addInitScript((shiftAtStart: number) => {
-    const RealDate = Date;
-    let shift = shiftAtStart;
-    const now = (): number => RealDate.now() + shift;
-    window.Date = new Proxy(RealDate, {
-      construct: (target, args: unknown[]) => (args.length === 0 ? new target(now()) : Reflect.construct(target, args)),
-      apply: (target) => new target(now()).toString(),
-      get: (target, key, receiver) => (key === 'now' ? now : (Reflect.get(target, key, receiver) as unknown)),
-    });
-    window.__e2eAdvanceClock = (ms) => {
-      shift += ms;
-    };
-  }, nightAt(night, time) - Date.now());
+  pinsMade += 1;
+  await installClock(context, night, time, pinsMade);
+}
+
+/** The fixtures' default: DEFAULT_NIGHT, outranked by any pin of the test's own. */
+export async function pinDefaultNight(context: BrowserContext): Promise<void> {
+  await installClock(context, DEFAULT_NIGHT, {}, 0);
 }
 
 /** Moves the clock of this page on by `ms`, as if that much time had passed. Lost at the next page load. */
 export async function advanceClock(surface: Surface, ms: number): Promise<void> {
   await surface.evaluate((by) => window.__e2eAdvanceClock!(by), ms);
+}
+
+/** Moves the clock of this page on to the moment `at` (epoch ms), which must still be to come. Lost at the next page load. */
+export async function advanceClockTo(surface: Surface, at: number): Promise<void> {
+  const left = await surface.evaluate((target) => {
+    const by = target - Date.now();
+    if (by > 0) window.__e2eAdvanceClock!(by);
+    return by;
+  }, at);
+  if (left <= 0) throw new Error(`the page's clock was already ${-left} ms past ${new Date(at).toISOString()}`);
+}
+
+/** The night the page's clock was pinned to; null when it was not pinned. */
+export async function pinnedNight(surface: Surface): Promise<number | null> {
+  return surface.evaluate(() => window.__e2eClock?.night ?? null);
 }
 
 // --- Opening the game -------------------------------------------------------------------------------
@@ -87,9 +145,18 @@ export function gameUrl(options: OpenOptions = {}): string {
   return url.href;
 }
 
-/** Waits until the first board is on screen and takes input. */
+/** Thrown by `ready` for a game opened on whatever date the machine has. */
+export const UNPINNED =
+  'The game was opened without a pinned night, so it plays whatever night today is. Open it in a context the ' +
+  'fixtures made (tests/e2e/helpers/fixtures.ts pins the default night) or call pinNight (tests/e2e/helpers/game.ts) first.';
+
+/**
+ * Waits until the first board is on screen and takes input. Every way of opening the game passes
+ * here, so this is where a game opened without a pinned night is caught.
+ */
 export async function ready(surface: Surface): Promise<void> {
   await surface.waitForFunction(() => window.__kl !== undefined);
+  if ((await pinnedNight(surface)) === null) throw new Error(UNPINNED);
   await surface.evaluate(() => window.__kl!.ready);
 }
 

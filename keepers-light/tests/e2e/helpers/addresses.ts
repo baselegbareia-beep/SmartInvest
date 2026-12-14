@@ -31,6 +31,9 @@ export const STATISTICS = {
   gameAnalyticsHost: 'api.gameanalytics.com',
 } as const;
 
+/** Every host the keyed build may ask: its two statistics services. */
+export const STATISTICS_HOSTS = [STATISTICS.posthogHost, STATISTICS.gameAnalyticsHost] as const;
+
 /** Made-up keys: they open no account anywhere. Set only in the environment of the keyed build. */
 export const KEYED_BUILD_ENV: Readonly<Record<string, string>> = {
   VITE_POSTHOG_KEY: 'phc_e2e',

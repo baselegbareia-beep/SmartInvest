@@ -76,6 +76,8 @@ test('a copy in the background reloads when it comes to the front, and shows the
   await openGame(a);
   await finishTonightQuietly(a);
   await tonightStored(a);
+  // The copy in front still writes after the result (the Journal's page read): b must load after that.
+  await allWritten(a);
   const lit = (await save(a)).daily.results;
 
   const loads = countLoads(b);

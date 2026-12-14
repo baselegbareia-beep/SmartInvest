@@ -1,4 +1,4 @@
-import { ADDRESS } from './helpers/addresses';
+import { ADDRESS, STATISTICS_HOSTS } from './helpers/addresses';
 import { expect, test } from './helpers/fixtures';
 import { boardShown, gameUrl, pinNight, ready, reload } from './helpers/game';
 
@@ -13,7 +13,7 @@ test.use({ serviceWorkers: 'allow' });
 
 test('the worker controls the page, and the game and its notices open offline; the statistics files are not kept', async ({ page, context, outside, problems }) => {
   // The statistics hosts are answered by the seal; offline, the browser reports what it cannot fetch.
-  outside.expected();
+  outside.expected(...STATISTICS_HOSTS);
   problems.allow(/net::ERR_INTERNET_DISCONNECTED/);
   await pinNight(context, 3);
   const statisticsFiles: string[] = [];

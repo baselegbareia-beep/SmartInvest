@@ -1,30 +1,43 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test as plain } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { ADDRESS } from './helpers/addresses';
-import { test } from './helpers/fixtures';
-import { openGame } from './helpers/game';
+import { BUILD_VARIABLES } from './helpers/builds';
+import { seal, test } from './helpers/fixtures';
+import { DEFAULT_NIGHT, UNPINNED, gameUrl, nightAt, openGame, pinDefaultNight, pinNight, pinnedNight, ready } from './helpers/game';
 
 /**
  * The rules every other test stands on (playwright.config.ts): nothing the browser sends reaches
- * another machine, and no service worker keeps files between tests. This project runs first; if
- * a test here fails, no other test runs.
+ * another machine, no service worker keeps files between tests, every test plays a night it
+ * chose, and no `.env` file of the project reaches a build under test. This project runs first;
+ * if a test here fails, no other test runs.
  */
 
-/** A request to a name that can never resolve, made from a page on this machine. True when it was refused. */
-async function refused(page: Page): Promise<boolean> {
-  return page.evaluate(async () => {
+const NOWHERE = 'https://example.invalid/';
+
+/**
+ * A request to a name that can never resolve, made from a page on this machine, must die at the
+ * dead proxy: refused there, not merely failed. A proxy that accepts the connection (one that
+ * could pass the request on) fails it otherwise, with net::ERR_TUNNEL_CONNECTION_FAILED.
+ */
+async function diesAtTheDeadProxy(page: Page): Promise<void> {
+  const failed = page.waitForEvent('requestfailed', (request) => request.url() === NOWHERE);
+  const refused = await page.evaluate(async (url) => {
     try {
-      await fetch('https://example.invalid/', { mode: 'no-cors', cache: 'no-store' });
+      await fetch(url, { mode: 'no-cors', cache: 'no-store' });
       return false;
     } catch {
       return true;
     }
-  });
+  }, NOWHERE);
+  expect(refused, 'the request was refused').toBe(true);
+  expect((await failed).failure()?.errorText, 'how the request failed').toBe('net::ERR_PROXY_CONNECTION_FAILED');
 }
 
 plain('a request that no route handler answers dies at the dead proxy', async ({ page }) => {
   await page.goto(ADDRESS.web + 'licenses.txt');
-  expect(await refused(page)).toBe(true);
+  await diesAtTheDeadProxy(page);
 });
 
 plain('a context made with browser.newContext has the dead proxy too', async ({ browser }) => {
@@ -32,18 +45,58 @@ plain('a context made with browser.newContext has the dead proxy too', async ({ 
   try {
     const page = await context.newPage();
     await page.goto(ADDRESS.web + 'licenses.txt');
-    expect(await refused(page)).toBe(true);
+    await diesAtTheDeadProxy(page);
   } finally {
     await context.close();
   }
 });
 
 test('the context route answers and counts every request to another host', async ({ page, outside }) => {
-  outside.expected();
+  outside.expected('example.invalid');
   await page.goto(ADDRESS.web + 'licenses.txt');
   const status = await page.evaluate(async () => (await fetch('https://example.invalid/probe', { cache: 'no-store' })).status);
   expect(status).toBe(200);
   expect(outside.requests.map((request) => request.url)).toEqual(['https://example.invalid/probe']);
+});
+
+plain('a request to a host the test did not name fails it, though it named another', async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const sealed = await seal(context);
+    sealed.outside.expected('named.invalid');
+    const page = await context.newPage();
+    await page.goto(ADDRESS.web + 'licenses.txt');
+    await page.evaluate(async () => {
+      for (const host of ['named.invalid', 'other.invalid']) await fetch(`https://${host}/probe`, { cache: 'no-store' });
+    });
+    expect(() => sealed.verify()).toThrow(/requests to a host other than 127\.0\.0\.1, named\.invalid[\s\S]*https:\/\/other\.invalid\/probe/);
+    sealed.outside.expected('other.invalid');
+    expect(() => sealed.verify()).not.toThrow();
+  } finally {
+    await context.close();
+  }
+});
+
+plain('a WebSocket to another host is recorded, closed at once, and fails the test with its own message', async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const sealed = await seal(context);
+    const page = await context.newPage();
+    await page.goto(ADDRESS.web + 'licenses.txt');
+    const closed = await page.evaluate(
+      () =>
+        new Promise<number>((done) => {
+          const socket = new WebSocket('wss://socket.invalid/live');
+          socket.addEventListener('close', (event) => done(event.code));
+        }),
+    );
+    expect(closed).toBe(1008);
+    expect(sealed.outside.sockets.map((socket) => socket.url)).toEqual(['wss://socket.invalid/live']);
+    expect(sealed.outside.requests).toEqual([]);
+    expect(() => sealed.verify()).toThrow(/WebSockets to a host other than 127\.0\.0\.1[\s\S]*wss:\/\/socket\.invalid\/live/);
+  } finally {
+    await context.close();
+  }
 });
 
 test('the web build plays without a service worker in these tests', async ({ page }) => {
@@ -56,4 +109,71 @@ test('the web build plays without a service worker in these tests', async ({ pag
     controlled: navigator.serviceWorker.controller !== null,
   }));
   expect(workers).toEqual({ registrations: 0, controlled: false });
+});
+
+/** The page's clock is on `night`, less than a minute past 10:00 UTC (the pin was made just now). */
+async function onNight(page: Page, night: number): Promise<void> {
+  expect(await pinnedNight(page)).toBe(night);
+  const since = (await page.evaluate(() => Date.now())) - nightAt(night);
+  expect(since).toBeGreaterThanOrEqual(0);
+  expect(since).toBeLessThan(60_000);
+}
+
+test('a test that pins no night plays the default one, in every context the fixtures make', async ({ page, sealedContext }) => {
+  await openGame(page);
+  await onNight(page, DEFAULT_NIGHT);
+  const friend = await sealedContext();
+  const other = await friend.context.newPage();
+  await openGame(other);
+  await onNight(other, DEFAULT_NIGHT);
+});
+
+test("a test's own pin wins over the default night, whichever was made first", async ({ page, context, browser }) => {
+  // Here the fixtures pinned the default before the test's pin; in the second context it comes after.
+  await pinNight(context, 9);
+  await openGame(page);
+  await onNight(page, 9);
+
+  const later = await browser.newContext({ serviceWorkers: 'block' });
+  try {
+    await seal(later);
+    await pinNight(later, 10);
+    await pinDefaultNight(later);
+    const other = await later.newPage();
+    await openGame(other);
+    await onNight(other, 10);
+  } finally {
+    await later.close();
+  }
+});
+
+plain('a game opened without a pinned night is stopped with a message that says how to pin one', async ({ browser }) => {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  try {
+    await seal(context);
+    const page = await context.newPage();
+    await page.goto(gameUrl());
+    await expect(ready(page)).rejects.toThrow(UNPINNED);
+  } finally {
+    await context.close();
+  }
+});
+
+/** The text of every TypeScript file under `dir`. */
+function sources(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) return sources(path);
+    return /\.tsx?$/.test(name) ? [readFileSync(path, 'utf8')] : [];
+  });
+}
+
+plain('every build variable the code reads is set for each build of the suite', () => {
+  const read = new Set<string>();
+  for (const text of sources('src')) for (const found of text.matchAll(/import\.meta\.env\.(VITE_[A-Z0-9_]+)/g)) read.add(found[1]!);
+  const names = /const ENV_NAMES = \[([^\]]*)\]/.exec(readFileSync('vite.config.ts', 'utf8'));
+  expect(names, 'ENV_NAMES in vite.config.ts').not.toBeNull();
+  for (const found of names![1]!.matchAll(/'(VITE_[A-Z0-9_]+)'/g)) read.add(found[1]!);
+  expect(read.size).toBeGreaterThan(0);
+  expect([...BUILD_VARIABLES].sort(), 'BUILD_VARIABLES in tests/e2e/helpers/builds.ts').toEqual([...read].sort());
 });

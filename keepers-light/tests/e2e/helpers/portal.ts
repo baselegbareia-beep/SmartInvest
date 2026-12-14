@@ -43,7 +43,7 @@ export type PortalSdk = 'links' | 'no-links' | 'refused';
  * links), or by refusing the connection. `hold` keeps the answer back until it settles.
  */
 export function answerPortalSdk(outside: Outside, how: PortalSdk, hold?: Promise<unknown>): void {
-  outside.expected();
+  outside.expected(PORTAL_SDK_HOST);
   outside.answer((request) => {
     if (request.host !== PORTAL_SDK_HOST) return undefined;
     if (how === 'refused') return { abort: true };

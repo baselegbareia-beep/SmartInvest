@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { MORE } from '../../src/content/strings';
-import { ADDRESS, DEAD_PROXY, STATISTICS } from './helpers/addresses';
+import { ADDRESS, DEAD_PROXY, STATISTICS, STATISTICS_HOSTS } from './helpers/addresses';
 import { expect, test } from './helpers/fixtures';
 import type { Outside, OutsideRequest } from './helpers/fixtures';
 import { finishTonightQuietly, openGame, openTab, passFirstNight, pinNight, reload } from './helpers/game';
@@ -45,7 +45,7 @@ function posthogEvents(request: OutsideRequest): Array<{ event: string; properti
 const CLIENT_PROPERTIES = ['$lib', '$lib_version', '$process_person_profile', '$geoip_disable'];
 
 test('the keyed build says what it sends, and each statistics event carries only the allowed properties', async ({ page, outside }) => {
-  outside.expected();
+  outside.expected(...STATISTICS_HOSTS);
   await openGame(page, { base: ADDRESS.keyed });
   await passFirstNight(page);
   await finishTonightQuietly(page);
@@ -73,7 +73,7 @@ test('the keyed build says what it sends, and each statistics event carries only
 });
 
 test('switching statistics off stops every request at once', async ({ page, outside }) => {
-  outside.expected();
+  outside.expected(...STATISTICS_HOSTS);
   await openGame(page, { base: ADDRESS.keyed });
   await passFirstNight(page);
   await expect.poll(() => statistics(outside).length, { timeout: 20_000 }).toBeGreaterThan(0);
@@ -120,7 +120,7 @@ test('the unkeyed build says it sends nothing at all, and sends nothing', async 
 
 for (const left of ['off', 'on'] as const) {
   test(`statistics files that arrive late: with the switch turned ${left} meanwhile, ${left === 'off' ? 'nothing' : 'something'} is sent`, async ({ page, context, outside }) => {
-    outside.expected();
+    outside.expected(...STATISTICS_HOSTS);
     // The first visit: the first night, so that More can be reached on the next one.
     await openGame(page, { base: ADDRESS.keyed });
     await passFirstNight(page);

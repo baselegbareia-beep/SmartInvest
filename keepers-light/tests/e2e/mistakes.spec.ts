@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { CAPTIONS } from '../../src/content/strings';
+import { SLIP_GRACE_MS } from '../../src/core/run';
 import { expect, test } from './helpers/fixtures';
 import {
   PAST_SLIP_GRACE_MS,
@@ -94,6 +95,17 @@ test('three quick take-backs are forgiven: the line still earns three stars', as
   await dragSolution(page, 3);
   for (let n = 0; n < 3; n++) await slip(page);
   expect((await snapshot(page)).path).toHaveLength(4);
+  expect(await finish(page)).toEqual({ stars: 3, undos: 0, hints: 0 });
+});
+
+test('a tile taken back with the Undo button within 0.8 s is a slip: the line still earns three stars', async ({ page }) => {
+  await dragSolution(page, 3);
+  // Both moments are read in the page after the fact, so the gap they give is never shorter than the real one.
+  const drawnAt = await page.evaluate(() => performance.now());
+  await pressControl(page, 'undo');
+  const pressedAt = await page.evaluate(() => performance.now());
+  await page.waitForFunction(() => window.__kl!.path().length === 3);
+  expect(pressedAt - drawnAt, 'ms from the last tile drawn to the Undo press').toBeLessThan(SLIP_GRACE_MS);
   expect(await finish(page)).toEqual({ stars: 3, undos: 0, hints: 0 });
 });
 

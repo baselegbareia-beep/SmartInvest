@@ -1,9 +1,24 @@
 import { defineConfig, devices } from '@playwright/test';
 import { ADDRESS, DEAD_PROXY, PORTS } from './tests/e2e/helpers/addresses';
+import { buildEnv } from './tests/e2e/helpers/builds';
 
 /**
- * End-to-end tests of the built game in Chromium (pre-installed: never run `playwright install`).
- * `npm run test:e2e` type-checks, builds and serves everything it needs by itself.
+ * End-to-end tests of the built game in Chromium.
+ *
+ * `npm run test:e2e` type-checks, builds and serves everything it needs by itself. A type error
+ * (file, line and message) or a failed build is printed above the runner's own "not able to
+ * start" line.
+ *
+ *  - The browser: Chromium is pre-installed on the build machine, and the suite never downloads
+ *    one. A new machine needs it once: `npx playwright install chromium`, which fetches the
+ *    browser of the Playwright version in node_modules.
+ *  - `KL_E2E_REUSE=1`: use the servers already listening on ports 5314, 5317 and 5318
+ *    (tests/e2e/helpers/addresses.ts) instead of building and starting them. They serve whatever
+ *    they were started with.
+ *  - `KL_E2E_WORKERS=n`: n tests at a time (default 3).
+ *  - One file, without the `sealed` project first: `npx playwright test tests/e2e/hint.spec.ts --no-deps`.
+ *  - The project's `.env*` files (an owner's keys in `.env.local`) do not reach the builds under
+ *    test: each build command sets every build variable the code reads (tests/e2e/helpers/builds.ts).
  *
  * Nothing may leave this machine, in any project:
  *  1. The browser has a dead proxy for every host but 127.0.0.1. A request that escapes a route
@@ -69,10 +84,12 @@ export default defineConfig({
   webServer: [
     {
       // The game under test: type-checked, built into its own folder, served as built.
+      // The runner prints a server's stderr only: the type checker's report is sent there.
       // --bypass-lock: Vite refuses a second preview server for one project otherwise.
       command:
-        'node_modules/.bin/tsc --noEmit && node_modules/.bin/vite build --outDir dist-e2e --emptyOutDir && ' +
+        'node_modules/.bin/tsc --noEmit 1>&2 && node_modules/.bin/vite build --outDir dist-e2e --emptyOutDir && ' +
         `node_modules/.bin/vite preview --outDir dist-e2e --host 127.0.0.1 --port ${PORTS.web} --strictPort --bypass-lock`,
+      env: buildEnv('web'),
       url: ADDRESS.web,
       reuseExistingServer: reuse,
       timeout: 180_000,

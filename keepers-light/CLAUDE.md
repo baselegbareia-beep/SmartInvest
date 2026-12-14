@@ -15,7 +15,7 @@ of them in the same change.
 npm run dev            # dev server
 npm run typecheck      # tsc --noEmit (TypeScript 7)
 npm test               # unit tests (vitest, plain Node)
-npm run test:e2e       # end-to-end tests (Playwright, Chromium is pre-installed)
+npm run test:e2e       # end-to-end tests (Playwright; on a new machine `npx playwright install chromium` once)
 npm run build          # web PWA            -> dist/
 npm run build:crazygames   # CrazyGames portal -> dist-crazygames/
 npm run build:artifact     # sandboxed preview -> dist-artifact/

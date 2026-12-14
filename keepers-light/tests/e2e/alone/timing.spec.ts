@@ -4,6 +4,7 @@ import { expect, test } from '../helpers/fixtures';
 import {
   boardShown,
   centres,
+  dragSolution,
   eventsNamed,
   finishTonightQuietly,
   gameUrl,
@@ -12,6 +13,7 @@ import {
   openTab,
   passFirstNight,
   pinNight,
+  pressControl,
   ready,
   rewriteSave,
   snapshot,
@@ -32,6 +34,8 @@ declare global {
     __e2eGaps?: number[];
     /** WebGL draw calls since the page started. */
     __e2eDraws?: number;
+    /** Restart and the stroke after it, as the page saw them (performance.now()). */
+    __e2eRestart?: { clickAt: number | null; emptyAt: number | null; drawnAt: number | null };
   }
 }
 
@@ -212,4 +216,64 @@ test("in the portal build the first board takes input in under 1.5 s while the p
     clearTimeout(timer);
     release();
   }
+});
+
+/** Under this a restarted board takes the next stroke (the brief's limit for test 26). */
+const RESTART_READY_MS = 300;
+
+test('Restart on a drawn line has the board ready for a new stroke within 300 ms', async ({ page }) => {
+  await pinNight(page.context(), 3);
+  await openGame(page);
+  await passFirstNight(page);
+  await boardShown(page, 'daily-3');
+  await dragSolution(page, 7);
+  const [keeper, next] = await centres(page, (await page.evaluate(() => window.__kl!.level()!.solution)).slice(0, 2));
+
+  // Noted in the page: the press on Restart, the frame with the line back at the keeper, the frame with the next stroke's first tile.
+  await page.evaluate(() => {
+    const seen = { clickAt: null as number | null, emptyAt: null as number | null, drawnAt: null as number | null };
+    window.__e2eRestart = seen;
+    document.addEventListener(
+      'click',
+      (event) => {
+        if (event.target instanceof Element && event.target.closest('[data-control="restart"]')) seen.clickAt ??= performance.now();
+      },
+      { capture: true },
+    );
+    const look = (): void => {
+      const length = window.__kl!.path().length;
+      if (seen.clickAt !== null && seen.emptyAt === null && length === 1) seen.emptyAt = performance.now();
+      if (seen.emptyAt !== null && length === 2) {
+        seen.drawnAt = performance.now();
+        return;
+      }
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+  await pressControl(page, 'restart');
+  // The next stroke at once, again and again until the board takes it: the first one it takes is when it was ready.
+  for (let attempt = 0; attempt < 50; attempt++) {
+    await page.mouse.move(keeper!.x, keeper!.y);
+    await page.mouse.down();
+    await page.mouse.move(next!.x, next!.y, { steps: 2 });
+    await page.mouse.up();
+    if ((await page.evaluate(() => window.__kl!.path().length)) === 2) break;
+  }
+  await page.waitForFunction(() => window.__e2eRestart!.drawnAt !== null);
+  const seen = await page.evaluate(() => window.__e2eRestart!);
+  const ready = seen.drawnAt! - seen.clickAt!;
+  test.info().annotations.push({ type: 'measured', description: `Restart: line at the keeper after ${(seen.emptyAt! - seen.clickAt!).toFixed(0)} ms, next stroke taken after ${ready.toFixed(0)} ms` });
+  expect(ready, 'ms from the press on Restart to the first tile of the next stroke on the board').toBeLessThan(RESTART_READY_MS);
+});
+
+test('the web build has its first board ready within 3 s of opening', async ({ page }) => {
+  await pinNight(page.context(), 3);
+  await page.goto(gameUrl());
+  await ready(page);
+  const sinceStart = await page.evaluate(() => performance.now());
+  const [loaded] = await eventsNamed(page, 'load_time');
+  test.info().annotations.push({ type: 'measured', description: `web build: first board after ${loaded?.props.ms} ms (load_time), ready ${sinceStart.toFixed(0)} ms after the page began` });
+  expect(loaded?.props.ms, 'load_time: ms from the start of the page to the first board').toBeLessThan(3000);
+  expect(sinceStart, 'ms from the start of the page until the first board takes input, read once it does').toBeLessThan(3000);
 });

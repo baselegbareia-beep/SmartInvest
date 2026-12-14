@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs';
 import type { BrowserContext, Page, Route } from '@playwright/test';
 import { BOOT } from '../../src/content/strings';
-import { ADDRESS, PORTAL_SDK_HOST, STATISTICS } from './helpers/addresses';
+import { ADDRESS, PORTAL_SDK_HOST, STATISTICS, STATISTICS_HOSTS } from './helpers/addresses';
 import { expect, test } from './helpers/fixtures';
 import type { Outside, Problems } from './helpers/fixtures';
 import { gameFrame } from './helpers/frame';
@@ -155,7 +155,7 @@ test('with the generator worker refused the game plays and says nothing', async 
 });
 
 function refuseStatistics(outside: Outside, problems: Problems): void {
-  outside.expected();
+  outside.expected(...STATISTICS_HOSTS);
   outside.answer((request) => (request.host === STATISTICS.posthogHost || request.host === STATISTICS.gameAnalyticsHost ? { abort: true } : undefined));
   problems.allow(/Failed to load resource: net::(ERR_BLOCKED_BY_CLIENT|ERR_FAILED)/);
 }
@@ -169,7 +169,7 @@ test('with the statistics files and hosts refused the game plays and says nothin
 });
 
 test("with the portal's SDK refused the portal build plays and says nothing", async ({ page, outside, problems }) => {
-  outside.expected();
+  outside.expected(PORTAL_SDK_HOST);
   outside.answer((request) => (request.host === PORTAL_SDK_HOST ? { abort: true } : undefined));
   problems.allow(/Failed to load resource: net::ERR_FAILED/);
   await startsQuietly(page, ADDRESS.portal);

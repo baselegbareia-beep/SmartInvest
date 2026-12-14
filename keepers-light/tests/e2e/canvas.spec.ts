@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { SPARE_ATLASES } from '../../src/game/board/atlas';
-import { keepDrawingBuffer } from './helpers/canvas';
+import { keepDrawingBuffer, pictureOfBoard } from './helpers/canvas';
 import { expect, test } from './helpers/fixtures';
 import {
   boardShown,
@@ -32,14 +32,25 @@ test.beforeEach(async ({ context }) => {
   await pinNight(context, NIGHT);
 });
 
-/** A browser whose canvases have no WebGL: Phaser falls back to its 2D canvas renderer. */
+/**
+ * A browser whose canvases have no WebGL: Phaser falls back to its 2D canvas renderer. Each
+ * canvas keeps the kinds of context the page asked it for, in order (`contextsAsked`).
+ */
 async function withoutWebGl(context: BrowserContext): Promise<void> {
   await context.addInitScript(() => {
     const real = HTMLCanvasElement.prototype.getContext;
+    const asked = new WeakMap<HTMLCanvasElement, string[]>();
+    window.__e2eContextsAsked = (canvas) => asked.get(canvas) ?? [];
     HTMLCanvasElement.prototype.getContext = function getContext(this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+      asked.set(this, [...(asked.get(this) ?? []), type]);
       return /^(webgl|webgl2|experimental-webgl)$/.test(type) ? null : Reflect.apply(real, this, [type, ...rest]);
     } as typeof HTMLCanvasElement.prototype.getContext;
   });
+}
+
+/** The kinds of context the page asked the stage's canvas for, in order. */
+async function contextsAsked(page: Page): Promise<string[]> {
+  return page.evaluate(() => window.__e2eContextsAsked!(document.querySelector<HTMLCanvasElement>('#stage canvas')!));
 }
 
 /** Night Watch, with tonight lit: a board that stays on screen once lit, with nothing over the stage. */
@@ -68,7 +79,27 @@ test('without WebGL the game plays on the 2D canvas, with no console error', asy
   await withoutWebGl(context);
   await openGame(page);
   expect(await page.evaluate(() => document.querySelector('#stage canvas') instanceof HTMLCanvasElement)).toBe(true);
-  expect(await page.evaluate(() => document.querySelector<HTMLCanvasElement>('#stage canvas')!.getContext('2d') !== null), 'the canvas is drawn in 2D').toBe(true);
+  // The game itself took a 2D context for the stage once WebGL was refused, and nothing else after it.
+  const asked = await contextsAsked(page);
+  expect(asked.filter((type) => !/webgl/.test(type)), 'contexts of the stage other than WebGL').toEqual(['2d']);
+  expect(asked.at(-1)).toBe('2d');
+  // And it draws there: over the board the canvas is painted, in the many colours of sea and tiles
+  // (a canvas nobody drew on is transparent, one colour).
+  await boardShown(page, 'ftue-1');
+  await pictureOfBoard(page, 'board');
+  const painted = await page.evaluate(() => {
+    const picture = window.__e2ePictures!.board!;
+    const colours = new Set<number>();
+    let transparent = 0;
+    for (let at = 0; at < picture.data.length; at += 4) {
+      // Eight steps a channel: the shades of one colour count once.
+      colours.add(((picture.data[at]! >> 5) << 6) | ((picture.data[at + 1]! >> 5) << 3) | (picture.data[at + 2]! >> 5));
+      if (picture.data[at + 3]! < 255) transparent += 1;
+    }
+    return { transparent, colours: colours.size };
+  });
+  expect(painted.transparent, 'pixels over the board that are not painted').toBe(0);
+  expect(painted.colours, 'colours over the board').toBeGreaterThanOrEqual(8);
   for (const board of [1, 2, 3]) {
     await boardShown(page, `ftue-${board}`);
     await lightBoard(page);
@@ -167,6 +198,8 @@ declare global {
   interface Window {
     /** Textures made and deleted so far, counted from the first line of the page on. */
     __e2eTextures?: { made: number; deleted: number };
+    /** Put there by withoutWebGl: the kinds of context asked of a canvas, in order. */
+    __e2eContextsAsked?: (canvas: HTMLCanvasElement) => string[];
   }
 }
 

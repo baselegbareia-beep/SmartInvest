@@ -33,10 +33,13 @@ export async function stubShare(context: BrowserContext, answer: ShareAnswer): P
 /** Copying is refused both ways: the clipboard API and the older copy command. */
 export async function refuseCopying(context: BrowserContext): Promise<void> {
   await context.addInitScript(() => {
-    Object.defineProperty(Clipboard.prototype, 'writeText', {
-      configurable: true,
-      value: () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError')),
-    });
+    // A page a test opens itself starts on about:blank, which is no secure context and has no clipboard.
+    if (typeof Clipboard !== 'undefined') {
+      Object.defineProperty(Clipboard.prototype, 'writeText', {
+        configurable: true,
+        value: () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError')),
+      });
+    }
     Document.prototype.execCommand = () => false;
   });
 }
