@@ -63,7 +63,8 @@ export const TOAST_CLEAR = 'toasts--clear';
  * The class of the toast row on the Island tab. The panel under the map holds the steps from one
  * lit house to the next and, once a house is tapped, its card with its own buttons and close mark,
  * where the toast's usual place lies; so the toast rests at the top of the map instead, just under
- * the header (islandToastSpot). The top of the map is open sea.
+ * the header (islandToastSpot). On a tall phone the top of the map is open sea; on a smaller
+ * upright one the toast lies over the lighthouse and the highest houses (DESIGN.md section 9).
  */
 export const TOAST_MAP = 'toasts--map';
 
@@ -329,11 +330,11 @@ export interface IslandLayout {
  * of the map, just under the header as drawn, clear of the panel with the steps from house to
  * house and of the house card with its buttons and close mark.
  *
- * Upright the panel stands under the map, which is tall and has open sea at its top. On its side
- * the map fills the middle and the header and the panel share the right-hand column, as on the
- * play tabs: the toast rests in that column just under the header where it ends above the panel,
- * and otherwise at the same top over the map alone (as wide as the map, less the edge the column's
- * toast keeps), where it is wide enough to be short.
+ * Upright the panel stands under the map, whose top is open sea on a tall phone and the lighthouse
+ * on a smaller one. On its side the map fills the middle and the header and the panel share the
+ * right-hand column, as on the play tabs: the toast rests in that column just under the header
+ * where it ends above the panel, and otherwise at the same top over the map alone (as wide as the
+ * map, less the edge the column's toast keeps), where it is wide enough to be short.
  */
 export function islandToastSpot(layout: IslandLayout, height: number): ToastSpot {
   const { layer, header, stage, panel } = layout;

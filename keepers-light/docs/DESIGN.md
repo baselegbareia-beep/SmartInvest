@@ -689,16 +689,18 @@ would reach the result, and the column can hold it above the controls row, does 
 column over the counters after all. It never lies over the controls row.
 
 On the Island tab the toast rests at the top of the map, 6 px under the header as drawn, clear of
-the panel with the steps from house to house and of a house card with its buttons and close mark.
-On a tall phone the top of the map is open sea; on a small upright phone (320 x 568, and 360 x 640
-or 390 x 844 with large text) the toast lies over the lighthouse and the highest houses, the last
-of the chapter to be lit, which cannot be tapped under it until it leaves (a notice that stays:
-until it is answered or closed); the panel's steps still reach every lit house. On a phone on its
-side it rests in the right-hand column just under the header where it ends 6 px above the panel or
-the open card, and otherwise at the same top over the map alone, 8 px inside its edges. The streak popover, which the player opened to read, lies over
-the toast; it closes on any press outside it, the toast included, and the toast is whole again at
-once. Each place is measured after every draw that shows a toast and on every resize while one is
-shown (`src/ui/lib/notice.ts`).
+the panel with the steps from house to house and of a house card with its buttons and close mark. On
+a tall phone (390 x 844, 412 x 915) the top of the map is open sea. On a smaller upright phone
+(320 x 568, 360 x 640, 375 x 667) the toast lies over the lighthouse and the highest houses, the
+last of the chapter to be lit, which cannot be tapped under it until it leaves (a notice that stays:
+until it is answered or closed); at 360 x 740 it reaches the top of the lamp, and at 390 x 844 with
+large text a toast of three lines reaches the lighthouse. The panel's steps still reach every lit
+house. On a phone on its side it rests in the right-hand column just under the header where it ends
+6 px above the panel or the open card, and otherwise at the same top over the map alone, 8 px inside
+its edges. The streak popover, which the player opened to read, lies over the toast; it closes on
+any press outside it, the toast included, and the toast is whole again at once. Each place is
+measured after every draw that shows a toast and on every resize while one is shown
+(`src/ui/lib/notice.ts`).
 
 **Focus.** One focus ring, 2 px fog white, shows only while the player uses the keyboard.
 
@@ -709,9 +711,11 @@ shown (`src/ui/lib/notice.ts`).
   script makes does not count. Before any input the mark is `pointer` where the main pointer is
   coarse (a phone, a tablet), so a sheet that takes the focus on a first visit shows no ring there;
   elsewhere it is absent, and the browser decides.
-- After a tap or a click no focus shows a ring, wherever it is and however it got there, a focus
-  the game moves included. After a key the focus shows its ring wherever it is, one a tap left
-  without it included.
+- After a tap or a click no focus shows a ring, wherever it is and however it got there, a focus the
+  game moves included. After a key the focus shows its ring wherever it is, one a tap left without
+  it included. The one exception is a sheet that takes the focus itself because none of its buttons
+  is the default (the monthly wellbeing question): it shows no ring on itself, and its buttons show
+  theirs when Tab reaches them.
 - Every focus `src/ui` moves goes through the tracker (`moveFocus`), which passes `focusVisible`:
   true after a key, false after a press, left out before any input.
 - The ring is drawn on `:focus`. After it, `.kl:not([data-input='keyboard'])

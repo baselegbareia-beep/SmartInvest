@@ -50,7 +50,7 @@ board is solvable by an independent solver and that the same seed gives the same
 game four times into git-ignored `dist-e2e*` folders (the web build, the CrazyGames build, the
 sandboxed preview, and a web build with made-up statistics keys) and serves them on 127.0.0.1,
 ports 5314 (web), 5317 (sandboxed preview) and 5318 (portal, and the keyed build under `/keyed/`).
-Those ports must be free. A cold run takes about six minutes on four cores. A type error or a
+Those ports must be free. A cold run takes about seven minutes on four cores. A type error or a
 failed build is printed with its file and message, and the run stops.
 
 - **The same answer on any date and any machine.** Every test plays a night it chose (night 3
