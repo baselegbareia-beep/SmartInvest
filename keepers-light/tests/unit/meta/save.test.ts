@@ -1065,7 +1065,7 @@ describe('erasedSave', () => {
     for (let night = 1; night <= 3; night++) {
       recordDaily(after, { night, stars: 3, attempts: 1, undos: 0, hints: 0, timeMs: 1000, lanterns: 2, cells: 9, path: [0], nowMs: LATER }, DEFAULT_TUNABLES.streak);
     }
-    expect(shouldOfferReminder(after, DEFAULT_TUNABLES.reminders, 'best_effort')).toBe(false);
+    expect(shouldOfferReminder(after, DEFAULT_TUNABLES.reminders, 'best_effort', 'default')).toBe(false);
   });
 
   it('erasing a new save changes nothing but the player', () => {

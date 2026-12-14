@@ -3,7 +3,13 @@ import { DEFAULT_TUNABLES } from '../../../src/config/tunables';
 import type { SaveData } from '../../../src/contracts/save';
 import type { ReminderCapability } from '../../../src/contracts/services';
 import { recordDaily } from '../../../src/meta/progress';
-import { recordReminderDecision, recordReminderPrompt, shouldOfferReminder } from '../../../src/meta/reminderPolicy';
+import {
+  notificationsBlocked,
+  recordReminderDecision,
+  recordReminderPrompt,
+  shouldOfferReminder,
+  type ReminderPermission,
+} from '../../../src/meta/reminderPolicy';
 import { newSave, parseSave } from '../../../src/meta/save';
 import { breakNoteDue, recordSurvey, surveyDue, SURVEY_MIN_SAVE_AGE_DAYS } from '../../../src/meta/wellbeing';
 import { DAY, MINUTE, seededRandom } from './helpers';
@@ -172,20 +178,20 @@ describe('shouldOfferReminder', () => {
     save.settings.reminders.enabled = enabled;
     save.reminders.promptedAt = sinceShown === null ? null : NOW - sinceShown * DAY;
     save.reminders.decision = decision;
-    expect(shouldOfferReminder(save, REMINDERS, capability)).toBe(offer);
+    expect(shouldOfferReminder(save, REMINDERS, capability, 'default')).toBe(offer);
   });
 
   it('follows the tuned minimum', () => {
     const tuning = { minDailiesBeforePrompt: 1 };
-    expect(shouldOfferReminder(player(0), tuning, 'calendar')).toBe(false);
-    expect(shouldOfferReminder(player(1), tuning, 'calendar')).toBe(true);
-    expect(shouldOfferReminder(player(1), { minDailiesBeforePrompt: 2 }, 'calendar')).toBe(false);
+    expect(shouldOfferReminder(player(0), tuning, 'calendar', 'default')).toBe(false);
+    expect(shouldOfferReminder(player(1), tuning, 'calendar', 'default')).toBe(true);
+    expect(shouldOfferReminder(player(1), { minDailiesBeforePrompt: 2 }, 'calendar', 'default')).toBe(false);
   });
 
   it('an offer recorded in the future (the clock has moved back since) counts all the same', () => {
     const save = player(5);
     save.reminders.promptedAt = NOW + 400 * DAY;
-    expect(shouldOfferReminder(save, REMINDERS, 'best_effort')).toBe(false);
+    expect(shouldOfferReminder(save, REMINDERS, 'best_effort', 'default')).toBe(false);
   });
 });
 
@@ -193,12 +199,12 @@ describe('the reminder offer, start to finish', () => {
   const NOW = CREATED + 3 * DAY;
 
   it('is not shown before the third daily, then once', () => {
-    expect(shouldOfferReminder(player(2), REMINDERS, 'best_effort')).toBe(false);
+    expect(shouldOfferReminder(player(2), REMINDERS, 'best_effort', 'default')).toBe(false);
     const save = player(3);
-    expect(shouldOfferReminder(save, REMINDERS, 'best_effort')).toBe(true);
+    expect(shouldOfferReminder(save, REMINDERS, 'best_effort', 'default')).toBe(true);
     recordReminderPrompt(save, NOW);
     expect(save.reminders).toEqual({ promptedAt: NOW, decision: null, lastNotifiedNight: null });
-    expect(shouldOfferReminder(save, REMINDERS, 'best_effort')).toBe(false);
+    expect(shouldOfferReminder(save, REMINDERS, 'best_effort', 'default')).toBe(false);
   });
 
   // app-5, platform-5, plan-5: the offer came back after lit dailies 17, 31 and 45.
@@ -210,7 +216,7 @@ describe('the reminder offer, start to finish', () => {
       for (let night = 1; night <= 365; night++) {
         const now = CREATED + (night - 1) * DAY;
         recordDaily(save, { night, stars: 3, attempts: 1, undos: 0, hints: 0, timeMs: 1000, lanterns: 2, cells: 9, path: [0], nowMs: now }, DEFAULT_TUNABLES.streak);
-        if (!shouldOfferReminder(save, REMINDERS, 'best_effort')) continue;
+        if (!shouldOfferReminder(save, REMINDERS, 'best_effort', 'default')) continue;
         shownOnNights.push(night);
         recordReminderPrompt(save, now);
         if (answer === 'declined') recordReminderDecision(save, 'declined', now + MINUTE);
@@ -227,8 +233,8 @@ describe('the reminder offer, start to finish', () => {
     recordReminderDecision(save, 'declined', NOW + 5 * MINUTE);
     expect(save.reminders).toEqual({ promptedAt: NOW + 5 * MINUTE, decision: 'declined', lastNotifiedNight: null });
     expect(save.settings.reminders).toEqual({ enabled: false, hour: 20, minute: 0 });
-    expect(shouldOfferReminder(save, REMINDERS, 'best_effort')).toBe(false);
-    expect(shouldOfferReminder(save, REMINDERS, 'calendar')).toBe(false);
+    expect(shouldOfferReminder(save, REMINDERS, 'best_effort', 'default')).toBe(false);
+    expect(shouldOfferReminder(save, REMINDERS, 'calendar', 'default')).toBe(false);
   });
 
   it.each(['exact', 'best_effort'] as const)('accepted with a time where reminders are "%s": they are on at that time', (capability) => {
@@ -239,7 +245,7 @@ describe('the reminder offer, start to finish', () => {
     expect(save.settings.reminders).toEqual({ enabled: true, hour: 7, minute: 45 });
 
     save.settings.reminders.enabled = false;
-    expect(shouldOfferReminder(save, REMINDERS, capability)).toBe(false);
+    expect(shouldOfferReminder(save, REMINDERS, capability, 'default')).toBe(false);
   });
 
   // plan-6, platform-7: a calendar entry was recorded as reminders "on", with no switch to turn it off.
@@ -249,7 +255,7 @@ describe('the reminder offer, start to finish', () => {
     recordReminderDecision(save, 'accepted', NOW + MINUTE, { hour: 7, minute: 45 }, 'calendar');
     expect(save.reminders).toEqual({ promptedAt: NOW, decision: 'accepted', lastNotifiedNight: null });
     expect(save.settings.reminders).toEqual({ enabled: false, hour: 7, minute: 45 });
-    expect(shouldOfferReminder(save, REMINDERS, 'calendar')).toBe(false);
+    expect(shouldOfferReminder(save, REMINDERS, 'calendar', 'default')).toBe(false);
     expect(parseSave(JSON.stringify(save), NOW, seededRandom(1)).repairs).toEqual([]);
   });
 
@@ -280,7 +286,7 @@ describe('the reminder offer, start to finish', () => {
       const save = player(3);
       recordReminderDecision(save, 'accepted', NOW, { hour: 21, minute: 0 }, capability);
       expect(save.reminders).toEqual({ promptedAt: null, decision: 'accepted', lastNotifiedNight: null });
-      expect(shouldOfferReminder(save, REMINDERS, capability)).toBe(false);
+      expect(shouldOfferReminder(save, REMINDERS, capability, 'default')).toBe(false);
     }
   });
 
@@ -297,5 +303,56 @@ describe('the reminder offer, start to finish', () => {
       expect(save.settings.reminders).toEqual({ enabled: capability === 'best_effort', hour: 20, minute: 0 });
       expect(parseSave(JSON.stringify(save), NOW, seededRandom(1)).repairs).toEqual([]);
     }
+  });
+});
+
+// release-check2-1: with notifications blocked, the offer promised a browser dialog that never came,
+// and the one offer was spent on a reminder that could not work.
+describe('while the browser blocks notifications', () => {
+  const CAPABILITIES: readonly ReminderCapability[] = ['exact', 'best_effort', 'calendar', 'none'];
+  const PERMISSIONS: readonly ReminderPermission[] = ['granted', 'denied', 'default', 'unsupported'];
+
+  it('they count as blocked only where the browser would be asked (best_effort) and has answered denied', () => {
+    expect(notificationsBlocked('best_effort', 'denied')).toBe(true);
+    for (const capability of CAPABILITIES) {
+      for (const permission of PERMISSIONS) {
+        if (capability === 'best_effort' && permission === 'denied') continue;
+        expect(notificationsBlocked(capability, permission), `${capability}, ${permission}`).toBe(false);
+      }
+    }
+  });
+
+  it('no offer is due while they are blocked, and it is due as before everywhere else', () => {
+    const due = player(3);
+    expect(shouldOfferReminder(due, REMINDERS, 'best_effort', 'denied')).toBe(false);
+    for (const permission of ['granted', 'default', 'unsupported'] as const) {
+      expect(shouldOfferReminder(due, REMINDERS, 'best_effort', permission), permission).toBe(true);
+    }
+    // A calendar entry asks the browser for nothing, and a native wrapper has its own permission.
+    for (const capability of ['calendar', 'exact'] as const) {
+      for (const permission of PERMISSIONS) expect(shouldOfferReminder(due, REMINDERS, capability, permission), `${capability}, ${permission}`).toBe(true);
+    }
+    for (const permission of PERMISSIONS) expect(shouldOfferReminder(due, REMINDERS, 'none', permission), permission).toBe(false);
+    // Still once: an offer that was made is not made again, whatever the browser says now.
+    recordReminderPrompt(due, CREATED + 3 * DAY);
+    for (const permission of PERMISSIONS) expect(shouldOfferReminder(due, REMINDERS, 'best_effort', permission), permission).toBe(false);
+  });
+
+  it('the offer waits, unmade, and comes after the first daily lit once they are allowed', () => {
+    const save = newSave(CREATED, seededRandom(17));
+    const shownOnNights: number[] = [];
+    for (let night = 1; night <= 30; night++) {
+      const now = CREATED + (night - 1) * DAY;
+      recordDaily(save, { night, stars: 3, attempts: 1, undos: 0, hints: 0, timeMs: 1000, lanterns: 2, cells: 9, path: [0], nowMs: now }, DEFAULT_TUNABLES.streak);
+      // Blocked until night 10; the player allows notifications in the browser's settings on night 11.
+      const permission: ReminderPermission = night <= 10 ? 'denied' : 'default';
+      if (!shouldOfferReminder(save, REMINDERS, 'best_effort', permission)) {
+        expect(save.reminders, `night ${night}`).toEqual({ promptedAt: night > 11 ? CREATED + 10 * DAY : null, decision: null, lastNotifiedNight: null });
+        continue;
+      }
+      shownOnNights.push(night);
+      recordReminderPrompt(save, now);
+    }
+    expect(shownOnNights).toEqual([11]);
   });
 });

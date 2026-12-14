@@ -1190,10 +1190,14 @@ export function createApp(deps: AppDeps): App {
     invalidate();
   }
 
-  /** At most one follow-up in a session: the reminder offer if it is due, else the monthly question. */
+  /**
+   * At most one follow-up in a session: the reminder offer if it is due, else the monthly question.
+   * The browser's permission is read now, at every follow-up: an offer held back while it blocked
+   * notifications comes after a later daily, once they are allowed again.
+   */
   function followUp(): void {
     if (session.followUpShown) return;
-    if (shouldOfferReminder(save, tunables.reminders, reminders.capability())) {
+    if (shouldOfferReminder(save, tunables.reminders, reminders.capability(), reminders.permission())) {
       session.followUpShown = true;
       openReminderOffer();
     } else if (surveyDue(save, clock.now(), tunables.wellbeing)) {

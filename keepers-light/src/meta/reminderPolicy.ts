@@ -1,6 +1,6 @@
 import type { Tunables } from '../config/tunables';
 import type { SaveData } from '../contracts/save';
-import type { ReminderCapability } from '../contracts/services';
+import type { ReminderCapability, Reminders } from '../contracts/services';
 import { dailiesLit } from './progress';
 
 /**
@@ -9,17 +9,39 @@ import { dailiesLit } from './progress';
  * ago. A player who changes their mind finds reminders in More.
  */
 
+/** The browser's answer about notifications for the game, as Reminders.permission() gives it. */
+export type ReminderPermission = ReturnType<Reminders['permission']>;
+
+/**
+ * Has the browser blocked notifications for the game? Only a `best_effort` reminder asks the
+ * browser for notifications: a `calendar` entry is a file the player adds to their own calendar,
+ * `exact` belongs to a native wrapper, and `none` offers nothing. So they are blocked exactly when
+ * the capability is `best_effort` and the browser answers 'denied': it shows no dialog then, and
+ * only the player can allow them again, in the browser's settings.
+ */
+export function notificationsBlocked(capability: ReminderCapability, permission: ReminderPermission): boolean {
+  return capability === 'best_effort' && permission === 'denied';
+}
+
 /**
  * May the reminder offer be shown now? All of:
  *  - reminders can be offered here at all (`capability` is not 'none');
+ *  - the browser has not blocked notifications for the game (notificationsBlocked): such an offer
+ *    could only be refused, so it is not made and does not count as made, and it comes after a
+ *    later daily once they are allowed again;
  *  - they are not already switched on;
  *  - at least `minDailiesBeforePrompt` dailies are lit;
  *  - the offer has never been on screen (recordReminderPrompt) and the player has never answered
  *    it or set a reminder up themselves (recordReminderDecision). An offer that was closed
  *    without a choice has been made all the same.
  */
-export function shouldOfferReminder(save: SaveData, tuning: Tunables['reminders'], capability: ReminderCapability): boolean {
-  if (capability === 'none' || save.settings.reminders.enabled) return false;
+export function shouldOfferReminder(
+  save: SaveData,
+  tuning: Tunables['reminders'],
+  capability: ReminderCapability,
+  permission: ReminderPermission,
+): boolean {
+  if (capability === 'none' || notificationsBlocked(capability, permission) || save.settings.reminders.enabled) return false;
   if (dailiesLit(save) < tuning.minDailiesBeforePrompt) return false;
   return save.reminders.promptedAt === null && save.reminders.decision === null;
 }

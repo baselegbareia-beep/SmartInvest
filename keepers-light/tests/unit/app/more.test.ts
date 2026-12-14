@@ -3,7 +3,7 @@ import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { ISLAND, JOURNAL, MORE, PROLOGUE_SHEET, REMINDER, TOASTS } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
 import { nightStartMs } from '../../../src/meta/calendar';
-import { createWorld, memoryStore, playFirstNight, TONIGHT, veteran, type World, type WorldOptions } from './helpers';
+import { createWorld, memoryStore, playFirstNight, TONIGHT, veteran, type Fakes, type World, type WorldOptions } from './helpers';
 
 /** `count` dailies lit on the nights before tonight. */
 function withDailies(count: number): (save: SaveData) => void {
@@ -292,6 +292,129 @@ describe('reminders in More', () => {
   it('are not offered at all where nothing can be done', () => {
     const world = inMore({ prepare: (fakes) => (fakes.reminders.means = 'none') });
     expect(world.state().more.reminder).toBeNull();
+  });
+});
+
+// release-check2-1: the offer promised a browser dialog that never came, "Remind me" could only be
+// refused, and the one offer was spent; More's note said nothing about the block.
+describe('reminders while the browser blocks notifications', () => {
+  /**
+   * Where the browser can wake the game's worker (best_effort) but has blocked notifications for
+   * the game. Asked to switch a reminder on, it answers 'denied' at once, without a dialog, as
+   * src/services/reminders.ts does.
+   */
+  const blocked = (fakes: Fakes): void => {
+    fakes.reminders.means = 'best_effort';
+    fakes.reminders.allowed = 'denied';
+    fakes.reminders.answer = 'denied';
+  };
+  /** The player allows notifications for the game in the browser's settings. */
+  const allow = (world: World): void => {
+    world.reminders.allowed = 'default';
+    world.reminders.answer = 'enabled';
+  };
+  const untouched = { promptedAt: null, decision: null, lastNotifiedNight: null };
+
+  it('the offer is not shown and does not count as made; once they are allowed, it comes after the next daily', async () => {
+    const world = toReminderOffer({ prepare: blocked });
+    expect(world.state().sheet).toBeNull();
+    expect(world.save.reminders).toEqual(untouched);
+    expect(world.analytics.count('notif_prompt_shown')).toBe(0);
+    expect(world.reminders.enabledWith).toEqual([]);
+
+    // The next night, in the same session: nothing was shown, so the one follow-up is still to come.
+    allow(world);
+    world.clock.jump(MS_PER_DAY);
+    world.advance(60_000);
+    world.view.light();
+    world.sheet('daily_done');
+    world.answer('primary');
+    expect(world.sheet('reminder_prompt')).toEqual({
+      kind: 'reminder_prompt',
+      title: REMINDER.title,
+      body: REMINDER.body('best_effort'),
+      capability: 'best_effort',
+      defaultTime: '20:00',
+      note: REMINDER.note('best_effort'),
+      acceptLabel: REMINDER.accept('best_effort'),
+      declineLabel: REMINDER.decline,
+    });
+    expect(world.save.reminders).toEqual({ promptedAt: world.clock.now(), decision: null, lastNotifiedNight: null });
+    expect(world.analytics.of('notif_prompt_shown')).toEqual([{ dailies: 4, capability: 'best_effort' }]);
+
+    world.answer('primary', '07:30');
+    await world.settle();
+    expect(world.save.reminders.decision).toBe('accepted');
+    expect(world.save.settings.reminders).toEqual({ enabled: true, hour: 7, minute: 30 });
+  });
+
+  it('with the monthly question due, the question comes instead, and the offer waits for a later visit', () => {
+    const world = toReminderOffer({
+      seed: (save, nowMs) => {
+        withDailies(4)(save);
+        save.createdAt = nowMs - 40 * MS_PER_DAY;
+      },
+      prepare: blocked,
+    });
+    world.sheet('survey');
+    world.answer('primary', 'yes');
+    expect(world.save.reminders).toEqual(untouched);
+    expect(world.analytics.count('notif_prompt_shown')).toBe(0);
+
+    // Allowed in the browser's settings; the next night, in a new visit.
+    world.clock.jump(MS_PER_DAY);
+    const next = world.reload({ prepare: (fakes) => (fakes.reminders.allowed = 'default') });
+    next.view.light();
+    next.answer('primary');
+    expect(next.sheet('reminder_prompt').note).toBe(REMINDER.note('best_effort'));
+    expect(next.save.reminders.promptedAt).toBe(next.clock.now());
+    expect(next.analytics.of('notif_prompt_shown')).toEqual([{ dailies: 6, capability: 'best_effort' }]);
+  });
+
+  it("More keeps the switch, says that the browser's settings block them, and says otherwise what it always says", () => {
+    const world = createWorld({ seed: veteran, prepare: blocked });
+    world.dispatch({ type: 'tab', tab: 'more' });
+    expect(world.state().more.reminder).toEqual({ capability: 'best_effort', enabled: false, time: '20:00', note: REMINDER.settingsNoteBlocked });
+
+    // Allowed in the browser's settings: the note changes when the page comes back to the front.
+    allow(world);
+    world.app.pageHidden();
+    world.app.pageVisible();
+    expect(world.state().more.reminder?.note).toBe(REMINDER.settingsNote('best_effort'));
+
+    for (const means of ['best_effort', 'calendar', 'exact'] as const) {
+      for (const allowed of ['granted', 'denied', 'default', 'unsupported'] as const) {
+        if (means === 'best_effort' && allowed === 'denied') continue;
+        const other = createWorld({
+          seed: veteran,
+          prepare: (fakes) => {
+            fakes.reminders.means = means;
+            fakes.reminders.allowed = allowed;
+          },
+        });
+        expect(other.state().more.reminder?.note, `${means}, ${allowed}`).toBe(REMINDER.settingsNote(means));
+      }
+    }
+  });
+
+  it('the switch, turned on while they are blocked, says the browser did not allow notifications and records nothing', async () => {
+    const world = createWorld({ seed: withDailies(2), prepare: blocked });
+    world.dispatch({ type: 'tab', tab: 'more' });
+    world.dispatch({ type: 'reminder_toggle', on: true });
+    await world.settle();
+    expect(world.state().toast?.text).toBe(TOASTS.reminderDenied);
+    expect(world.state().more.reminder).toEqual({ capability: 'best_effort', enabled: false, time: '20:00', note: REMINDER.settingsNoteBlocked });
+    expect(world.save.reminders).toEqual(untouched);
+    expect(world.save.settings.reminders).toEqual({ enabled: false, hour: 20, minute: 0 });
+    expect(world.analytics.count('settings_change')).toBe(0);
+    expect(world.analytics.count('notif_prompt_declined')).toBe(0);
+
+    // Nothing was spent: once they are allowed, the offer comes after tonight's daily.
+    allow(world);
+    world.dispatch({ type: 'tab', tab: 'tonight' });
+    world.view.light();
+    world.answer('primary');
+    expect(world.sheet('reminder_prompt').capability).toBe('best_effort');
   });
 });
 

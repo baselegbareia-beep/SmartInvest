@@ -296,6 +296,13 @@ export const REMINDER = {
     }
     return "One reminder a day at most, at the time you choose, never after tonight's puzzle is lit.";
   },
+  /**
+   * More's note in place of settingsNote while the browser blocks notifications for the game
+   * (notificationsBlocked in src/meta/reminderPolicy.ts): it shows no dialog then, so only its
+   * settings can allow them.
+   */
+  settingsNoteBlocked:
+    "Notifications are blocked for this game in your browser's settings, so no reminder can be sent. Once they are allowed there, the switch can turn one on.",
   calendarFilename: 'keepers-light-reminder.ics',
 };
 

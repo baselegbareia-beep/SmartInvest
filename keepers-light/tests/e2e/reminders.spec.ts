@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 import type { Sheet } from '../../src/app/state';
-import { REMINDER } from '../../src/content/strings';
+import { REMINDER, TOASTS } from '../../src/content/strings';
 import { ADDRESS } from './helpers/addresses';
 import { expect, test } from './helpers/fixtures';
 import {
@@ -12,18 +12,30 @@ import {
   passFirstNight,
   pinNight,
   reload,
+  save,
   setDayOffset,
   settled,
   sheet,
   sheetShown,
   solveQuietly,
+  toastShown,
 } from './helpers/game';
 
 /**
- * The reminder offer (DESIGN.md section 7): once, after the third lit night, in the words of what
+ * The reminder offer (DESIGN.md section 8): once, after the third lit night, in the words of what
  * this browser can really do. A browser tab without periodic background sync can only be handed
- * a calendar entry. The sandboxed preview offers no reminder at all.
+ * a calendar entry. Where the browser could wake the game's worker but blocks notifications, the
+ * offer waits, unmade, until they are allowed. The sandboxed preview offers no reminder at all.
  */
+
+declare global {
+  interface Window {
+    /** Put there by `blockNotifications`: what Notification.permission says. The test lifts the block by changing it. */
+    __e2eNotificationPermission?: NotificationPermission;
+    /** Put there by `blockNotifications`: calls of Notification.requestPermission, which a browser dialog needs. */
+    __e2ePermissionRequests?: number;
+  }
+}
 
 test.beforeEach(async ({ context }) => {
   await pinNight(context, 1);
@@ -86,6 +98,77 @@ test('accepting the offer hands over a calendar file whose link is marked notifi
   const link = /https?:\/\/[^\s\\]+/.exec(text.replace(/\r\n[ \t]/g, ''))?.[0];
   expect(link).toBeDefined();
   expect(new URL(link!).searchParams.get('source')).toBe('notification');
+});
+
+/**
+ * The browser of an installed Chromium app whose notifications are blocked for the game: Periodic
+ * Background Sync is granted, so the browser can wake the game's worker (reminders are
+ * `best_effort`; a tab is refused it), and Notification.permission is 'denied'. This suite's
+ * Chromium (the headless shell) already answers 'denied' to a page that has asked nothing, and its
+ * new headless mode 'default', so the answer is set here rather than left to the browser.
+ */
+async function blockNotifications(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    const granted = { state: 'granted', addEventListener: () => undefined } as unknown as PermissionStatus;
+    const query = navigator.permissions.query.bind(navigator.permissions);
+    navigator.permissions.query = (descriptor) => ((descriptor.name as string) === 'periodic-background-sync' ? Promise.resolve(granted) : query(descriptor));
+    // Not in the DOM typings: Chromium's PeriodicSyncManager.
+    const manager = (window as unknown as { PeriodicSyncManager?: { prototype: { register(): Promise<void>; unregister(): Promise<void> } } })
+      .PeriodicSyncManager;
+    if (manager) {
+      manager.prototype.register = () => Promise.resolve();
+      manager.prototype.unregister = () => Promise.resolve();
+    }
+    window.__e2eNotificationPermission = 'denied';
+    window.__e2ePermissionRequests = 0;
+    Object.defineProperty(Notification, 'permission', { configurable: true, get: () => window.__e2eNotificationPermission });
+    Notification.requestPermission = () => {
+      window.__e2ePermissionRequests = (window.__e2ePermissionRequests ?? 0) + 1;
+      return Promise.resolve(window.__e2eNotificationPermission ?? 'denied');
+    };
+  });
+}
+
+test('while the browser blocks notifications the offer waits unmade, More says why, and it comes once they are allowed', async ({ page, context }) => {
+  await blockNotifications(context);
+  await openGame(page);
+  await passFirstNight(page);
+  expect(await page.evaluate(() => [window.__kl!.state().more.reminder?.capability, Notification.permission])).toEqual(['best_effort', 'denied']);
+
+  for (const night of [1, 2, 3]) expect(await lightNight(page, night)).toBeNull();
+  expect((await save(page)).reminders).toEqual({ promptedAt: null, decision: null, lastNotifiedNight: null });
+  expect(await eventsNamed(page, 'notif_prompt_shown')).toEqual([]);
+
+  // More keeps the switch and says why it cannot be on.
+  await openTab(page, 'more');
+  const reminders = page.locator('section[aria-labelledby="kl-more-reminders"]');
+  const toggle = reminders.locator('[role="switch"][data-key="reminder"]');
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await expect(reminders.locator('.card__note')).toHaveText(REMINDER.settingsNoteBlocked);
+
+  // Switched on all the same: no dialog, the refusal is told, and nothing is recorded.
+  await toggle.click();
+  await toastShown(page, TOASTS.reminderDenied);
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  expect(await page.evaluate(() => window.__e2ePermissionRequests)).toBe(0);
+  const after = await save(page);
+  expect(after.reminders).toEqual({ promptedAt: null, decision: null, lastNotifiedNight: null });
+  expect(after.settings.reminders.enabled).toBe(false);
+
+  // The player allows notifications for the game in the browser's settings.
+  await page.evaluate(() => {
+    window.__e2eNotificationPermission = 'default';
+  });
+  await openTab(page, 'tonight');
+  expect(await lightNight(page, 4)).toBe('reminder_prompt');
+  await sheetShown(page, 'reminder_prompt');
+  const offer = await sheet(page);
+  if (offer?.kind !== 'reminder_prompt') throw new Error('not the reminder offer');
+  expect([offer.capability, offer.body, offer.note]).toEqual(['best_effort', REMINDER.body('best_effort'), REMINDER.note('best_effort')]);
+  await expect(page.locator('.sheet-layer:not(.is-leaving)[data-sheet="reminder_prompt"]')).toContainText(REMINDER.note('best_effort'));
+  expect((await eventsNamed(page, 'notif_prompt_shown')).map((event) => event.props)).toEqual([{ dailies: 4, capability: 'best_effort' }]);
+  expect((await save(page)).reminders.promptedAt).not.toBeNull();
 });
 
 test('the sandboxed preview build never speaks of reminders', async ({ page }) => {
