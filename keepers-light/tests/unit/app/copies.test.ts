@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { GAME } from '../../../src/config/game';
-import { TOASTS } from '../../../src/content/strings';
+import { GAME, MS_PER_DAY } from '../../../src/config/game';
+import { REMINDER, TOASTS } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
 import { readEventLog } from '../../../src/services/analytics/core';
-import { createWorld, memoryStore, TONIGHT, veteran, type World } from './helpers';
+import { createWorld, memoryStore, TONIGHT, veteran, withDailies, type World, type WorldOptions } from './helpers';
 
 /**
  * Two copies of the game on one device (two tabs, or a tab and the installed app) share one stored
@@ -360,5 +360,217 @@ describe('a copy left open while another copy erased the progress', () => {
     b.app.pageHidden();
     expect(b.analytics.log[b.analytics.log.length - 1]).toBe('flush');
     expect(readEventLog(b.store).map((event) => event.name)).toEqual(['load_time', 'session_start', 'level_start', 'level_abandon', 'session_end']);
+  });
+});
+
+// fixcheck-remind-1: a copy that another copy had saved over wrote its own, older reminder state
+// into the worker's copy whenever the browser's permission changed (and when a board was lit
+// there), so the worker reminded the player of a night already lit, or fell silent while the
+// stored save had the reminder on; its reminder controls called the browser as well.
+describe('a copy that another copy has saved over leaves the reminder alone', () => {
+  /** What the worker was last told by B: the reminder on at 06:30, and tonight lit. */
+  const FROM_B = { enabled: true, hour: 6, minute: 30, lastCompletedNight: TONIGHT };
+
+  /**
+   * Copy A is opened with `options`. Copy B, opened after it on the same storage, lights tonight's
+   * puzzle, switches the reminder on at 06:30 and is put away. A is told that the stored save
+   * changed: it is stale, its notice is on screen, and it still holds its own older picture:
+   * tonight unlit, and the reminder as A had it.
+   */
+  async function behindB(options: WorldOptions = {}): Promise<{ a: World; b: World }> {
+    const a = createWorld({ seed: veteran, ...options });
+    // A's first save is written, so B opens on the same player.
+    a.advance(1000);
+    const b = a.twin();
+    b.view.light();
+    b.answer('primary');
+    b.dispatch({ type: 'reminder_toggle', on: true });
+    await b.settle();
+    b.dispatch({ type: 'reminder_time', time: '06:30' });
+    b.app.pageHidden();
+    expect(b.reminders.synced[b.reminders.synced.length - 1]).toEqual(FROM_B);
+    expect(stored(b).settings.reminders).toEqual({ enabled: true, hour: 6, minute: 30 });
+
+    a.app.storageChanged(GAME.storage.save);
+    expect(a.saves.isStale()).toBe(true);
+    expect(a.state().toast).toMatchObject(STALE_TOAST);
+    return { a, b };
+  }
+
+  it('hears a change of the browser\'s permission: More follows it, and nothing is synced', async () => {
+    const { a } = await behindB();
+    a.dispatch({ type: 'tab', tab: 'more' });
+    const synced = a.reminders.synced.length;
+
+    a.reminders.allowed = 'denied';
+    a.reminders.change();
+    expect(a.state().more.reminder).toEqual({ capability: 'best_effort', enabled: false, time: '20:00', note: REMINDER.settingsNoteBlocked });
+    a.reminders.allowed = 'granted';
+    a.reminders.change();
+    expect(a.state().more.reminder).toEqual({ capability: 'best_effort', enabled: false, time: '20:00', note: REMINDER.settingsNote('best_effort') });
+    // The worker keeps what B told it: on at 06:30, tonight lit.
+    expect(a.reminders.synced.slice(synced)).toEqual([]);
+
+    // A copy that is not behind (a third one, opened now) hears the same change and syncs the stored save.
+    const c = a.twin({ prepare: (fakes) => (fakes.reminders.allowed = 'granted') });
+    const before = c.reminders.synced.length;
+    c.reminders.change();
+    expect(c.reminders.synced.slice(before)).toEqual([FROM_B]);
+  });
+
+  it('syncs nothing when a board is lit in it', async () => {
+    const { a } = await behindB();
+    const synced = a.reminders.synced.length;
+    a.view.light();
+    a.sheet('daily_done');
+    a.answer('primary');
+    expect(a.reminders.synced.slice(synced)).toEqual([]);
+    expect(stored(a).daily.results[String(TONIGHT)]).toMatchObject({ night: TONIGHT });
+    expect(stored(a).settings.reminders).toEqual({ enabled: true, hour: 6, minute: 30 });
+  });
+
+  /**
+   * Put the notice away, do `act` in A, and find that nothing happened: no call that would reach
+   * the browser or the worker, no file, nothing in the save, no event; and the notice is back.
+   */
+  async function changesNothing(a: World, act: () => void): Promise<void> {
+    a.dispatch({ type: 'tab', tab: 'more' });
+    a.dispatch({ type: 'toast_dismiss' });
+    expect(a.state().toast).toBeNull();
+    const save = JSON.stringify(a.save);
+    const asked = { enabled: a.reminders.enabledWith.length, disabled: a.reminders.disabled, files: a.reminders.files.length, synced: a.reminders.synced.length };
+    const events = a.analytics.events.length;
+    const downloads = a.port.downloads.length;
+    const more = a.state().more.reminder;
+
+    act();
+    await a.settle();
+    expect({ enabled: a.reminders.enabledWith.length, disabled: a.reminders.disabled, files: a.reminders.files.length, synced: a.reminders.synced.length }).toEqual(asked);
+    expect(a.port.downloads).toHaveLength(downloads);
+    expect(JSON.stringify(a.save)).toBe(save);
+    expect(a.analytics.events.slice(events)).toEqual([]);
+    expect(a.state().more.reminder).toEqual(more);
+    expect(a.state().toast).toMatchObject(STALE_TOAST);
+  }
+
+  it('its switch, turned on, changes nothing and brings the notice back', async () => {
+    const { a } = await behindB();
+    await changesNothing(a, () => a.dispatch({ type: 'reminder_toggle', on: true }));
+  });
+
+  it('its switch, turned off where the reminder is on, changes nothing and brings the notice back', async () => {
+    const { a } = await behindB({
+      seed: (save) => {
+        veteran(save);
+        save.settings.reminders = { enabled: true, hour: 7, minute: 15 };
+      },
+      prepare: (fakes) => (fakes.reminders.allowed = 'granted'),
+    });
+    expect(a.state().more.reminder).toMatchObject({ enabled: true, time: '07:15' });
+    await changesNothing(a, () => a.dispatch({ type: 'reminder_toggle', on: false }));
+    expect(a.save.settings.reminders).toEqual({ enabled: true, hour: 7, minute: 15 });
+  });
+
+  it('its calendar button changes nothing, saves no file and brings the notice back', async () => {
+    const { a } = await behindB({ prepare: (fakes) => (fakes.reminders.means = 'calendar') });
+    expect(a.state().more.reminder).toMatchObject({ capability: 'calendar' });
+    await changesNothing(a, () => a.dispatch({ type: 'reminder_calendar' }));
+  });
+
+  it('its time changes nothing and brings the notice back', async () => {
+    const { a } = await behindB();
+    await changesNothing(a, () => a.dispatch({ type: 'reminder_time', time: '05:45' }));
+    expect(a.state().more.reminder).toMatchObject({ time: '20:00' });
+  });
+
+  it('an offer that was on screen when the other copy saved: "Remind me" changes nothing and brings the notice back', async () => {
+    const a = createWorld({ seed: withDailies(2) });
+    a.view.light();
+    a.answer('primary');
+    a.sheet('reminder_prompt');
+    const b = a.twin();
+    b.dispatch({ type: 'setting', key: 'sound', on: false });
+    b.app.pageHidden();
+    a.app.storageChanged(GAME.storage.save);
+    expect(a.saves.isStale()).toBe(true);
+    a.dispatch({ type: 'toast_dismiss' });
+    expect(a.state().toast).toBeNull();
+    const events = a.analytics.events.length;
+    const settings = { ...a.save.settings.reminders };
+
+    a.answer('primary', '07:30');
+    await a.settle();
+    expect(a.state().sheet).toBeNull();
+    expect(a.reminders.enabledWith).toEqual([]);
+    expect(a.save.settings.reminders).toEqual(settings);
+    expect(a.save.reminders.decision).toBeNull();
+    expect(a.analytics.events.slice(events)).toEqual([]);
+    expect(a.state().toast).toMatchObject(STALE_TOAST);
+  });
+
+  describe('asks no follow-up after "Done for today", since no answer given there could be kept', () => {
+    /** Copy A is opened with `seed`; copy B, opened after it, takes one step and is put away, so A is stale. */
+    function staleWith(seed: WorldOptions['seed'], prepare?: WorldOptions['prepare']): World {
+      const a = createWorld({ seed, prepare });
+      a.advance(1000);
+      const b = a.twin();
+      b.view.step(0);
+      b.app.pageHidden();
+      a.app.storageChanged(GAME.storage.save);
+      expect(a.saves.isStale()).toBe(true);
+      return a;
+    }
+    const monthOld = (save: SaveData, nowMs: number): void => {
+      withDailies(5)(save);
+      save.createdAt = nowMs - 40 * MS_PER_DAY;
+    };
+    const noReminders: WorldOptions['prepare'] = (fakes) => (fakes.reminders.means = 'none');
+
+    it('no reminder offer after the third daily, where it would be due', () => {
+      // In a copy that is not behind, the same night brings the offer.
+      const current = createWorld({ seed: withDailies(2) });
+      current.view.light();
+      current.answer('primary');
+      expect(current.sheet('reminder_prompt').capability).toBe('best_effort');
+
+      const a = staleWith(withDailies(2));
+      a.view.light();
+      a.answer('primary');
+      expect(a.state().sheet).toBeNull();
+      expect(a.analytics.count('notif_prompt_shown')).toBe(0);
+      expect(a.save.reminders).toEqual({ promptedAt: null, decision: null, lastNotifiedNight: null });
+      expect(stored(a).reminders.promptedAt).toBeNull();
+    });
+
+    it('no monthly question where it is due', () => {
+      const current = createWorld({ seed: monthOld, prepare: noReminders });
+      current.view.light();
+      current.answer('primary');
+      current.sheet('survey');
+
+      const a = staleWith(monthOld, noReminders);
+      a.view.light();
+      a.answer('primary');
+      expect(a.state().sheet).toBeNull();
+      expect(a.analytics.count('wellbeing_survey')).toBe(0);
+      expect(a.save.wellbeing.lastSurveyAt).toBeNull();
+    });
+  });
+
+  it('erasing the progress there makes it current again: it syncs the new player, and syncs again after that', async () => {
+    const { a } = await behindB();
+    a.dispatch({ type: 'tab', tab: 'more' });
+    const synced = a.reminders.synced.length;
+    a.reminders.change();
+    expect(a.reminders.synced.slice(synced)).toEqual([]);
+
+    a.dispatch({ type: 'erase_progress' });
+    expect(a.saves.isStale()).toBe(false);
+    // The erase keeps this copy's settings (the reminder off here) and knows of no night lit.
+    expect(a.reminders.synced.slice(synced)).toEqual([{ enabled: false, hour: 20, minute: 0, lastCompletedNight: null }]);
+
+    a.reminders.allowed = 'granted';
+    a.reminders.change();
+    expect(a.reminders.synced.slice(synced)).toHaveLength(2);
   });
 });

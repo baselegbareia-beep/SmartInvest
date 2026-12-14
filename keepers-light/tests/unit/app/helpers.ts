@@ -1042,6 +1042,31 @@ export function veteran(save: SaveData): void {
   save.ftue.boardsDone = 3;
 }
 
+/** A veteran with `count` dailies lit on the nights just before tonight, and a streak of as many. */
+export function withDailies(count: number): (save: SaveData) => void {
+  return (save) => {
+    veteran(save);
+    for (let i = count; i >= 1; i--) {
+      const night = TONIGHT - i;
+      save.daily.results[String(night)] = {
+        night,
+        stars: i === 1 ? 2 : 3,
+        attempts: i === 1 ? 3 : 1,
+        undos: 0,
+        hints: 0,
+        timeMs: 9000,
+        lanterns: 2,
+        cells: 6,
+        completedAt: nightStartMs(night) + 5000,
+      };
+    }
+    save.chapter.pages = count;
+    save.chapter.houses = count;
+    save.chapter.read = [0];
+    save.streak = { current: count, best: count, lastNight: TONIGHT - 1, freezes: 2, broken: null };
+  };
+}
+
 export function createWorld(options: WorldOptions = {}): World {
   const store = options.store ?? memoryStore();
   const pageMs = options.pageMs ?? 0;

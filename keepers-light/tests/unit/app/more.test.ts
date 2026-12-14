@@ -2,33 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { ISLAND, JOURNAL, MORE, PROLOGUE_SHEET, REMINDER, TOASTS } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
-import { nightStartMs } from '../../../src/meta/calendar';
-import { createWorld, memoryStore, playFirstNight, TONIGHT, veteran, type Fakes, type World, type WorldOptions } from './helpers';
-
-/** `count` dailies lit on the nights before tonight. */
-function withDailies(count: number): (save: SaveData) => void {
-  return (save) => {
-    veteran(save);
-    for (let i = count; i >= 1; i--) {
-      const night = TONIGHT - i;
-      save.daily.results[String(night)] = {
-        night,
-        stars: i === 1 ? 2 : 3,
-        attempts: i === 1 ? 3 : 1,
-        undos: 0,
-        hints: 0,
-        timeMs: 9000,
-        lanterns: 2,
-        cells: 6,
-        completedAt: nightStartMs(night) + 5000,
-      };
-    }
-    save.chapter.pages = count;
-    save.chapter.houses = count;
-    save.chapter.read = [0];
-    save.streak = { current: count, best: count, lastNight: TONIGHT - 1, freezes: 2, broken: null };
-  };
-}
+import { createWorld, memoryStore, playFirstNight, TONIGHT, veteran, withDailies, type Fakes, type World, type WorldOptions } from './helpers';
 
 /** Light tonight's puzzle and answer "Done for today": the reminder offer follows when it is due. */
 function toReminderOffer(options: WorldOptions = {}): World {

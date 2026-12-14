@@ -1193,10 +1193,11 @@ export function createApp(deps: AppDeps): App {
   /**
    * At most one follow-up in a session: the reminder offer if it is due, else the monthly question.
    * The browser's permission is read now, at every follow-up: an offer held back while it blocked
-   * notifications comes after a later daily, once they are allowed again.
+   * notifications comes after a later daily, once they are allowed again. A stale copy asks
+   * neither (DESIGN section 6): no answer given there could be kept.
    */
   function followUp(): void {
-    if (session.followUpShown) return;
+    if (session.followUpShown || saves.isStale()) return;
     if (shouldOfferReminder(save, tunables.reminders, reminders.capability(), reminders.permission())) {
       session.followUpShown = true;
       openReminderOffer();
@@ -2098,9 +2099,28 @@ export function createApp(deps: AppDeps): App {
 
   // --- Reminders ---------------------------------------------------------------------------------------
 
+  /**
+   * Hand the worker this copy's reminder setting and last lit night. A stale copy hands it nothing,
+   * whoever asks (DESIGN section 8, Two copies): its picture is older than the stored save, and
+   * would tell the worker that a night lit in the other copy is not lit, or that a reminder
+   * switched on there is off. erase() makes a copy current again before its own sync.
+   */
   function syncReminders(): void {
+    if (saves.isStale()) return;
     const { enabled, hour, minute } = save.settings.reminders;
     reminders.sync({ enabled, hour, minute, lastCompletedNight: lastLitNight(save) });
+  }
+
+  /**
+   * A stale copy leaves the reminder alone: the save that counts is the other copy's, so its
+   * switch, calendar entry and time change nothing (no call to the browser, no download, nothing
+   * in the save, no event) and bring the notice back, as a board lit there does. True where the
+   * reminder may be changed.
+   */
+  function mayChangeReminder(): boolean {
+    if (!saves.isStale()) return true;
+    tellStale();
+    return false;
   }
 
   function openReminderOffer(): void {
@@ -2129,6 +2149,8 @@ export function createApp(deps: AppDeps): App {
   }
 
   function switchRemindersOn(time: { hour: number; minute: number }, fromOffer: boolean): void {
+    // Also the offer's own button, for an offer that was on screen when another copy saved.
+    if (!mayChangeReminder()) return;
     const capability = reminders.capability();
     let fileSaved = true;
     if (capability === 'calendar') {
@@ -2156,7 +2178,7 @@ export function createApp(deps: AppDeps): App {
   }
 
   function switchRemindersOff(): void {
-    if (!save.settings.reminders.enabled) return;
+    if (!mayChangeReminder() || !save.settings.reminders.enabled) return;
     saves.update((s) => {
       s.settings.reminders.enabled = false;
     });
@@ -2172,7 +2194,8 @@ export function createApp(deps: AppDeps): App {
    * page is open: allowed or blocked in its settings (the page need not be hidden for that), or
    * the game was installed; or the browser's first answer granted the wake-up. More shows it at
    * once, and a reminder that is on registers its wake-up again now that it can (sync() does so
-   * only while the wake-up is granted and notifications are allowed).
+   * only while the wake-up is granted and notifications are allowed). Every open copy hears it: a
+   * stale one shows it in More too, and syncs nothing (syncReminders).
    */
   function remindersChanged(): void {
     if (destroyed) return;
@@ -2182,6 +2205,7 @@ export function createApp(deps: AppDeps): App {
   }
 
   function setReminderTime(text: string): void {
+    if (!mayChangeReminder()) return;
     const time = parseTime(text);
     const current = save.settings.reminders;
     if (!time || (time.hour === current.hour && time.minute === current.minute)) return;
