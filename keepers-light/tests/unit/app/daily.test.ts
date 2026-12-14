@@ -554,11 +554,12 @@ describe('a new night', () => {
     expect(world.save.daily.progress).toBeNull();
   });
 
-  it('a puzzle finished just after midnight is last night\'s, though the minute\'s check has not run yet', () => {
-    const world = start(regular(2), { nowMs: nightStartMs(TONIGHT + 1) - 30_000 });
+  it('a puzzle finished just after midnight is last night\'s, though no tick has looked at the clock since', () => {
+    const world = start(regular(2), { nowMs: nightStartMs(TONIGHT + 1) - 30_100 });
     world.view.play([0, 3]);
-    // Midnight passes 30 seconds later; the night is next looked at 60 seconds after the page opened.
-    world.advance(45_000);
+    // Midnight passes 30.1 s later, between the ticks at 30 s and 30.25 s: the last tile is covered
+    // 50 ms after it, before the next tick has compared the night.
+    world.advance(30_150);
     expect(world.state().header.subtitle).toBe(`Night ${TONIGHT} · Friday`);
     world.view.play([4, 5, 2]);
     world.view.celebrate();
@@ -581,6 +582,121 @@ describe('a new night', () => {
     expect(world.state().toast).toBeNull();
     expect(world.analytics.count('streak_freeze_used')).toBe(0);
     expect(world.save.streak).toMatchObject({ current: 3, lastNight: TONIGHT, freezes: 2 });
+  });
+
+  /**
+   * Review finding fixcheck-polish-3: the late sheet says that its night counts for itself and
+   * that tonight's puzzle is waiting. The done sheet's closing line is composed again on every
+   * tick (refreshClosing); the late sheet's must be left as it is.
+   */
+  it('the late sheet keeps its own closing line as the ticks and the minutes pass', () => {
+    const world = start(regular(2), { nowMs: nightStartMs(TONIGHT + 1) - 30_000 });
+    world.view.play([0, 3]);
+    world.advance(45_000);
+    world.view.play([4, 5, 2]);
+    world.view.celebrate();
+    const late = DAILY_DONE.lateClosing(TONIGHT);
+    expect(world.sheet('daily_done').closing).toBe(late);
+    world.advance(250);
+    expect(world.sheet('daily_done').closing).toBe(late);
+    world.advance(61_000);
+    expect(world.sheet('daily_done').closing).toBe(late);
+    expect(world.sheet('daily_done').doneLabel).toBe('On to tonight');
+  });
+});
+
+/**
+ * Review finding fixcheck-polish-1: the night was looked at once a minute, and closing a sheet
+ * looked again only when such a look had fallen while it was open. A done sheet closed in the
+ * first minute after 00:00 UTC left the old night's lit board on the table, under a note that
+ * said the next puzzle was ready, for up to a minute, and so did a page with no sheet open. The
+ * night is compared on every tick, and whatever held it back brings it the moment it ends.
+ */
+describe('the new night comes when the night turns', () => {
+  /** Ticks come every 250 ms from the page's start. */
+  const TICK = 250;
+
+  /** The Tonight tab shows night TONIGHT + 1's own board, with the short toast. */
+  function newNightOnTable(world: World, entrance: 'next' | 'restore' = 'next'): void {
+    const state = world.state();
+    expect(state.sheet).toBeNull();
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT + 1}`);
+    expect(world.view.board).toMatchObject({ entrance, review: false });
+    expect(state.header.subtitle).toBe(`Night ${TONIGHT + 1} · Saturday`);
+    expect(state.play.done).toBeNull();
+    expect(state.toast?.text).toBe(TOASTS.newNight);
+  }
+
+  for (const past of [1_000, 5_000, 30_000, 39_000]) {
+    it(`a board lit at 23:59:40 whose sheet is answered ${past / 1000} s past midnight: the new night's board at once`, () => {
+      const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 20_000 });
+      world.view.light();
+      world.advance(20_000 + past);
+      // The sheet already says the next puzzle is ready; the lit board waits under it.
+      expect(world.sheet('daily_done').closing).toBe(DAILY_DONE.closingReady(TONIGHT));
+      expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
+
+      world.answer('primary');
+      newNightOnTable(world);
+    });
+  }
+
+  it('however the sheet is closed', () => {
+    const closed = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 20_000 });
+    closed.view.light();
+    closed.advance(25_000);
+    closed.answer('dismiss');
+    newNightOnTable(closed);
+
+    const toWatch = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 20_000 });
+    toWatch.view.light();
+    toWatch.advance(25_000);
+    toWatch.answer('tertiary');
+    expect(toWatch.state().tab).toBe('watch');
+    // The lit board was put away as the sheet closed; the tab brings the new night's.
+    toWatch.dispatch({ type: 'tab', tab: 'tonight' });
+    newNightOnTable(toWatch, 'restore');
+  });
+
+  it("with no sheet open, the new night's board comes within one tick after 00:00 UTC", () => {
+    for (const lit of [false, true]) {
+      // Midnight falls 100 ms after a tick: the next tick comes 150 ms past 00:00 UTC.
+      const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 10_100 });
+      if (lit) {
+        world.view.light();
+        world.answer('primary');
+        expect(world.state().play.done?.nextAtMs).toBe(nightStartMs(TONIGHT + 1));
+      }
+      world.advance(10_099);
+      expect(world.view.board.run.level.id, `lit ${lit}`).toBe(`daily-${TONIGHT}`);
+      expect(world.state().header.subtitle).toBe(`Night ${TONIGHT} · Friday`);
+      world.advance(TICK);
+      newNightOnTable(world);
+    }
+  });
+
+  it('a line in progress at midnight is kept, with one "kept" toast however long the page stays open', () => {
+    const world = start(regular(2), { nowMs: nightStartMs(TONIGHT + 1) - 10_100 });
+    world.view.play([0, 3]);
+    world.advance(10_099 + TICK);
+    expect(world.state().toast?.text).toBe(TOASTS.newNightKept);
+    expect(world.state().header.subtitle).toBe(`Night ${TONIGHT} · last night's puzzle`);
+    const keptToasts = (): number =>
+      new Set(world.states.flatMap((state) => (state.toast?.text === TOASTS.newNightKept ? [state.toast.id] : []))).size;
+
+    world.advance(5 * 60_000);
+    expect(world.view.loaded()).toEqual([`daily-${TONIGHT}`]);
+    expect(world.view.run.line.path).toEqual([1, 0, 3]);
+    expect(keptToasts()).toBe(1);
+
+    world.view.play([4, 5, 2]);
+    world.view.celebrate();
+    expect(world.sheet('daily_done').closing).toBe(DAILY_DONE.lateClosing(TONIGHT));
+    world.answer('primary');
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT + 1}`);
+    expect(world.save.daily.results[String(TONIGHT)]).toBeDefined();
+    expect(keptToasts()).toBe(1);
+    expect(world.analytics.count('level_abandon')).toBe(0);
   });
 });
 

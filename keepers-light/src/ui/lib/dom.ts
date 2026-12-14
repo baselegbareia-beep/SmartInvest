@@ -42,14 +42,38 @@ export function trapTab(container: HTMLElement, event: KeyboardEvent): boolean {
   return false;
 }
 
+/** The parts of a text field that fitting it to its text reads and writes. */
+export type FitField = Pick<HTMLTextAreaElement, 'style' | 'scrollHeight' | 'offsetHeight' | 'clientHeight'>;
+
 /**
  * Makes a text field exactly as tall as its text, so that all of it shows and nothing scrolls
  * inside it. To be called again whenever the text or the field's width may have changed.
  */
-export function fitToText(field: HTMLTextAreaElement): void {
+function fitToText(field: FitField): void {
   field.style.height = 'auto';
   // scrollHeight leaves out the border, which the height of a border-box field includes.
   field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+}
+
+/**
+ * Fits `field` to its text (fitToText) and leaves `scroller`, the element it scrolls in, scrolled
+ * where it was. Fitting makes the field short for a moment, and the scroller with it, which pulls
+ * a scroller the player had scrolled down back up; a field that comes out as tall as it was leaves
+ * the scroller exactly where it was. Fitting at every draw, rather than only when the text or the
+ * width changed, also follows a font that arrives after the first draw (narrower or wider).
+ */
+export function fitInPlace(field: FitField, scroller: Pick<HTMLElement, 'scrollTop'> | null): void {
+  const top = scroller === null ? 0 : scroller.scrollTop;
+  fitToText(field);
+  if (scroller !== null && scroller.scrollTop !== top) scroller.scrollTop = top;
+}
+
+/**
+ * Whether the start of an element whose top edge is at `top` shows in a scrolling view from
+ * `viewTop` to `viewBottom`, the first `padding` px of which a toast lies over (CSS px, as drawn).
+ */
+export function startShows(top: number, viewTop: number, viewBottom: number, padding: number): boolean {
+  return top >= viewTop + padding - 0.5 && top < viewBottom;
 }
 
 export interface HalfVisibleWatcher {

@@ -270,14 +270,19 @@ of tonight's puzzle and when the next arrives; while the sheet is open that time
 by minute, in step with the note under tonight's lit board. Left open past 00:00 UTC, the sheet
 does not start counting down to the night after: its closing line becomes "That was the whole of
 night N's puzzle. The next one is ready." and the note under the lit board says "The next puzzle
-is ready"; neither ever shows 24 hours, and closing the sheet brings the new night's board.
+is ready"; neither ever shows 24 hours, and closing the sheet, however it is closed, brings the
+new night's board at once.
 Reopening the Tonight tab shows the lit board and that same note.
 
 After **Done for today** at most ONE follow-up may appear per session, in this order of priority:
 the reminder offer (section 8) if eligible, else the monthly wellbeing question if due.
 
-A night that rolls over while a line is in progress may still be finished and counts for its own
-night; an untouched or finished board is replaced by the new night with a short toast.
+The game compares the night with the clock on every tick, four times a second, so a new night is
+noticed within a moment of 00:00 UTC. A night that rolls over while a line is in progress may still
+be finished and counts for its own night; an untouched or finished board is replaced by the new
+night at once, with a short toast. An open sheet, or tonight's board while its celebration runs,
+holds the change back: the new night's board comes the moment the last sheet closes, however it is
+closed, and otherwise as soon as the celebration is over.
 A lesson belongs to no night: a new night that begins while one is on screen leaves it there with
 the same short toast, and the puzzle that follows it is the one of the night it then is.
 The night is read from the clock at the moment a daily is completed, so a puzzle finished just
@@ -301,9 +306,9 @@ Watch island says "Light this island and your streak carries on." before its fir
 caption the board has to show takes its place, and it is not shown once the streak is mended or
 started fresh. If the next island cannot be prepared, the error is reported (`error`, where
 `levels.watch`) and nothing is lost: a board on the table stays, with the toast "The next island
-could not be prepared. Please try once more.", and its button asks again; a skip counts only once
-the next island has arrived. With no board on the table the tab says "This island could not be
-prepared." and offers **Try once more**.
+could not be prepared. Please try once more.", and its button asks again; a skip counts, and is
+reported (`level_abandon`, reason `skipped`), only once the next island has arrived. With no board
+on the table the tab says "This island could not be prepared." and offers **Try once more**.
 A friend's island that cannot be prepared goes back to where it was before it was opened: waiting
 in Night Watch. Its link counts as unread again, so following the same link asks again, and
 whatever offered it offers it again. On the Night Watch tab a board already on the table comes
@@ -323,10 +328,14 @@ address until that sheet is answered, so a reload shows it again. Accepting it p
 the friend played on the Night Watch tab and keeps it in the save (`save.watch.challenge`: the
 code and the line so far) until it is lit or left. While it is kept, a reload opens the game on
 Tonight as always and the Night Watch tab holds the friend's island with its line and without the
-intro. Its controls are Undo, Restart, Hint and **Back to your own watch**, which forgets the
-challenge and shows the player's own board with its own line. Lighting it opens a sheet of its own
-(stars, tries) with **Send your result back**, **Done** and **Go on to Night Watch**. A new link
-replaces a kept island only once its own intro is accepted. A kept code that no longer decodes is
+intro. Its controls are Undo, Restart, Hint and **Back to your own watch**, which shows the
+player's own board with its own line and forgets the challenge once that board has arrived; if it
+cannot be prepared, the friend's island stays on the table, still kept, with the toast "The next
+island could not be prepared. Please try once more." While the watch is closed (`afterDaily`), the
+challenge is forgotten at once and the tab shows the locked view. Lighting it opens a sheet of its
+own (stars, tries) with **Send your result back**, **Done** and **Go on to Night Watch**. A new link
+replaces a kept island only once its own intro is accepted and its island has arrived; if that
+island cannot be prepared, the kept island stays as it was. A kept code that no longer decodes is
 dropped without a word. None of this touches the player's own Night Watch. A brand-new player gets
 the first-night boards first.
 A link followed while the game is open is read at once. On the Night Watch tab, with no sheet open
@@ -364,8 +373,13 @@ session suggests a break. The stats screen shows play time today and in total.
 solves it. (A board that was only shown has not been started: both play tabs always hold a board,
 so "shown" would count boards the player never meant to play.)
 `level_complete`: on the last tile. `level_abandon`: a started, unfinished level is skipped, replaced
-by a new night, left by **Back to your own watch** on a friend's island (reason `left`), or left
-when the session ends (once per level per session). `restart`: Restart
+by a new night, left by **Back to your own watch** or replaced by another friend's island (reason
+`left`), or left when the session ends (once per level per session). A Night Watch board that is
+skipped and a friend's island that is left or replaced are reported only once the board that takes
+its place has arrived; if that board cannot be prepared, nothing is reported and the board stays in
+play. A board already set aside is reported at once when it can no longer come back: a newer request
+takes over, or a new night closes the watch in the `afterDaily` arm. One set aside when progress is
+erased is not reported. `restart`: Restart
 pressed with a line longer than the keeper. `hint_used`: each hint.
 A lesson (section 6) reports as a level of its own: `level_start`, `level_complete`,
 `level_abandon`, `restart` and `hint_used` carry `mode: 'lesson'` and `id: 'lesson-<mechanic>'`
@@ -622,23 +636,49 @@ that its body scrolls under.
 
 **Toasts.** A toast rests over the caption's place on the play tabs, never over the controls row:
 where the row stands higher than usual (a taller tab bar with large text), the toast is lifted to
-end 6 px above it, measured as drawn. While a sheet is open it moves to the top, clear of the
-sheet's buttons. When the open sheet's head reaches into that place, the toast rests just under
-the head instead (6 px below it, measured as drawn), over the start of the sheet's scrolling body
-and as wide as the body less 12 px at each side; if a control in the body would start under it,
-the body's start is given room so that the control begins below the toast. A sheet with no body,
-or one too short to hold the toast, keeps it at the top with its right edge 6 px short of the
-close mark. A toast never covers the close mark, the sheet's actions or a control in the body
-that cannot be scrolled clear; a notice that stays follows the same rules. While a lit board shows
-its stars and line in the caption's place, it rests at the top of the stage (8 px under its top
-edge, measured as drawn), so the result and the controls stay in view; the board sits low, so on
-a tall phone the toast lies over open sea. A phone on its side keeps the toast in the right-hand
-column: just under the header, as drawn, where it ends above the counters; otherwise over the
-caption, ending just above the controls row, where that keeps the counters clear and no result
-is shown there; otherwise under the header, over the counters (they are read at a glance; the
-board is where the thumb works). Only where the column cannot hold it above the controls row does
-it reach across the stage as well. Each place is measured after every draw that shows a toast and
-on every resize while one is shown (`src/ui/lib/notice.ts`).
+end 6 px above it, measured as drawn. The board does not move for a toast: fitting it again would
+move and resize the board twice for every toast, under the player's eyes and thumb. So on small
+upright phones (320 x 568, and 360 x 640 with large text) a toast of two or more lines can lie over
+the board's bottom row for the seconds it shows, and a notice that stays, which is taller, lies
+there until it is answered (with large text, also on a 390 x 844 phone).
+
+While a sheet is open the toast moves to the top, clear of the sheet's buttons. When the open
+sheet's head reaches into that place, the toast rests just under the head instead (6 px below it,
+measured as drawn), over the start of the sheet's scrolling body and as wide as the body less 12 px
+at each side; if a control in the body would start under it, the body's start is given room so that
+the control begins below the toast. While the toast rests there, the body's scroll padding at its
+start reaches to the toast's bottom plus 6 px, so a control reached with the keyboard is scrolled in
+below the toast; the share text, reached with the keyboard, is scrolled in from its start (a tap or
+a click moves nothing). A draw that changes nothing moves nothing the player scrolled: the toast's
+place is measured with the room already given, and the share text is fitted again keeping its body
+where it was, so the body moves only when the room itself changes (a toast that gave room arrives or
+leaves). A sheet with no body, or one too short to hold the toast, keeps it at the top with its
+right edge 6 px short of the close mark. A toast never covers the close mark, the sheet's actions or
+a control in the body that cannot be scrolled clear; a notice that stays follows the same rules.
+
+While a lit board shows its stars and line in the caption's place, the toast rests at the top of
+the stage (8 px under its top edge, measured as drawn), so the result and the controls stay in view;
+the board sits low, so on a tall phone the toast lies over open sea. While Night Watch is closed and
+its cover fills the stage, the toast rests at the top of the stage in the same way, so the cover's
+button stays clear; on a phone on its side it keeps to the column. A phone on its side keeps the
+toast in the right-hand column: just under the header, as drawn, where it ends above the counters
+and, while a lit board shows its stars and line in the column, 6 px above that result as well;
+otherwise over the caption, ending just above the controls row, where that keeps the counters clear
+and no result is shown there; otherwise under the header, over the counters (they are read at a
+glance; the board is where the thumb works), where it still ends 6 px above any result. Only where
+the column cannot hold it so does it reach across the stage at the same top, 8 px inside the
+stage's left edge and the screen's right edge, over the top of the board; and only where that too
+would reach the result, and the column can hold it above the controls row, does it lie in the
+column over the counters after all. It never lies over the controls row.
+
+On the Island tab the toast rests at the top of the map, 6 px under the header as drawn, clear of
+the panel with the steps from house to house and of a house card with its buttons and close mark;
+the top of the map is open sea. On a phone on its side it rests in the right-hand column just under
+the header where it ends 6 px above the panel or the open card, and otherwise at the same top over
+the map alone, 8 px inside its edges. The streak popover, which the player opened to read, lies over
+the toast; it closes on any press outside it, the toast included, and the toast is whole again at
+once. Each place is measured after every draw that shows a toast and on every resize while one is
+shown (`src/ui/lib/notice.ts`).
 
 **Focus.** One focus ring, 2 px fog white, is drawn on `:focus` and hidden by
 `.kl :focus:not(:focus-visible)` after it, so a browser that does not know `:focus-visible` (Safari

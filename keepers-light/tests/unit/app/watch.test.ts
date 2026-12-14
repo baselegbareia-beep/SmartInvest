@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MS_PER_DAY } from '../../../src/config/game';
 import { CAPTIONS, CHALLENGE, STREAK_REPAIR, TOASTS, WATCH } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
-import { createWorld, mirrorBoard, playFirstNight, TONIGHT, veteran, type World, type WorldOptions } from './helpers';
+import { createWorld, memoryStore, mirrorBoard, playFirstNight, TONIGHT, veteran, type World, type WorldOptions } from './helpers';
 
 /** A streak of `current` nights whose last counted night was `nightsAgo` nights before tonight. */
 function streak(current: number, nightsAgo: number, freezes = 2): (save: SaveData) => void {
@@ -996,6 +996,8 @@ describe('a Night Watch board that could not be made', () => {
     expect(world.view.playable).toBe(true);
     expect(world.save.watch).toMatchObject({ level: 0, progress: { path: [1, 0] } });
     expect(world.state().play.controls.map((control) => control.id)).toEqual(['undo', 'restart', 'hint', 'skip_watch']);
+    // Nothing took its place, so nothing was skipped: the board is still in play (fixcheck-polish-2).
+    expect(world.analytics.count('level_abandon')).toBe(0);
 
     // Skip again: one board further, not two.
     world.press('skip_watch');
@@ -1003,7 +1005,7 @@ describe('a Night Watch board that could not be made', () => {
     expect(world.save.watch).toMatchObject({ level: 1, progress: null });
     expect(world.state().header.subtitle).toBe('Night Watch · watch 2');
     expect(world.levels.requested.map((key) => key.index)).toEqual([0, 1, 1]);
-    expect(world.analytics.of('level_abandon')).toHaveLength(1);
+    expect(world.analytics.of('level_abandon')).toMatchObject([{ mode: 'watch', id: 'watch-1', reason: 'skipped' }]);
   });
 
   it('with no board on the table: the tab says so and offers to ask again', async () => {
@@ -1175,5 +1177,281 @@ describe('a Night Watch board that could not be made', () => {
       expect(world.analytics.names().filter((name) => name !== 'error')).toEqual(['load_time', 'session_start', 'night_watch_start']);
       expect(world.analytics.last('night_watch_start')).toEqual({ source: 'challenge_link', level: 4 });
     });
+  });
+});
+
+/**
+ * Review finding fixcheck-polish-2: a board on the Night Watch table was reported as abandoned
+ * when the next one was asked for. When that one could not be prepared, the first stayed on the
+ * table and could still be lit, so one session sent `level_abandon` and then `level_complete` for
+ * the same island, and a real abandon of it later was never sent. A board is skipped or left only
+ * once the next one has arrived and taken its place; a refusal changes nothing about it.
+ */
+describe('a board on the table gives way only when the next one has taken its place', () => {
+  const A = 'zz-3-x-s';
+  const B = 'yy-7-x-s';
+  const follow = (world: World, watchCode: string): void => {
+    world.platform.launch = { ...world.platform.launch, watchCode };
+    world.app.linkChanged();
+  };
+  const errors = (world: World): number => world.analytics.count('error');
+
+  /** Friend's island A accepted and three tiles drawn; the link to B followed, waiting with its badge, and its tab tapped from `from`. */
+  async function secondIsland(from: 'watch' | 'journal', prepare: (world: World) => void): Promise<World> {
+    const world = createWorld({ seed: veteran, launch: { watchCode: A, source: 'share_watch' } });
+    await world.settle();
+    world.answer('primary');
+    world.view.play([0, 3]);
+    if (from === 'journal') world.dispatch({ type: 'tab', tab: 'journal' });
+    follow(world, B);
+    expect(world.state().badges).toEqual(['watch']);
+    world.dispatch({ type: 'toast_dismiss' });
+    prepare(world);
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    return world;
+  }
+
+  for (const from of ['watch', 'journal'] as const) {
+    it(`a second friend's island that cannot be prepared (asked for from ${from}): the first stays in play, and lit, it is complete and never left`, async () => {
+      const world = await secondIsland(from, (w) => (w.levels.failures = 1));
+      expect(errors(world)).toBe(1);
+      expect(world.state().toast?.text).toBe(TOASTS.watchUnprepared);
+      expect(world.view.board.run.level.id).toBe(`watch-${A}`);
+      expect(world.view.run.line.path).toEqual([1, 0, 3]);
+      expect(world.view.playable).toBe(true);
+      expect(world.save.watch.challenge).toMatchObject({ code: A, progress: { path: [1, 0, 3] } });
+      expect(world.analytics.count('level_abandon')).toBe(0);
+
+      world.view.play([4, 5, 2]);
+      expect(world.analytics.of('level_abandon')).toEqual([]);
+      expect(world.analytics.of('level_complete')).toMatchObject([{ mode: 'challenge', id: `challenge-${A}` }]);
+      // B still waits in Night Watch.
+      expect(world.state().badges).toEqual(['watch']);
+    });
+  }
+
+  it("when the second island arrives, the first is left then, and not before", async () => {
+    const world = await secondIsland('watch', (w) => (w.levels.hold = true));
+    expect(world.analytics.count('level_abandon')).toBe(0);
+    expect(world.analytics.count('night_watch_start')).toBe(1);
+
+    world.levels.deliver();
+    await world.settle();
+    expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+    expect(world.view.board.run.level.id).toBe(`watch-${B}`);
+    expect(world.analytics.of('level_abandon')).toMatchObject([{ mode: 'challenge', id: `challenge-${A}`, reason: 'left', progress_pct: 40 }]);
+    // Sent as B arrives, with B's own start.
+    expect(world.analytics.names().slice(-2)).toEqual(['level_abandon', 'night_watch_start']);
+    expect(world.analytics.last('night_watch_start')).toEqual({ source: 'challenge_link', level: 8 });
+  });
+
+  it("the same friend's link followed again brings the same island with its line: it is not left", async () => {
+    const world = createWorld({ seed: veteran, launch: { watchCode: A, source: 'share_watch' } });
+    await world.settle();
+    world.answer('primary');
+    world.view.play([0, 3]);
+    follow(world, A);
+    expect(world.state().badges).toEqual(['watch']);
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(world.state().sheet).toBeNull();
+    expect(world.view.board.run.level.id).toBe(`watch-${A}`);
+    expect(world.view.run.line.path).toEqual([1, 0, 3]);
+    expect(world.analytics.of('level_abandon')).toEqual([]);
+  });
+
+  it('Skip, when the next board cannot be prepared: the board stays in play, and lit, it is complete and never skipped', async () => {
+    const world = await openWatch();
+    world.view.step(0);
+    world.levels.failures = 1;
+    world.press('skip_watch');
+    await world.settle();
+    expect(errors(world)).toBe(1);
+    expect(world.analytics.count('level_abandon')).toBe(0);
+
+    world.view.play([3, 4, 5, 2]);
+    expect(world.analytics.of('level_abandon')).toEqual([]);
+    expect(world.analytics.of('level_complete')).toMatchObject([{ mode: 'watch', id: 'watch-1' }]);
+    expect(world.save.watch).toMatchObject({ level: 1, solved: 1 });
+  });
+
+  it('a refused Skip leaves nothing to report later: a friend\'s island that then takes the board\'s place does not call it skipped', async () => {
+    const world = await openWatch();
+    const own = world.view.board.run.level.id;
+    world.levels.failures = 1;
+    world.press('skip_watch');
+    await world.settle();
+    expect(errors(world)).toBe(1);
+    expect(world.view.board.run.level.id).toBe(own);
+
+    // The board is untouched, so a link followed on the tab is played at once.
+    follow(world, A);
+    await world.settle();
+    expect(world.view.board.run.level.id).toBe(`watch-${A}`);
+    expect(world.analytics.of('level_abandon')).toEqual([]);
+  });
+
+  it('Skip: the skipped board is reported when the next one arrives, not before', async () => {
+    const world = await openWatch();
+    world.view.step(0);
+    world.levels.hold = true;
+    world.press('skip_watch');
+    await world.settle();
+    expect(world.analytics.count('level_abandon')).toBe(0);
+
+    world.levels.deliver();
+    await world.settle();
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 2');
+    expect(world.analytics.of('level_abandon')).toMatchObject([{ mode: 'watch', id: 'watch-1', reason: 'skipped', progress_pct: 20 }]);
+  });
+
+  it('"Back to your own watch", when the own board cannot be prepared: the island stays in play and kept, and lit, it is complete and never left', async () => {
+    const world = createWorld({ seed: veteran, launch: { watchCode: A, source: 'share_watch' } });
+    await world.settle();
+    world.answer('primary');
+    world.view.play([0, 3]);
+    world.levels.failures = 1;
+    world.press('leave_challenge');
+    await world.settle();
+
+    expect(errors(world)).toBe(1);
+    expect(world.state().toast?.text).toBe(TOASTS.watchUnprepared);
+    expect(world.view.board.run.level.id).toBe(`watch-${A}`);
+    expect(world.view.run.line.path).toEqual([1, 0, 3]);
+    expect(world.state().play.controls.map((control) => control.id)).toEqual(['undo', 'restart', 'hint', 'leave_challenge']);
+    expect(world.save.watch.challenge).toMatchObject({ code: A, progress: { path: [1, 0, 3] } });
+    expect(world.analytics.count('level_abandon')).toBe(0);
+
+    // Its line is still written beside its code, so a reload would find it as it is.
+    world.view.step(4);
+    expect(world.save.watch.challenge).toMatchObject({ code: A, progress: { path: [1, 0, 3, 4] } });
+    world.view.play([5, 2]);
+    expect(world.analytics.of('level_abandon')).toEqual([]);
+    expect(world.analytics.of('level_complete')).toMatchObject([{ mode: 'challenge', id: `challenge-${A}` }]);
+    expect(world.save.watch.challenge).toBeNull();
+  });
+
+  it('"Back to your own watch": the island is left and forgotten when the own board arrives, not before', async () => {
+    const world = createWorld({ seed: veteran, launch: { watchCode: A, source: 'share_watch' } });
+    await world.settle();
+    world.answer('primary');
+    world.view.play([0, 3]);
+    world.levels.hold = true;
+    world.press('leave_challenge');
+    await world.settle();
+    expect(world.analytics.count('level_abandon')).toBe(0);
+    expect(world.save.watch.challenge).toMatchObject({ code: A });
+
+    world.levels.deliver();
+    await world.settle();
+    expect(world.state().header.subtitle).toBe('Night Watch · watch 1');
+    expect(world.analytics.of('level_abandon')).toMatchObject([{ mode: 'challenge', id: `challenge-${A}`, reason: 'left', progress_pct: 40 }]);
+    expect(world.save.watch.challenge).toBeNull();
+  });
+
+  it('a board set aside for a request that a newer one replaces will not come back: it is reported then', async () => {
+    const world = await openWatch();
+    world.view.step(0);
+    world.levels.hold = true;
+    world.press('skip_watch');
+    await world.settle();
+    expect(world.analytics.count('level_abandon')).toBe(0);
+
+    // A friend's link followed on the tab while the next board is still on its way.
+    follow(world, A);
+    expect(world.analytics.of('level_abandon')).toMatchObject([{ mode: 'watch', id: 'watch-1', reason: 'skipped' }]);
+    world.levels.deliver();
+    await world.settle();
+    expect(world.view.board.run.level.id).toBe(`watch-${A}`);
+    expect(world.analytics.count('level_abandon')).toBe(1);
+  });
+
+  it('a friend\'s island set aside for the own board when the watch closes at midnight is left and forgotten, and the tab is locked', async () => {
+    const world = createWorld({ seed: veteran, launch: { watchCode: A }, tunables: { watch: { access: 'afterDaily' } } });
+    await world.settle();
+    world.answer('primary');
+    world.dispatch({ type: 'tab', tab: 'tonight' });
+    world.view.light();
+    world.answer('primary');
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    expect(world.view.board.run.level.id).toBe(`watch-${A}`);
+    world.view.step(0);
+    world.levels.hold = true;
+    world.press('leave_challenge');
+    await world.settle();
+    expect(world.analytics.count('level_abandon')).toBe(0);
+
+    // The night turns while the own board is on its way: tonight is dark again and the watch closes.
+    world.clock.jump(MS_PER_DAY);
+    world.advance(250);
+    expect(world.state().play.locked?.title).toBe(WATCH.lockedTitle);
+    expect(world.analytics.of('level_abandon')).toMatchObject([{ mode: 'challenge', id: `challenge-${A}`, reason: 'left' }]);
+    expect(world.save.watch.challenge).toBeNull();
+    world.levels.deliver();
+    await world.settle();
+    expect(world.state().play.locked?.title).toBe(WATCH.lockedTitle);
+    expect(world.analytics.count('level_abandon')).toBe(1);
+  });
+
+  it('a board set aside when progress is erased is not reported to the new player', async () => {
+    const world = createWorld({ seed: veteran, store: memoryStore(false), tunables: { ftue: { enabled: false } } });
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    world.view.step(0);
+    world.levels.hold = true;
+    world.press('skip_watch');
+    await world.settle();
+    world.dispatch({ type: 'tab', tab: 'more' });
+    world.dispatch({ type: 'erase_progress' });
+    expect(world.port.reloads).toBe(0);
+
+    world.levels.hold = false;
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(world.view.board.run.level.id).toMatch(/^watch-/);
+    expect(world.analytics.of('level_abandon')).toEqual([]);
+  });
+
+  /**
+   * Review finding fixcheck-polish-4: when a friend's island is refused while a newer link was
+   * read meanwhile, the newer one keeps its place (`pendingChallenge ??= challenge`).
+   */
+  it('a newer link read while a friend\'s island was being prepared keeps its place when that island is refused', async () => {
+    let refuseA: (() => void) | null = null;
+    const world = createWorld({
+      seed: veteran,
+      prepare: (fakes) => {
+        const watch = fakes.levels.watch.bind(fakes.levels);
+        fakes.levels.watch = (key) => {
+          if (key.index !== 3 || refuseA !== null) return watch(key);
+          fakes.levels.requested.push(key);
+          return new Promise<never>((_resolve, reject) => {
+            refuseA = () => reject(new Error('The worker could not make the board'));
+          });
+        };
+      },
+    });
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    // Link A, followed on the tab, is being prepared; the player goes to the Journal and follows link B.
+    follow(world, A);
+    await world.settle();
+    world.dispatch({ type: 'tab', tab: 'journal' });
+    follow(world, B);
+    expect(world.state().toast?.text).toBe(TOASTS.challengeWaiting);
+    expect(world.state().badges).toEqual(['watch']);
+
+    refuseA!();
+    await world.settle();
+    expect(errors(world)).toBe(1);
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+    expect(world.view.board.run.level.id).toBe(`watch-${B}`);
+    expect(world.analytics.of('night_watch_start').filter((props) => props.source === 'challenge_link')).toEqual([
+      { source: 'challenge_link', level: 8 },
+    ]);
+    expect(world.levels.requested.filter((key) => key.index === 3)).toHaveLength(1);
   });
 });

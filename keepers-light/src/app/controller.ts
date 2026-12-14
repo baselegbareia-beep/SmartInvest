@@ -105,7 +105,6 @@ const MAX_TICK_MS = 2_000;
 const IDLE_AFTER_MS = 60_000;
 /** Counted play time is written to the save this often, and whenever it matters. */
 const PLAY_COMMIT_MS = 10_000;
-const NIGHT_CHECK_MS = 60_000;
 const DEBUG_REFRESH_MS = 1_000;
 /** A Night Watch board that takes longer than this to arrive gets a quiet caption. */
 const WATCH_WAIT_CAPTION_MS = 150;
@@ -125,6 +124,8 @@ type Entrance = BoardOptions['entrance'];
 type Caption = Omit<PlayVM['caption'], 'said'>;
 /** A hint that marks the tile to step back to. */
 type StepBack = Extract<Hint, { kind: 'step_back' }>;
+/** What a Night Watch board does once another has taken its place on the table: it is reported skipped or left. */
+type GiveWay = (board: Slot) => void;
 /** The play screen before its caption has that serial. */
 type PlayDraft = Omit<PlayVM, 'caption'> & { caption: Caption };
 
@@ -277,9 +278,11 @@ export function createApp(deps: AppDeps): App {
   /** The board tab whose play screen is composed while another tab is open. */
   let playTab: 'tonight' | 'watch' = 'tonight';
   let bare = false;
+  /**
+   * The night the game is in. Every tick compares it with the clock's (checkNight), so a new night
+   * is noticed within a tick of 00:00 UTC; while something holds it back, it stays the old one.
+   */
   let currentNight = nightAt(clock.now());
-  /** A night change that was put off (a sheet was open, a celebration was running). */
-  let nightCheckDue = false;
 
   let tonightSlot: Slot | null = null;
   let watchSlot: Slot | null = null;
@@ -292,6 +295,12 @@ export function createApp(deps: AppDeps): App {
    * ask again, and this asks. Null otherwise.
    */
   let watchRetry: (() => void) | null = null;
+  /**
+   * What the board that was on the Night Watch table when the request in flight was made does once
+   * it has really given way (requestWatch): it is reported skipped or left. Null when there is
+   * nothing to report or no request is in flight.
+   */
+  let departure: (() => void) | null = null;
   let pendingChallenge: { key: WatchKey; code: string } | null = null;
   let lastChallengeCode: string | null = null;
   /**
@@ -361,7 +370,6 @@ export function createApp(deps: AppDeps): App {
   let lastTickAt = timers.now();
   let lastActivityAt = timers.now();
   let uncommittedPlayMs = 0;
-  let nextNightCheckAt = timers.now() + NIGHT_CHECK_MS;
   let nextDebugAt = 0;
 
   function newSession(n: number, daysSinceInstall: number): Session {
@@ -680,14 +688,15 @@ export function createApp(deps: AppDeps): App {
 
   /**
    * Close the sheet on top. `next` may open the one that follows it; only when no sheet is left
-   * does the board take input again and do the things that were waiting for a quiet moment happen.
+   * does the board take input again and do the things that were waiting for a quiet moment happen:
+   * a new night that began while a sheet was open comes now, not at the next tick.
    */
   function closeSheet(next?: () => void): void {
     if (sheets.pop()) sfx.ui('close');
     next?.();
     syncInput();
     if (sheets.length === 0) {
-      if (nightCheckDue) checkNight();
+      checkNight();
       offerRepair();
     }
     publish();
@@ -1053,7 +1062,7 @@ export function createApp(deps: AppDeps): App {
   function afterLesson(): void {
     tonightSlot = null;
     // Midnight passed while the island was being lit: what follows is the puzzle of the night it now is.
-    if (nightCheckDue) checkNight();
+    checkNight();
     loadTonight('next');
   }
 
@@ -1207,6 +1216,8 @@ export function createApp(deps: AppDeps): App {
     const ownBoard = watchSlot !== null && watchSlot.mode === 'watch' && watchSlot.phase !== 'lit';
     if (!ownBoard && watchPending !== 'watch') return;
     watchTicket += 1;
+    // A board set aside for one that will now never come does not come back either: it has given way.
+    depart();
     watchSlot = null;
     watchPending = null;
     watchSlow = false;
@@ -1236,17 +1247,31 @@ export function createApp(deps: AppDeps): App {
     return { key, snapshot: null };
   }
 
+  /** Report the board that has given way as `departure` says, once. */
+  function depart(): void {
+    const report = departure;
+    departure = null;
+    report?.();
+  }
+
   /**
    * Ask for a board. `use` runs when it arrives, unless another board was asked for meanwhile.
    *
+   * The board on the table is out of play while the next one is prepared, and is reported skipped
+   * or left (`giveWay`) only once that one has arrived and taken its place (DESIGN section 7), so a
+   * board that comes back is never called abandoned. A later request, or a watch that closes,
+   * means it will not come back: it is reported then.
+   *
    * A board that cannot be made is reported once, and the player keeps something that works: the
-   * board that was on the table comes back with its controls (whose button asks again) and a toast
-   * says so; with none, the tab offers to ask again (watchRetry). `refused`, when given, runs then
-   * and returns what asking again does; by default the same request is made again.
+   * board that was on the table comes back as it was, with its controls (whose button asks again),
+   * and a toast says so; with none, the tab offers to ask again (watchRetry). `refused`, when
+   * given, runs then and returns what asking again does; by default the same request is made again.
    */
-  function requestWatch(key: WatchKey, mode: PlayMode, use: (level: Level) => void, refused?: () => () => void): void {
+  function requestWatch(key: WatchKey, mode: PlayMode, use: (level: Level) => void, giveWay?: GiveWay, refused?: () => () => void): void {
+    depart();
     const ticket = ++watchTicket;
     const previous = watchSlot;
+    departure = previous && giveWay ? () => giveWay(previous) : null;
     watchSlot = null;
     watchPending = mode;
     watchSlow = false;
@@ -1270,6 +1295,8 @@ export function createApp(deps: AppDeps): App {
         if (destroyed || ticket !== watchTicket) return;
         watchPending = null;
         watchSlow = false;
+        // Only now has the board that was on the table given way.
+        depart();
         use(level);
         syncInput();
         publish();
@@ -1279,6 +1306,8 @@ export function createApp(deps: AppDeps): App {
         if (destroyed || ticket !== watchTicket) return;
         watchPending = null;
         watchSlow = false;
+        // Nothing has taken its place: the board that was on the table is still in play.
+        departure = null;
         reportError(error instanceof Error ? error.message : String(error), 'levels.watch');
         const again = refused ? refused() : () => requestWatch(key, mode, use);
         const here = tab === 'watch';
@@ -1300,20 +1329,26 @@ export function createApp(deps: AppDeps): App {
   /**
    * Put the player's own board on the table. `skipping`: the one there is passed over, and the
    * skip is written when the next board has arrived, so that if it cannot be made the skipped
-   * board stays, and Skip asks for the same next board again.
+   * board stays, and Skip asks for the same next board again. `giveWay`: what the board on the
+   * table does once this one has taken its place.
    */
-  function loadOwnWatch(entrance: Entrance, skipping = false): void {
+  function loadOwnWatch(entrance: Entrance, skipping = false, giveWay?: GiveWay): void {
     const { key, snapshot } = ownWatch(skipping);
-    requestWatch(key, 'watch', (level) => {
-      if (skipping) saves.update((s) => recordWatchSkipped(s));
-      const slot = newSlot('watch', level, new LevelRun(level, snapshot), `watch-${key.index + 1}`);
-      slot.key = key;
-      slot.spotlight = undiscovered(save, mechanicsOf(level));
-      slot.rare = rareLanternFor(save, key, level.lanterns, tunables.watch);
-      watchSlot = slot;
-      if (tab === 'watch') present(slot, snapshot && entrance !== 'next' ? 'restore' : entrance);
-      levels.prefetchWatch({ ...key, index: key.index + 1, mechanics: discoveredMechanics(save) });
-    });
+    requestWatch(
+      key,
+      'watch',
+      (level) => {
+        if (skipping) saves.update((s) => recordWatchSkipped(s));
+        const slot = newSlot('watch', level, new LevelRun(level, snapshot), `watch-${key.index + 1}`);
+        slot.key = key;
+        slot.spotlight = undiscovered(save, mechanicsOf(level));
+        slot.rare = rareLanternFor(save, key, level.lanterns, tunables.watch);
+        watchSlot = slot;
+        if (tab === 'watch') present(slot, snapshot && entrance !== 'next' ? 'restore' : entrance);
+        levels.prefetchWatch({ ...key, index: key.index + 1, mechanics: discoveredMechanics(save) });
+      },
+      giveWay,
+    );
   }
 
   function enterWatch(source: NightWatchSource): void {
@@ -1347,16 +1382,22 @@ export function createApp(deps: AppDeps): App {
     loadOwnWatch('restore');
   }
 
-  /** On to the player's own next board: after a lit one, a skipped one (`skipping`), or a friend's. */
-  function nextWatch(skipping = false): void {
+  /**
+   * On to the player's own next board: after a lit one, a skipped one (`skipping`: it is reported
+   * skipped), or a friend's island (`leave`: what it does as it gives way). Either is reported once
+   * the next board has taken its place; a closed watch takes it at once.
+   */
+  function nextWatch(skipping = false, leave?: GiveWay): void {
+    const giveWay: GiveWay | undefined = skipping ? (board) => abandon(board, 'skipped') : leave;
     if (watchLocked()) {
       if (skipping) saves.update((s) => recordWatchSkipped(s));
+      if (watchSlot) giveWay?.(watchSlot);
       watchSlot = null;
       view?.show('none');
       return;
     }
     track('night_watch_start', { source: 'next', level: save.watch.level + (skipping ? 2 : 1) });
-    loadOwnWatch('next', skipping);
+    loadOwnWatch('next', skipping, giveWay);
   }
 
   function completeWatch(slot: Slot): void {
@@ -1491,12 +1532,13 @@ export function createApp(deps: AppDeps): App {
 
   /**
    * Put a friend's island on the table. One that is kept in the save comes back with its line.
-   * `onShown` runs once it is there; `refused` as requestWatch has it.
+   * `onShown` runs once it is there; `giveWay` and `refused` as requestWatch has them.
    */
   function loadChallenge(
     challenge: { key: WatchKey; code: string },
     entrance: Entrance,
     onShown?: () => void,
+    giveWay?: GiveWay,
     refused?: () => () => void,
   ): void {
     requestWatch(
@@ -1513,6 +1555,7 @@ export function createApp(deps: AppDeps): App {
         if (tab === 'watch') present(slot, snapshot && entrance !== 'next' ? 'restore' : entrance);
         onShown?.();
       },
+      giveWay,
       refused,
     );
   }
@@ -1525,7 +1568,9 @@ export function createApp(deps: AppDeps): App {
    *
    * An island that cannot be made goes back to waiting in Night Watch, as it was before it was
    * opened: its link counts as unread again and the tab, with its badge, offers it again. It counts
-   * as a start of Night Watch only once it has arrived.
+   * as a start of Night Watch only once it has arrived, and only then has another friend's island
+   * that was on the table been left; until then that one is still in play, and stays if this one
+   * cannot be made.
    */
   function beginChallenge(entrance: Entrance, onShown?: () => void): void {
     const challenge = pendingChallenge;
@@ -1533,8 +1578,6 @@ export function createApp(deps: AppDeps): App {
     const read = lastChallengeCode;
     pendingChallenge = null;
     if (save.watch.challenge?.code === challenge.code) clearChallengeLink();
-    // Another friend's island on the table gives way: it is left, as far as it was played in this session.
-    else if (watchSlot && watchSlot.mode === 'challenge') abandon(watchSlot, 'left');
     tab = 'watch';
     playTab = 'watch';
     badges = badges.filter((id) => id !== 'watch');
@@ -1544,6 +1587,11 @@ export function createApp(deps: AppDeps): App {
       () => {
         whenReady(() => track('night_watch_start', { source: 'challenge_link', level: challenge.key.index + 1 }));
         onShown?.();
+      },
+      // Another friend's island gives way: it is left, as far as it was played in this session.
+      // The player's own board is not: its line waits in the save (DESIGN section 6, Friend challenge).
+      (board) => {
+        if (board.mode === 'challenge' && board.code !== challenge.code) abandon(board, 'left');
       },
       () => {
         // A newer link read meanwhile keeps its place.
@@ -1558,15 +1606,20 @@ export function createApp(deps: AppDeps): App {
     publish();
   }
 
-  /** Put a friend's island away for good and go back to the player's own watch, which is as it was left. */
-  function leaveChallenge(slot: Slot): void {
+  /**
+   * Put the friend's island on the table away for good and go back to the player's own watch,
+   * which is as it was left. The island is left, and forgotten, once the own board has taken its
+   * place: if that board cannot be prepared, the island stays on the table as it was, still kept.
+   */
+  function leaveChallenge(): void {
     sfx.ui('tap');
-    abandon(slot, 'left');
     stopGameplay();
-    saves.update((s) => {
-      if (s.watch.challenge?.code === slot.code) s.watch.challenge = null;
+    nextWatch(false, (island) => {
+      abandon(island, 'left');
+      saves.update((s) => {
+        if (s.watch.challenge?.code === island.code) s.watch.challenge = null;
+      });
     });
-    nextWatch();
   }
 
   function openChallengeDone(slot: Slot): void {
@@ -1756,8 +1809,8 @@ export function createApp(deps: AppDeps): App {
       case 'skip_watch':
         if (slot && slot.mode === 'watch' && slot.phase === 'playing') {
           sfx.ui('tap');
-          abandon(slot, 'skipped');
           stopGameplay();
+          // Reported skipped once the next board is there: if it cannot be prepared, this one stays.
           nextWatch(true);
           publish();
         }
@@ -1775,7 +1828,7 @@ export function createApp(deps: AppDeps): App {
         return;
       case 'leave_challenge':
         if (slot && slot.mode === 'challenge' && slot.phase === 'playing') {
-          leaveChallenge(slot);
+          leaveChallenge();
           publish();
         }
         return;
@@ -2130,10 +2183,9 @@ export function createApp(deps: AppDeps): App {
         toast(TOASTS.breakNote(tunables.wellbeing.breakReminderMinutes));
       }
     }
-    if (now >= nextNightCheckAt) {
-      nextNightCheckAt = now + NIGHT_CHECK_MS;
-      checkNight();
-    }
+    // The night is a whole number read from the clock: comparing it costs nothing, so a new night
+    // is known within a tick of 00:00 UTC (and a clock moved back, within a tick of the move).
+    if (nightAt(clock.now()) !== currentNight) checkNight();
     refreshClosing();
     if (debugShown && now >= nextDebugAt) {
       nextDebugAt = now + DEBUG_REFRESH_MS;
@@ -2148,21 +2200,19 @@ export function createApp(deps: AppDeps): App {
    * Has the night changed? A line in progress is left alone and still counts for its own night; an
    * untouched or finished board gives way to the new night's puzzle.
    *
+   * An open sheet or tonight's board being lit holds the change back: nothing is replaced under
+   * them. Every tick asks again, and so do the last sheet's closing and a lesson's end (which then
+   * chooses tonight's board), so the new night comes at once when nothing holds it back, and at
+   * once, or within a tick, when what held it back is over.
+   *
    * A clock that went BACK (a device clock corrected, the debug panel) is not a new night: the
    * board of the night it now is comes without a word, the streak is not touched, and a line
    * drawn for a night that is now still to come stays in the save for when that night arrives.
    */
   function checkNight(): void {
     const night = nightAt(clock.now());
-    if (night === currentNight) {
-      nightCheckDue = false;
-      return;
-    }
-    if (sheets.length > 0 || (tonightSlot !== null && tonightSlot.phase === 'lit')) {
-      nightCheckDue = true;
-      return;
-    }
-    nightCheckDue = false;
+    if (night === currentNight) return;
+    if (sheets.length > 0 || (tonightSlot !== null && tonightSlot.phase === 'lit')) return;
     const forwards = night > currentNight;
     currentNight = night;
 
@@ -2528,6 +2578,8 @@ export function createApp(deps: AppDeps): App {
     watchPending = null;
     watchSlow = false;
     watchRetry = null;
+    // The erased player's board is not reported to the new player's statistics.
+    departure = null;
     pendingChallenge = null;
     sheets.length = 0;
     toasts.length = 0;
@@ -2537,7 +2589,6 @@ export function createApp(deps: AppDeps): App {
     islandJustLit = null;
     firstNightCaption = false;
     repairOfferDue = false;
-    nightCheckDue = false;
     ftueFirstMoveSent = false;
     uncommittedPlayMs = 0;
     currentNight = nightAt(clock.now());

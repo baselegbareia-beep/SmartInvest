@@ -67,9 +67,10 @@ function debugView(debug: DebugVM | null, local: LocalState, on: Handlers): Temp
 /**
  * Everything that floats over the column: the streak popover, the toast, the sheet and the debug
  * panel. The toast region is always present so that screen readers announce what appears in it;
- * while a sheet is open the toast moves to the top, clear of the sheet's buttons, and while a lit
- * board shows its result it rests at the top of the stage (toastPlace). The exact place is measured
- * as drawn: over a sheet that reaches the top, for one, it rests just under the head (sheetToastSpot).
+ * while a sheet is open the toast moves to the top, clear of the sheet's buttons, while a lit
+ * board shows its result (or Night Watch's cover fills the stage) it rests at the top of the stage,
+ * and on the Island tab at the top of the map (toastPlace). The exact place is measured as drawn:
+ * over a sheet that reaches the top, for one, it rests just under the head (sheetToastSpot).
  */
 export function layerView(state: AppState, sheet: AppState['sheet'], local: LocalState, on: Handlers): TemplateResult {
   return html`${streakPopover(state, local)}

@@ -12,10 +12,16 @@
 
 /* --- Streak popover ---------------------------------------------------------------------------------- */
 
+/*
+ * The player opened it to read it, so it lies over the toast row (whose highest place is 3); it
+ * closes on any press outside it, the toast included, and the toast is whole again at once. It is
+ * never drawn together with a sheet.
+ */
 .popover {
   position: absolute;
   top: calc(env(safe-area-inset-top) + 64px);
   right: var(--pad);
+  z-index: 4;
   max-width: min(280px, calc(100% - 2 * var(--pad)));
   padding: 12px 14px;
   border: 1px solid var(--hairline);
@@ -58,11 +64,22 @@
 /*
  * While a lit board shows its stars and line in the caption's place, the toast rests at the top
  * of the stage instead: the reward and the buttons stay in view, and the board is drawn low, so
- * on a tall phone the toast lies over open sea (src/ui/lib/notice.ts, TOAST_CLEAR). `--stage-top`
+ * on a tall phone the toast lies over open sea. So it does while Night Watch is closed and its
+ * cover, with its one button, fills the stage (src/ui/lib/notice.ts, TOAST_CLEAR). `--stage-top`
  * is measured as drawn (src/ui/index.ts).
  */
 .kl:is([data-view='tonight'], [data-view='watch']) .toasts.toasts--clear {
   top: calc(var(--stage-top, 0px) + 8px);
+  bottom: auto;
+}
+
+/*
+ * On the Island tab the toast rests at the top of the map, just under the header as drawn
+ * (`--toast-column-top`), clear of the panel under the map and of a house card with its buttons and
+ * close mark (src/ui/lib/notice.ts, TOAST_MAP and islandToastSpot).
+ */
+.toasts.toasts--map {
+  top: var(--toast-column-top, calc(env(safe-area-inset-top) + 76px * var(--ts)));
   bottom: auto;
 }
 
@@ -246,6 +263,8 @@
   flex-direction: column;
   gap: 16px;
   padding: calc(12px + var(--sheet-room, 0px)) var(--pad) 0;
+  /* Where a toast rests over the body's start, a control the keyboard reaches is scrolled in below it (`--sheet-cover`, notice.ts). */
+  scroll-padding-top: var(--sheet-cover, 0px);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -640,6 +659,14 @@
     right: var(--toast-right, 12px);
     left: var(--toast-left, 12px);
     width: auto;
+  }
+
+  /*
+   * On the Island tab the column holds the toast under the header where it ends above the panel;
+   * otherwise `--toast-width` and `--toast-right` lay it over the map alone, at the same top.
+   */
+  .kl .toasts.toasts--map {
+    right: var(--toast-right, 8px);
   }
 
   /*

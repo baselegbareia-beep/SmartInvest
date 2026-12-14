@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { AppState, Sheet } from '../../../src/app/state';
 import { FIXTURES } from '../../../src/ui/dev/fixtures';
-import { STAGE_TOP, TOAST_CLEAR, TOAST_TOP, toastPlace, topWithin } from '../../../src/ui/lib/notice';
+import { STAGE_TOP, TOAST_CLEAR, TOAST_MAP, TOAST_TOP, toastPlace, topWithin } from '../../../src/ui/lib/notice';
 import { layerView } from '../../../src/ui/view/overlay';
 import { bodyOf, codeOf, sourceOf } from '../game/source';
 import { localState, markup, noHandlers } from './flatten';
@@ -39,14 +39,37 @@ describe('where the toast rests', () => {
     expect(rowClass({ ...lit, tab: 'tonight' })).toBe(TOAST_CLEAR);
   });
 
-  it('in its usual place over a board in play, a finished night and the other tabs', () => {
+  it('in its usual place over a board in play, a finished night, the Journal and More', () => {
     for (const name of ['tonight', 'watch', 'stuck', 'done', 'challenge']) {
       const state = fixture(name);
       expect(state.play.result, name).toBeNull();
       expect(rowClass(state), name).toBe('');
     }
     const lit = fixture('watch-result');
-    for (const tab of ['island', 'journal', 'more'] as const) expect(rowClass({ ...lit, tab }), tab).toBe('');
+    for (const tab of ['journal', 'more'] as const) expect(rowClass({ ...lit, tab }), tab).toBe('');
+  });
+
+  /**
+   * FIX-TOASTS item 6 (toast-layout-7): while Night Watch is closed its cover fills the stage, and
+   * its one button, "Go to tonight's puzzle", stood under a long toast at 320 x 568 with large text.
+   */
+  it('clear of the closed Night Watch\'s cover, at the top of the stage as over a lit board', () => {
+    const locked = fixture('watch-locked');
+    expect(locked.play.locked).not.toBeNull();
+    expect(locked.play.result).toBeNull();
+    expect(rowClass(locked)).toBe(TOAST_CLEAR);
+    expect(rowClass({ ...locked, toast: null })).toBe(TOAST_CLEAR);
+  });
+
+  /**
+   * FIX-TOASTS item 4 (toast-layout-5): on the Island tab the toast's usual place lay over the panel
+   * under the map, over a house card's "Read page", its steps and its close mark.
+   */
+  it('at the top of the map on the Island tab, with a house card open or not', () => {
+    const island = fixture('island-plain');
+    expect(rowClass(island)).toBe(TOAST_MAP);
+    const lit = fixture('watch-result');
+    expect(rowClass({ ...lit, tab: 'island' })).toBe(TOAST_MAP);
   });
 
   it('at the top while a sheet is open, and clear of the result as soon as the sheet starts to leave', () => {
@@ -57,12 +80,19 @@ describe('where the toast rests', () => {
     expect(rowClass(lit, sheet, true)).toBe(TOAST_CLEAR);
   });
 
-  it('decides from the tab and the result alone', () => {
+  it('decides from the tab, the result and the cover alone', () => {
     const play = FIXTURES['watch-result']!().play;
     expect(toastPlace({ tab: 'watch', play }, false)).toBe(TOAST_CLEAR);
     expect(toastPlace({ tab: 'watch', play }, true)).toBe(TOAST_TOP);
     expect(toastPlace({ tab: 'watch', play: { ...play, result: null } }, false)).toBe('');
     expect(toastPlace({ tab: 'journal', play }, false)).toBe('');
+    expect(toastPlace({ tab: 'island', play }, false)).toBe(TOAST_MAP);
+    expect(toastPlace({ tab: 'island', play }, true)).toBe(TOAST_TOP);
+    const closed = FIXTURES['watch-locked']!().play;
+    expect(toastPlace({ tab: 'watch', play: closed }, false)).toBe(TOAST_CLEAR);
+    expect(toastPlace({ tab: 'watch', play: closed }, true)).toBe(TOAST_TOP);
+    // The cover is drawn on the Night Watch tab only.
+    expect(toastPlace({ tab: 'tonight', play: closed }, false)).toBe('');
   });
 });
 
