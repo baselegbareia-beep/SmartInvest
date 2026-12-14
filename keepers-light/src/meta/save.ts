@@ -127,6 +127,13 @@ function copySettings(settings: Settings): Settings {
   return { ...settings, reminders: { ...settings.reminders } };
 }
 
+/** The later of two times, either of which may be missing. */
+function later(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.max(a, b);
+}
+
 /**
  * The save after "Erase progress". What the player told the game about themselves stays: every
  * setting (so statistics they switched off stay off, and high contrast, large text, reduced motion
@@ -135,15 +142,28 @@ function copySettings(settings: Settings): Settings {
  * from. Everything they did in the game is new: player id, creation time, first night, daily
  * puzzles, streak, chapter, discoveries, Night Watch run and any challenge, lamp glass,
  * statistics, wellbeing answers, and the experiment assignments (the caller puts those back).
+ *
+ * `previous` is this copy's save. `stored` is the save another copy of the game wrote since, when
+ * this copy is stale (DESIGN.md section 8, Two copies), or null. The other copy may have made the
+ * reminder offer, had it answered, or changed the reminder, and a stale copy never touches the
+ * reminder: so the record of the offer (`reminders`) and the reminder's switch and time
+ * (`settings.reminders`, which the worker and the wake-up follow) come from `stored`, and the time
+ * of the last wellbeing question is the later of the two. The other settings and the first source
+ * are as this copy shows them: the erase is this player's wish, made here.
  */
-export function erasedSave(previous: SaveData, nowMs: number, random: () => number): SaveData {
+export function erasedSave(previous: SaveData, nowMs: number, random: () => number, stored: SaveData | null = null): SaveData {
   const blank = newSave(nowMs, random);
+  const settings = copySettings(previous.settings);
+  if (stored !== null) settings.reminders = { ...stored.settings.reminders };
   return {
     ...blank,
     firstSource: previous.firstSource,
-    settings: copySettings(previous.settings),
-    reminders: { ...previous.reminders },
-    wellbeing: { ...blank.wellbeing, lastSurveyAt: previous.wellbeing.lastSurveyAt },
+    settings,
+    reminders: { ...(stored ?? previous).reminders },
+    wellbeing: {
+      ...blank.wellbeing,
+      lastSurveyAt: stored === null ? previous.wellbeing.lastSurveyAt : later(previous.wellbeing.lastSurveyAt, stored.wellbeing.lastSurveyAt),
+    },
   };
 }
 
@@ -629,6 +649,16 @@ export function parseSave(raw: string | null, nowMs: number, random: () => numbe
   return { save, fresh: false, repaired: repairs.length > 0, future: false, repairs: unique(repairs).slice(0, MAX_REPAIRS_REPORTED) };
 }
 
+/**
+ * The save that `text` holds, or null where it holds none this version can read: nothing, text
+ * that is not a save, or a save written by a newer version. A damaged field takes its default, as
+ * on load. Only its fields are wanted, so the defaults' player id is drawn from a constant.
+ */
+function readableSave(text: string | null, nowMs: number): SaveData | null {
+  const parsed = parseSave(text, nowMs, () => 0);
+  return parsed.fresh ? null : parsed.save;
+}
+
 // --- The store ------------------------------------------------------------------------------------
 
 export interface SaveStore {
@@ -650,6 +680,9 @@ export interface SaveStore {
    * the reminder offer, the time of the last wellbeing question, the first source) and what is
    * new (everything else, player id and Night Watch run included). It is the player's explicit
    * wish, so it writes over whatever is stored, and a stale copy is no longer stale afterwards.
+   * A stale copy takes the reminder and the record of its offer from the stored save, and the
+   * later of the two times of the last wellbeing question; where the stored text cannot be read,
+   * everything kept is its own.
    */
   erase(): void;
   /**
@@ -729,13 +762,15 @@ export function createSaveStore(
     }
   };
 
-  const checkStale = (): boolean => {
-    if (stale) return true;
+  /** Was `stored`, just read under the key, put there by another copy of the game? */
+  const putByAnother = (stored: string | null): boolean =>
     // A memory store belongs to this copy alone. A missing or empty value is storage that was
     // cleared, not another copy's save.
-    if (!store.persistent) return false;
-    const stored = read();
-    if (stored === null || stored === '' || stored === known) return false;
+    store.persistent && stored !== null && stored !== '' && stored !== known;
+
+  const checkStale = (): boolean => {
+    if (stale) return true;
+    if (!putByAnother(read())) return false;
     stale = true;
     for (const listener of staleListeners.slice()) listener();
     return true;
@@ -788,7 +823,12 @@ export function createSaveStore(
       write();
     },
     erase(): void {
-      const next = erasedSave(data, now(), random);
+      // A stale copy's picture is older than storage, where another copy may have made or had
+      // answered the reminder offer, or changed the reminder: erasedSave keeps those from there.
+      // Asked without telling the listeners: the copy is current again in a moment.
+      const storedText = read();
+      const stored = stale || putByAnother(storedText) ? readableSave(storedText, now()) : null;
+      const next = erasedSave(data, now(), random, stored);
       const live = data as unknown as Record<string, unknown>;
       for (const name of Object.keys(live)) delete live[name];
       Object.assign(data, next);

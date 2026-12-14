@@ -277,7 +277,10 @@ Reopening the Tonight tab shows the lit board and that same note.
 
 After **Done for today** at most ONE follow-up may appear per session, in this order of priority:
 the reminder offer (section 8) if eligible, else the monthly wellbeing question if due. A stale
-copy (section 8, Two copies) asks neither.
+copy (section 8, Two copies) asks neither. The monthly question counts as asked from the moment it
+is on screen, as the reminder offer does: its time is written at once, so a page closed or reloaded
+with it open, or a copy that another copy saves over before it is answered, does not ask it again
+within the month. An answer adds itself and its time; **Skip** and the close mark add nothing.
 
 The game compares the night with the clock on every tick, four times a second, so a new night is
 noticed within a moment of 00:00 UTC. A night that rolls over while a line is in progress may still
@@ -414,7 +417,10 @@ reported in its place when the link in the text is the portal's own invite link.
 `session_end`: page hidden or
 closed; flush sinks. A stale copy (section 8, Two copies) flushes the sinks only and leaves the
 stored event log alone. `settings_change`: one per changed setting, including the reminder switch and
-the lamp glass; a calendar entry switches nothing on and sends none; the statistics switch is
+the lamp glass; a reminder time typed with the keyboard is one change, sent when the entry is
+finished (the focus leaves the field, Enter is pressed, the field rests for 1.5 s, or the page is
+hidden or about to go), a time from a picker is sent at once, and a cleared time field sends none;
+a calendar entry switches nothing on and sends none; the statistics switch is
 applied before its own change is reported, so "off" stays on the device and "on" is the first
 thing a sink hears. `journal_page_view` is not sent for a sheet that shows no page (the
 lantern-only arm); discovery notes still report. `error`: `window.onerror` and unhandled rejections, message trimmed to 120
@@ -454,14 +460,19 @@ same way and shows no notice. A stale copy does not write the stored event log e
 hidden or closed it calls `Analytics.flush({ localLog: false })`, so the sinks still hear its
 `session_end` and the log in storage stays the other copy's (after an erase there, the new player's
 alone). Nor does it touch the reminder: it never writes the worker's copy of the reminder or
-registers or removes the wake-up, it asks no follow-up after **Done for today**, and its reminder
-switch, calendar button and time, and **Remind me** on a reminder offer that was already open when
-it became stale, change nothing and bring the notice back (the time field shows the kept time
-again). A notice that stays (this one or the update toast, `durationMs: 0`) never hides the last
-control of a scrolling tab: while one is shown, More and the Journal carry the class
-`is-under-notice` and end with extra room as high as the part the notice covers (`--notice-room`,
-measured by `src/ui/index.ts` after each render and on resize, kept while a sheet moves the notice
-to the top, none where the notice lies beside the view).
+registers or removes the wake-up (save for one race: a switch turned on while the copy was still
+current, whose browser dialog is answered after the other copy saved, still registers the wake-up
+and writes the worker's copy, until a current copy next syncs the stored save). It asks no
+follow-up after **Done for today**, and its reminder switch, calendar button and time, **Remind
+me** on a reminder offer that was already open when it became stale, and the answers, **Skip** and
+close mark of a monthly question that was already open then, change nothing and bring the notice
+back: the sheet closes, nothing is kept, no `wellbeing_survey` is sent and no thanks is shown, and
+the time field shows the kept time again. A cleared time field shows the kept time again without
+the notice, as in any copy: no time was chosen. A notice that stays (this one or the update toast,
+`durationMs: 0`) never hides the last control of a scrolling tab: while one is shown, More and the
+Journal carry the class `is-under-notice` and end with extra room as high as the part the notice
+covers (`--notice-room`, measured by `src/ui/index.ts` after each render and on resize, kept while a
+sheet moves the notice to the top, none where the notice lies beside the view).
 
 *Erase progress* (in More) starts the game over: a new anonymous player id, first night, daily
 puzzles, streak, journal, discoveries, Night Watch run, lamp glass, statistics and wellbeing
@@ -469,22 +480,26 @@ answers. It keeps what the player told the game about themselves: every setting 
 haptics, contrast, text size, reduced motion, anonymous statistics, the reminder switch and time),
 the record that the reminder was offered and how it was answered, the time of the last wellbeing
 question, and where the first visit came from. It is the player's explicit wish, so it is written
-even from a stale copy, which is then no longer stale. The local event log is emptied
-(`Analytics.forget`) and the page reloads, so that every later event belongs to the new player;
-from the erase until the reload nothing is reported. Nothing a statistics service kept in the
-browser outlives the erase. `forget()` lets every remote sink go for the rest of the page (a running
-SDK is switched off through its own flag, so not even its session end leaves as the page closes; a
-file still on its way is not started when it arrives), removes every `localStorage` entry whose
-name begins with `GA::<this build's game key>::` (GameAnalytics keeps its player id, session count
-and unsent events there; another game's entries on the same origin stay) and writes the mark
-`kl.erased.v1`. The next page load removes such entries again before any service is started,
-because the closing page's SDK may write some after the erase, and clears the mark. PostHog runs
-with `persistence: 'memory'` and keeps nothing in the browser. The page load that follows an erase
-says so once with a toast, unless it opens on a bare first night, which is its own confirmation
-(`main.ts` reads the mark before the services are created and passes it as `AppDeps.erased`).
-Where the save is not kept between page loads (storage refused) there is no reload, since it would
-undo the settings: the page goes on as the new player and shows that toast itself, on the same
-condition.
+even from a stale copy, which is then no longer stale. A stale copy takes the reminder switch and
+time and the record of the reminder offer from the stored save, where the other copy may have
+changed them and which the worker and the wake-up follow, and keeps the later of the two times of
+the last wellbeing question; the other settings and where the first visit came from are kept as
+this copy shows them. Where the stored save cannot be read, all that is kept is this copy's. The
+local event log is emptied (`Analytics.forget`) and the page reloads, so that every later event
+belongs to the new player; from the erase until the reload nothing is reported. Nothing a statistics
+service kept in the browser outlives the erase. `forget()` lets every remote sink go for the rest of
+the page (a running SDK is switched off through its own flag, so not even its session end leaves as
+the page closes; a file still on its way is not started when it arrives), removes every
+`localStorage` entry whose name begins with `GA::<this build's game key>::` (GameAnalytics keeps its
+player id, session count and unsent events there; another game's entries on the same origin stay)
+and writes the mark `kl.erased.v1`. The next page load removes such entries again before any service
+is started, because the closing page's SDK may write some after the erase, and clears the mark.
+PostHog runs with `persistence: 'memory'` and keeps nothing in the browser. The page load that
+follows an erase says so once with a toast, unless it opens on a bare first night, which is its own
+confirmation (`main.ts` reads the mark before the services are created and passes it as
+`AppDeps.erased`). Where the save is not kept between page loads (storage refused) there is no
+reload, since it would undo the settings: the page goes on as the new player and shows that toast
+itself, on the same condition.
 
 **Analytics.** A facade with sinks. `local`: ring buffer of the last 200 events (for the debug
 panel and tests), always on. `console`: in development. `posthog` and `gameanalytics`: only when
@@ -810,15 +825,16 @@ falls during a page's life and is not saved.
   closed; a puzzle finished after it gets the late sheet, alone), when a board that gives way is
   reported (a skip overtaken by a friend's island included), a resting streak (the offer's words,
   the line under tonight's board, mended by an island or started fresh), challenge link, storage
-  blocked, keyboard only play, the focus ring after a tap, a click and a key (the board's read from
-  its pixels), slips of the finger, restart under 300 ms, where a toast rests, the 2D canvas without
-  WebGL, what a build with statistics keys sends, the PWA offline, the portal build with a stand-in
-  SDK, and the artifact build inside a sandboxed, CSP-restricted iframe. Every test plays a night it
-  chose (night 3 unless it pins another), so the suite gives the same answer on any date; each build
-  sets every build variable itself; and nothing a test does leaves the machine (a dead proxy, on
-  every browser context and on the browser itself, stands behind the routes that answer outside
-  requests, and refuses a worker's WebSocket, which no route sees). How to run it: README,
-  "End-to-end tests".
+  blocked, keyboard only play, two copies of the game in one browser (the stale copy's notice, and
+  its reminder time field going back to the kept time), a reminder time typed with the keys reported
+  once, the focus ring after a tap, a click and a key (the board's read from its pixels), slips of
+  the finger, restart under 300 ms, where a toast rests, the 2D canvas without WebGL, what a build
+  with statistics keys sends, the PWA offline, the portal build with a stand-in SDK, and the
+  artifact build inside a sandboxed, CSP-restricted iframe. Every test plays a night it chose (night
+  3 unless it pins another), so the suite gives the same answer on any date; each build sets every
+  build variable itself; and nothing a test does leaves the machine (a dead proxy, on every browser
+  context and on the browser itself, stands behind the routes that answer outside requests, and
+  refuses a worker's WebSocket, which no route sees). How to run it: README, "End-to-end tests".
 - **Test hook.** In development, debug mode (`#debug`) or with `?e2e=1`, `window.__kl` exposes:
   `ready` (promise), `state()`, `level()`, `path()`, `cellCenter(cell)` (client coordinates),
   `events()`, `setDayOffset(days)`, `solve()` and `save()`. It is not present in normal play.

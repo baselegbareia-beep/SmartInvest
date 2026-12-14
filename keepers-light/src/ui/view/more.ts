@@ -53,7 +53,8 @@ function reminders(reminder: ReminderVM, on: Handlers): TemplateResult {
       : switchRow('kl-reminder', 'Daily reminder', '', reminder.enabled, on.reminderToggle, 'reminder')}
     <label class="row row--field">
       <span class="row__label">Time</span>
-      <input class="timefield" type="time" .value=${reminder.time} data-reminder-time @change=${on.reminderTime} />
+      <input class="timefield" type="time" .value=${reminder.time} data-reminder-time
+        @change=${on.reminderTime} @keydown=${on.reminderTime} @pointerdown=${on.reminderTime} @blur=${on.reminderTime} />
     </label>
     ${reminder.capability === 'calendar'
       ? html`<div class="row row--action">

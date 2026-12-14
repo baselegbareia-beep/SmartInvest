@@ -45,7 +45,7 @@ import { recordReminderDecision, recordReminderPrompt, reminderIsOn, shouldOffer
 import { MECHANICS, type SaveStore } from '../meta/save';
 import { challengeReplyText, dailyShareText, gameLinkText, watchChallengeText } from '../meta/share';
 import { reconcileStreak, startFresh } from '../meta/streak';
-import { breakNoteDue, recordSurvey, surveyDue } from '../meta/wellbeing';
+import { breakNoteDue, recordSurvey, recordSurveyShown, surveyDue } from '../meta/wellbeing';
 import type { App, AppDeps, Shortcut, TestApi } from './ports';
 import type {
   AppState,
@@ -2216,14 +2216,30 @@ export function createApp(deps: AppDeps): App {
     syncReminders();
     track('settings_change', { key: 'reminders', value: formatTime(time.hour, time.minute) });
     invalidate();
+    // A time typed just before the page went is sent as it goes (src/ui/index.ts), and a browser
+    // may give the interface the page's last event after src/main.ts has had the save written for
+    // the last time: written now, so that it is kept.
+    if (hidden) saves.flush();
   }
 
   // --- Wellbeing ---------------------------------------------------------------------------------------
 
   function openSurvey(): void {
+    // Asked once a month, and being on screen is what counts: written at once, so a page closed or
+    // reloaded with the question open, or a copy that falls behind before it is answered, does not
+    // ask it again within the month.
+    saves.update((s) => recordSurveyShown(s, clock.now()));
+    saves.flush();
     openSheet(surveySheet(), (action, value) => {
+      // Another copy saved while the question was open: no answer given here could be kept, so
+      // none is sent or thanked for, and the notice comes back (as for "Remind me" on an open offer).
+      if (saves.isStale()) {
+        tellStale();
+        closeSheet();
+        return;
+      }
       const answer = action === 'primary' && (value === 'yes' || value === 'unsure' || value === 'no') ? value : 'skipped';
-      saves.update((s) => recordSurvey(s, answer, clock.now()));
+      if (answer !== 'skipped') saves.update((s) => recordSurvey(s, answer, clock.now()));
       track('wellbeing_survey', { answer });
       // Points at More's switch only while it shows the reminder on there.
       if (answer === 'no') toast(TOASTS.surveyNo(reminderIsOn(save, reminders.capability(), reminders.permission())));

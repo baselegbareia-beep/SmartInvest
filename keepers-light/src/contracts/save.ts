@@ -125,6 +125,7 @@ export interface SaveData {
   };
 
   wellbeing: {
+    /** When the monthly question was last on screen, or answered (the time of the answer); null before the first. */
     lastSurveyAt: number | null;
     answers: Array<{ at: number; answer: 'yes' | 'unsure' | 'no' }>;
   };

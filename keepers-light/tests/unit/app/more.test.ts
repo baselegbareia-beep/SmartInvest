@@ -206,6 +206,19 @@ describe('reminders in More', () => {
     expect(world.state().more.reminder).toMatchObject({ enabled: false, time: '06:45' });
   });
 
+  it('a time that arrives after the page was hidden is written at once, as the last save has already been made', () => {
+    const world = inMore();
+    world.app.pageHidden();
+    const stored = (): unknown => JSON.parse(world.store.get(GAME.storage.save)!).settings.reminders;
+    expect(stored()).toEqual({ enabled: false, hour: 20, minute: 0 });
+
+    // The interface sends a time still being typed as the page goes; a browser may deliver that
+    // after src/main.ts's own listener has hidden the page.
+    world.dispatch({ type: 'reminder_time', time: '05:45' });
+    expect(stored()).toEqual({ enabled: false, hour: 5, minute: 45 });
+    expect(world.analytics.last('settings_change')).toEqual({ key: 'reminders', value: '05:45' });
+  });
+
   it('a switch the browser refuses stays off', async () => {
     const world = inMore({ prepare: (fakes) => (fakes.reminders.answer = 'denied') });
     world.dispatch({ type: 'reminder_toggle', on: true });
@@ -591,6 +604,52 @@ describe('wellbeing', () => {
     expect(world.save.wellbeing.answers).toEqual([]);
     expect(world.save.wellbeing.lastSurveyAt).toBe(world.clock.now());
     expect(world.state().toast).toBeNull();
+  });
+
+  it('a skip adds nothing to what showing it recorded; an answer adds itself, with its own time', () => {
+    const skipped = toSurvey();
+    const shownAt = skipped.clock.now();
+    skipped.advance(5000);
+    skipped.answer('dismiss');
+    expect(skipped.analytics.of('wellbeing_survey')).toEqual([{ answer: 'skipped' }]);
+    expect(skipped.save.wellbeing).toEqual({ lastSurveyAt: shownAt, answers: [] });
+
+    const answered = toSurvey();
+    answered.advance(5000);
+    answered.answer('primary', 'no');
+    expect(answered.analytics.of('wellbeing_survey')).toEqual([{ answer: 'no' }]);
+    expect(answered.save.wellbeing).toEqual({ lastSurveyAt: answered.clock.now(), answers: [{ at: answered.clock.now(), answer: 'no' }] });
+  });
+
+  // fixcheck-stale-3: the time was stored only with the answer or the skip, so a question that was
+  // open when the page was reloaded or closed came again after the next daily.
+  it('is recorded as asked the moment it is shown, so a page reloaded with it open does not ask it again within the month', () => {
+    const noReminders = (fakes: Fakes): void => {
+      fakes.reminders.means = 'none';
+    };
+    const world = toSurvey();
+    world.sheet('survey');
+    const shownAt = world.clock.now();
+    // Written at once, not at the next scheduled write.
+    expect(JSON.parse(world.store.get(GAME.storage.save)!).wellbeing).toEqual({ lastSurveyAt: shownAt, answers: [] });
+    expect(world.analytics.count('wellbeing_survey')).toBe(0);
+
+    // The next night, the page reloaded: tonight's daily brings no question.
+    world.clock.jump(MS_PER_DAY);
+    const next = world.reload({ prepare: noReminders });
+    expect(next.state().sheet).toBeNull();
+    next.view.light();
+    next.answer('primary');
+    expect(next.state().sheet).toBeNull();
+    expect(next.analytics.count('wellbeing_survey')).toBe(0);
+    expect(next.save.wellbeing.lastSurveyAt).toBe(shownAt);
+
+    // A month after it was shown, it is asked again.
+    next.clock.jump(29 * MS_PER_DAY);
+    const later = next.reload({ prepare: noReminders, tunables: { streak: { mode: 'none' } } });
+    later.view.light();
+    later.answer('primary');
+    later.sheet('survey');
   });
 
   it('counts play time only while the player is doing something, and the run only while it can be played', () => {

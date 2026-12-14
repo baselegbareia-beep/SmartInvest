@@ -14,9 +14,9 @@ import {
   SAVE_VERSION,
   SAVE_WRITE_INTERVAL_MS,
 } from '../../../src/meta/save';
-import { recordSurvey } from '../../../src/meta/wellbeing';
+import { recordSurvey, recordSurveyShown } from '../../../src/meta/wellbeing';
 import { cpuMs } from '../cpuTime';
-import { DAY, manualScheduler, memoryStore, seededRandom, type MemoryStore } from './helpers';
+import { DAY, HOUR, manualScheduler, memoryStore, seededRandom, type MemoryStore } from './helpers';
 
 const NOW = Date.UTC(2026, 11, 12, 20, 0);
 const KEY = GAME.storage.save;
@@ -1084,6 +1084,64 @@ describe('erasedSave', () => {
     after.wellbeing.lastSurveyAt = null;
     expect(JSON.stringify(before)).toBe(snapshot);
   });
+
+  // fixcheck-stale-1: an erase in a stale copy wrote that copy's older record of the reminder offer
+  // and its older reminder over what the other copy had stored, so the one-time offer came back.
+  describe('in a stale copy, given the save another copy stored since', () => {
+    /** The other copy's save: it made the offer and had it declined, switched the reminder off at 06:30, asked the question later, and differs in every other setting too. */
+    function otherCopy(): SaveData {
+      const stored = aboutThePlayer(busySave());
+      stored.settings = { sound: true, ambience: true, haptics: true, contrast: 'normal', textSize: 'standard', reduceMotion: false, analytics: true, reminders: { enabled: false, hour: 6, minute: 30 } };
+      stored.reminders = { promptedAt: NOW - 2 * DAY, decision: 'declined', lastNotifiedNight: null };
+      stored.wellbeing = { lastSurveyAt: NOW, answers: [] };
+      stored.firstSource = 'share_game';
+      return stored;
+    }
+
+    it('takes the reminder and the record of its offer from there, and every other setting and the first source from this copy', () => {
+      const before = aboutThePlayer(busySave());
+      const stored = otherCopy();
+      const after = erasedSave(before, LATER, seededRandom(5), stored);
+      expect(after.settings).toEqual({ ...before.settings, reminders: { enabled: false, hour: 6, minute: 30 } });
+      expect(after.reminders).toEqual({ promptedAt: NOW - 2 * DAY, decision: 'declined', lastNotifiedNight: null });
+      expect(after.wellbeing).toEqual({ lastSurveyAt: NOW, answers: [] });
+      expect(after.firstSource).toBe('share_daily');
+    });
+
+    it('everything else is a new save, as from a copy that is not stale', () => {
+      const before = aboutThePlayer(busySave());
+      const after = erasedSave(before, LATER, seededRandom(5), otherCopy());
+      const blank = newSave(LATER, seededRandom(5));
+      for (const name of Object.keys(blank) as Array<keyof SaveData>) {
+        if (!(KEPT as readonly string[]).includes(name)) expect(after[name], name).toEqual(blank[name]);
+      }
+      expectValid(after);
+    });
+
+    it.each([
+      // this copy's time of the last wellbeing question, the stored one, the one kept
+      [NOW - DAY, NOW, NOW],
+      [NOW, NOW - DAY, NOW],
+      [null, NOW - DAY, NOW - DAY],
+      [NOW - DAY, null, NOW - DAY],
+      [null, null, null],
+    ])('keeps the later time of the last wellbeing question: here %s, stored %s, kept %s', (here, there, kept) => {
+      const before = aboutThePlayer(busySave());
+      before.wellbeing.lastSurveyAt = here;
+      const stored = otherCopy();
+      stored.wellbeing.lastSurveyAt = there;
+      expect(erasedSave(before, LATER, seededRandom(5), stored).wellbeing.lastSurveyAt).toBe(kept);
+    });
+
+    it('shares nothing with the stored save either', () => {
+      const stored = otherCopy();
+      const snapshot = JSON.stringify(stored);
+      const after = erasedSave(aboutThePlayer(busySave()), LATER, seededRandom(5), stored);
+      after.settings.reminders.hour = 12;
+      after.reminders.decision = 'accepted';
+      expect(JSON.stringify(stored)).toBe(snapshot);
+    });
+  });
 });
 
 describe('createSaveStore: two copies of the game on one device', () => {
@@ -1400,6 +1458,120 @@ describe('createSaveStore: two copies of the game on one device', () => {
     expect(JSON.parse(store.values.get(KEY)!)).toEqual(b.saves.data);
     expect(a.saves.isStale()).toBe(true);
     expect(a.told.times).toBe(1);
+  });
+
+  // fixcheck-stale-1: the erase took everything it keeps from the stale copy's older picture.
+  describe('erase on a stale copy keeps what the other copy stored about the reminder and the last question', () => {
+    /** The store with a save in which no reminder offer was made yet, the reminder is off at 20:00 and the question was asked a day ago. */
+    function beforeTheOffer(): MemoryStore {
+      const store = memoryStore();
+      const save = busySave();
+      save.reminders = { promptedAt: null, decision: null, lastNotifiedNight: null };
+      save.settings.reminders = { enabled: false, hour: 20, minute: 0 };
+      save.wellbeing.lastSurveyAt = NOW - DAY;
+      store.values.set(KEY, JSON.stringify(save));
+      return store;
+    }
+    const stored = (store: MemoryStore): SaveData => JSON.parse(store.values.get(KEY)!) as SaveData;
+
+    it('the reminder offer the other copy made and had answered: it is kept, so it is not made again', () => {
+      const store = beforeTheOffer();
+      const a = copy(store, 1);
+      const b = copy(store, 2);
+      // B shows the offer, which is written at once, and the player answers "Not now" there.
+      b.saves.update((save) => recordReminderPrompt(save, NOW));
+      b.saves.flush();
+      b.saves.update((save) => recordReminderDecision(save, 'declined', NOW + 5000));
+      b.saves.flush();
+      const fromB = stored(store).reminders;
+      expect(fromB).toEqual({ promptedAt: NOW + 5000, decision: 'declined', lastNotifiedNight: null });
+      expect(a.saves.data.reminders).toEqual({ promptedAt: null, decision: null, lastNotifiedNight: null });
+
+      // A has not asked whether it is stale yet: the erase finds out by itself.
+      a.saves.erase();
+      expect(a.saves.isStale()).toBe(false);
+      expect(a.saves.data.reminders).toEqual(fromB);
+      expect(stored(store).reminders).toEqual(fromB);
+      expect(stored(store).playerId).toBe(a.saves.data.playerId);
+
+      // The new player lights three dailies: the offer is not made again.
+      for (let night = 1; night <= 3; night++) a.saves.update(lightNight(night));
+      expect(shouldOfferReminder(a.saves.data, DEFAULT_TUNABLES.reminders, 'best_effort', 'default')).toBe(false);
+    });
+
+    it.each([
+      ['switched on at 06:30', { enabled: true, hour: 6, minute: 30 }],
+      ['moved to 05:45, still off', { enabled: false, hour: 5, minute: 45 }],
+      ['switched on, at the same time', { enabled: true, hour: 20, minute: 0 }],
+    ])('the reminder the other copy %s: kept as stored there, while every other setting is this copy\'s', (_, reminder) => {
+      const store = beforeTheOffer();
+      const a = copy(store, 1);
+      a.saves.update((save) => (save.settings.textSize = 'standard'));
+      const b = copy(store, 2);
+      b.saves.update((save) => {
+        save.settings.reminders = { ...reminder };
+        save.settings.sound = true;
+      });
+      b.saves.flush();
+      expect(a.saves.isStale()).toBe(true);
+
+      a.saves.erase();
+      for (const save of [a.saves.data, stored(store)]) {
+        expect(save.settings).toEqual({ ...busySave().settings, textSize: 'standard', reminders: reminder });
+        expect(save.settings.sound).toBe(false);
+      }
+    });
+
+    it.each([
+      ['the other copy asked it later', NOW - DAY, NOW, NOW],
+      ['this copy asked it later', NOW, NOW - DAY, NOW],
+    ])('the last wellbeing question: %s, and the later time is kept', (_, here, there, kept) => {
+      const store = beforeTheOffer();
+      const a = copy(store, 1);
+      const b = copy(store, 2);
+      b.saves.update((save) => recordSurveyShown(save, there));
+      b.saves.update((save) => (save.stats.undos += 1));
+      b.saves.flush();
+      expect(a.saves.isStale()).toBe(true);
+      // A stale copy is still played in memory.
+      a.saves.update((save) => recordSurveyShown(save, here));
+
+      a.saves.erase();
+      expect(a.saves.data.wellbeing.lastSurveyAt).toBe(kept);
+      expect(stored(store).wellbeing.lastSurveyAt).toBe(kept);
+    });
+
+    it.each([
+      ['text that is not a save', 'not a save'],
+      ['a save from a newer version', JSON.stringify({ v: SAVE_VERSION + 1, settings: { reminders: { enabled: true, hour: 6, minute: 30 } } })],
+    ])('where storage holds %s, everything kept is this copy\'s', (_, text) => {
+      const store = memoryStore();
+      store.values.set(KEY, JSON.stringify(busySave()));
+      const a = copy(store, 1);
+      store.values.set(KEY, text);
+      expect(a.saves.isStale()).toBe(true);
+
+      a.saves.erase();
+      const before = busySave();
+      for (const save of [a.saves.data, stored(store)]) {
+        expect(save.settings).toEqual(before.settings);
+        expect(save.reminders).toEqual(before.reminders);
+        expect(save.wellbeing.lastSurveyAt).toBe(before.wellbeing.lastSurveyAt);
+      }
+    });
+
+    it('a copy that is not stale erases from its own picture, also with a change it has not written yet', () => {
+      const store = beforeTheOffer();
+      const a = copy(store, 1);
+      a.saves.update((save) => recordReminderPrompt(save, NOW + HOUR));
+      a.saves.update((save) => recordSurveyShown(save, NOW - 2 * DAY));
+      expect(stored(store).reminders.promptedAt).toBeNull();
+
+      a.saves.erase();
+      expect(stored(store).reminders).toEqual({ promptedAt: NOW + HOUR, decision: null, lastNotifiedNight: null });
+      expect(stored(store).wellbeing.lastSurveyAt).toBe(NOW - 2 * DAY);
+      expect(a.told.times).toBe(0);
+    });
   });
 
   it('after an erase a copy can fall behind again, and is told again', () => {

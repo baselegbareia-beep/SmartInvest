@@ -12,7 +12,7 @@ import {
   type ReminderPermission,
 } from '../../../src/meta/reminderPolicy';
 import { newSave, parseSave } from '../../../src/meta/save';
-import { breakNoteDue, recordSurvey, surveyDue, SURVEY_MIN_SAVE_AGE_DAYS } from '../../../src/meta/wellbeing';
+import { breakNoteDue, recordSurvey, recordSurveyShown, surveyDue, SURVEY_MIN_SAVE_AGE_DAYS } from '../../../src/meta/wellbeing';
 import { DAY, MINUTE, seededRandom } from './helpers';
 
 const CREATED = Date.UTC(2026, 11, 7, 9, 0);
@@ -84,6 +84,26 @@ describe('surveyDue', () => {
   });
 });
 
+// fixcheck-stale-3: the time was stored only with an answer or a skip, so a question left open
+// at a reload, or answered in a copy that another copy had saved over, was asked again.
+describe('recordSurveyShown', () => {
+  it('being on screen is what counts: the time is stored, no answer is, and the question rests for the month', () => {
+    const save = player(5);
+    expect(surveyDue(save, CREATED + 8 * DAY, WELLBEING)).toBe(true);
+    recordSurveyShown(save, CREATED + 8 * DAY);
+    expect(save.wellbeing).toEqual({ lastSurveyAt: CREATED + 8 * DAY, answers: [] });
+    expect(surveyDue(save, CREATED + 37 * DAY, WELLBEING)).toBe(false);
+    expect(surveyDue(save, CREATED + 38 * DAY, WELLBEING)).toBe(true);
+  });
+
+  it('keeps the answers already given', () => {
+    const save = player(5);
+    recordSurvey(save, 'yes', CREATED + 8 * DAY);
+    recordSurveyShown(save, CREATED + 38 * DAY);
+    expect(save.wellbeing).toEqual({ lastSurveyAt: CREATED + 38 * DAY, answers: [{ at: CREATED + 8 * DAY, answer: 'yes' }] });
+  });
+});
+
 describe('recordSurvey', () => {
   it.each(['yes', 'unsure', 'no'] as const)('"%s" stores the time and the answer', (answer) => {
     const save = player(5);
@@ -92,12 +112,11 @@ describe('recordSurvey', () => {
     expect(surveyDue(save, CREATED + 9 * DAY, WELLBEING)).toBe(false);
   });
 
-  it('a skip counts as shown: the time is stored, no answer is', () => {
+  it('an answer given a while after the question was shown is kept with its own time', () => {
     const save = player(5);
-    recordSurvey(save, 'skipped', CREATED + 8 * DAY);
-    expect(save.wellbeing).toEqual({ lastSurveyAt: CREATED + 8 * DAY, answers: [] });
-    expect(surveyDue(save, CREATED + 37 * DAY, WELLBEING)).toBe(false);
-    expect(surveyDue(save, CREATED + 38 * DAY, WELLBEING)).toBe(true);
+    recordSurveyShown(save, CREATED + 8 * DAY);
+    recordSurvey(save, 'unsure', CREATED + 8 * DAY + 5 * MINUTE);
+    expect(save.wellbeing).toEqual({ lastSurveyAt: CREATED + 8 * DAY + 5 * MINUTE, answers: [{ at: CREATED + 8 * DAY + 5 * MINUTE, answer: 'unsure' }] });
   });
 
   it('comes back once a month, and keeps the last 24 answers', () => {

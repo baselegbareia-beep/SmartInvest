@@ -34,6 +34,8 @@ import { discoveryReadId, pageReadId, Stopwatch, VisitLog } from './lib/reading'
 import type { ReadReport } from './lib/reading';
 import { gainedItsNote, lostItsFocus, sheetKey, sheetStep } from './lib/sheets';
 import { isClockTime, msUntilNextPuzzleTextChanges } from './lib/time';
+import { ENTRY_QUIET_MS, entryStep, fieldEvent, NO_ENTRY, sentTime, shownAfter } from './lib/timeEntry';
+import type { Entry, FieldEvent } from './lib/timeEntry';
 import { toastClock } from './lib/toastClock';
 import { buildShell } from './shell';
 import { headerView, tabsView } from './view/chrome';
@@ -151,6 +153,10 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   let eraseArmedAt = 0;
   /** When the last press anywhere began (performance.now()), -Infinity before the first. */
   let pressedAt = Number.NEGATIVE_INFINITY;
+  /** More's reminder time field: the entry in it, the field while one waits, and its quiet clock (./lib/timeEntry). */
+  let timeEntry: Entry = NO_ENTRY;
+  let timeField: HTMLInputElement | null = null;
+  let timeQuiet = 0;
 
   let openSheetKey: string | null = null;
   let shownSheet: Sheet | null = null;
@@ -221,6 +227,43 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   });
 
   // --- What the player does -------------------------------------------------------------------------
+
+  /**
+   * An entry in More's reminder time field is finished: its time, if it holds one, goes to the
+   * app, and the field shows the kept time where it holds something else: a clear, or a time that
+   * was not kept (a copy that another copy has saved over keeps none). lit-html sets `.value` again
+   * only when the state's time changes, so the field is put right here, from the state that
+   * dispatch has just published.
+   */
+  const finishTimeEntry = (field: HTMLInputElement): void => {
+    const time = sentTime(field.value);
+    if (time !== null) dispatch({ type: 'reminder_time', time });
+    const shown = shownAfter(field.value, state.more.reminder?.time ?? null);
+    if (shown !== null) field.value = shown;
+  };
+
+  /** Something happened at More's reminder time field: one entry is one change (./lib/timeEntry). */
+  const onTimeField = (field: HTMLInputElement, happened: FieldEvent): void => {
+    const next = entryStep(timeEntry, happened);
+    timeEntry = next.entry;
+    const waiting = next.entry.pending ? field : null;
+    // Heard only while an entry waits: a beforeunload listener keeps a page out of Firefox's
+    // back-forward cache.
+    if (waiting !== null && timeField === null) window.addEventListener('beforeunload', onLeaving, true);
+    if (waiting === null && timeField !== null) window.removeEventListener('beforeunload', onLeaving, true);
+    timeField = waiting;
+    if (next.clock !== 'keep') {
+      window.clearTimeout(timeQuiet);
+      timeQuiet = 0;
+    }
+    if (next.clock === 'restart') {
+      timeQuiet = window.setTimeout(() => {
+        timeQuiet = 0;
+        onTimeField(field, { kind: 'quiet' });
+      }, ENTRY_QUIET_MS);
+    }
+    if (next.finish) finishTimeEntry(field);
+  };
 
   const on: Handlers = {
     tab: (event) => dispatch({ type: 'tab', tab: dataOf(event, 'tab') as TabId }),
@@ -303,13 +346,8 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       if (state.more.reminder) dispatch({ type: 'reminder_toggle', on: !state.more.reminder.enabled });
     },
     reminderTime: (event) => {
-      const field = event.currentTarget as HTMLInputElement;
-      if (!isClockTime(field.value)) return;
-      dispatch({ type: 'reminder_time', time: field.value });
-      // A time the app did not keep (a copy that another copy has saved over keeps none) does not
-      // stay in the field: lit-html sets `.value` again only when the state's time changes.
-      const kept = state.more.reminder?.time;
-      if (kept !== undefined && field.value !== kept) field.value = kept;
+      const happened = fieldEvent(event);
+      if (happened !== null) onTimeField(event.currentTarget as HTMLInputElement, happened);
     },
     simple: (event) => {
       const type = dataOf(event, 'intent');
@@ -853,6 +891,20 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   const onVisibility = (): void => setPageVisible(document.visibilityState !== 'hidden');
   const onPageHide = (): void => setPageVisible(false);
   const onPageShow = (): void => setPageVisible(document.visibilityState !== 'hidden');
+  /**
+   * The page is hidden or about to go: a time still being typed is sent now, so nothing typed is
+   * lost. It has to be heard before src/main.ts tells the app to save and end the session, so that
+   * the time is saved and reported with them. `visibilitychange` (a tab or an app put away) goes to
+   * the document, and is heard first on the window in the capture phase. A page that is closed,
+   * reloaded or sent to another address gets `pagehide` before `visibilitychange`, and Chromium
+   * gives `pagehide` to the window's listeners in the order they were added, src/main.ts's first:
+   * so the entry is sent at `beforeunload`, which comes before both. `pagehide` remains for a page
+   * that goes without `beforeunload` (Safari on iOS has none): it may come after src/main.ts's, and
+   * the app then writes the time by itself (setReminderTime in src/app/controller.ts).
+   */
+  const onLeaving = (event: Event): void => {
+    if (timeField !== null && (event.type !== 'visibilitychange' || document.visibilityState === 'hidden')) onTimeField(timeField, { kind: 'hidden' });
+  };
 
   document.addEventListener('keydown', onKeydown, true);
   document.addEventListener('pointerdown', onPointerDown, true);
@@ -860,6 +912,8 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   window.addEventListener('pagehide', onPageHide);
   window.addEventListener('pageshow', onPageShow);
   window.addEventListener('resize', onResize);
+  window.addEventListener('visibilitychange', onLeaving, true);
+  window.addEventListener('pagehide', onLeaving, true);
 
   const unsubscribe = store.subscribe((next, previous) => onState(next, previous));
   if (document.visibilityState === 'hidden') visits.setActive(false, now());
@@ -880,6 +934,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       toastTimes.stop();
       window.clearTimeout(doneTimer);
       window.clearTimeout(sheetLeaveTimer);
+      window.clearTimeout(timeQuiet);
       watcher.disconnect();
       document.removeEventListener('keydown', onKeydown, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
@@ -887,6 +942,9 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('visibilitychange', onLeaving, true);
+      window.removeEventListener('pagehide', onLeaving, true);
+      window.removeEventListener('beforeunload', onLeaving, true);
       for (const name of Object.values(BODY_CLASSES)) document.body.classList.remove(name);
       document.body.style.removeProperty('--glass');
       for (const region of [shell.header, shell.hud, shell.cover, shell.below, shell.journal, shell.more, shell.tabs, shell.layer]) render(null, region);

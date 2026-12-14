@@ -481,6 +481,9 @@ describe('a copy that another copy has saved over leaves the reminder alone', ()
     const { a } = await behindB();
     await changesNothing(a, () => a.dispatch({ type: 'reminder_time', time: '05:45' }));
     expect(a.state().more.reminder).toMatchObject({ time: '20:00' });
+    // fixcheck-stale-5: also the time it keeps already, which a current copy would let pass in silence.
+    await changesNothing(a, () => a.dispatch({ type: 'reminder_time', time: '20:00' }));
+    expect(a.state().more.reminder).toMatchObject({ time: '20:00' });
   });
 
   it('an offer that was on screen when the other copy saved: "Remind me" changes nothing and brings the notice back', async () => {
@@ -566,11 +569,117 @@ describe('a copy that another copy has saved over leaves the reminder alone', ()
 
     a.dispatch({ type: 'erase_progress' });
     expect(a.saves.isStale()).toBe(false);
-    // The erase keeps this copy's settings (the reminder off here) and knows of no night lit.
-    expect(a.reminders.synced.slice(synced)).toEqual([{ enabled: false, hour: 20, minute: 0, lastCompletedNight: null }]);
+    // fixcheck-stale-1: the erase keeps the reminder as the other copy stored it (switched on there
+    // at 06:30), which the worker already follows, and knows of no night lit.
+    expect(a.reminders.synced.slice(synced)).toEqual([{ enabled: true, hour: 6, minute: 30, lastCompletedNight: null }]);
+    expect(stored(a).settings.reminders).toEqual({ enabled: true, hour: 6, minute: 30 });
 
     a.reminders.allowed = 'granted';
     a.reminders.change();
     expect(a.reminders.synced.slice(synced)).toHaveLength(2);
+  });
+});
+
+// fixcheck-stale-3: the monthly question was recorded only when it was answered or skipped, which a
+// copy that another copy had saved over never writes: an answer given there was sent but not kept,
+// and the question was asked again after the next daily.
+describe('the monthly question, open when another copy saves', () => {
+  const monthOld = (save: SaveData, nowMs: number): void => {
+    withDailies(5)(save);
+    save.createdAt = nowMs - 40 * MS_PER_DAY;
+  };
+  const noReminders: WorldOptions['prepare'] = (fakes) => (fakes.reminders.means = 'none');
+
+  /**
+   * A lights tonight and answers "Done for today": the monthly question is on screen, and its time
+   * is stored at once. B, opened then on the same storage, changes the sound and is put away, so A
+   * is stale with the question open; its notice is put away, so that its coming back can be seen.
+   */
+  function questionOpenInStaleCopy(): { a: World; shownAt: number } {
+    const a = createWorld({ seed: monthOld, prepare: noReminders });
+    a.view.light();
+    a.answer('primary');
+    a.sheet('survey');
+    const shownAt = a.clock.now();
+    expect(stored(a).wellbeing).toEqual({ lastSurveyAt: shownAt, answers: [] });
+
+    const b = a.twin({ prepare: noReminders });
+    b.dispatch({ type: 'setting', key: 'sound', on: false });
+    b.app.pageHidden();
+    a.app.storageChanged(GAME.storage.save);
+    expect(a.saves.isStale()).toBe(true);
+    a.dispatch({ type: 'toast_dismiss' });
+    expect(a.state().toast).toBeNull();
+    a.sheet('survey');
+    return { a, shownAt };
+  }
+
+  it.each([
+    ['"No"', 'primary', 'no'],
+    ['"Yes"', 'primary', 'yes'],
+    ['"Not sure"', 'primary', 'unsure'],
+    ['Skip or the close mark', 'dismiss', undefined],
+  ] as const)('%s there closes it, keeps and sends nothing, thanks for nothing and brings the notice back', (_, action, value) => {
+    const { a, shownAt } = questionOpenInStaleCopy();
+    const events = a.analytics.events.length;
+    const save = JSON.stringify(a.save);
+
+    a.answer(action, value);
+    expect(a.state().sheet).toBeNull();
+    expect(a.analytics.events.slice(events)).toEqual([]);
+    expect(JSON.stringify(a.save)).toBe(save);
+    expect(a.state().toast).toMatchObject(STALE_TOAST);
+    // No thanks waits behind the notice either.
+    a.dispatch({ type: 'toast_dismiss' });
+    expect(a.state().toast).toBeNull();
+    expect(stored(a).wellbeing).toEqual({ lastSurveyAt: shownAt, answers: [] });
+  });
+
+  it('a page stopped with it open, before its next scheduled write, does not bring it back the next night', () => {
+    const a = createWorld({ seed: monthOld, prepare: noReminders });
+    a.view.light();
+    a.answer('primary');
+    a.sheet('survey');
+    // The browser stops the page without hiding it first (a phone that needs the memory): no last write.
+    const c = createWorld({ store: a.store, nowMs: a.clock.now() + MS_PER_DAY, prepare: noReminders });
+    c.view.light();
+    c.answer('primary');
+    expect(c.state().sheet).toBeNull();
+    expect(c.analytics.count('wellbeing_survey')).toBe(0);
+  });
+
+  it('is not asked again the next night, in a copy that is current', () => {
+    const { a } = questionOpenInStaleCopy();
+    a.answer('primary', 'no');
+    a.app.pageHidden();
+
+    // The player goes on in a copy opened the next night.
+    const c = createWorld({ store: a.store, nowMs: a.clock.now() + MS_PER_DAY, prepare: noReminders });
+    expect(c.saves.isStale()).toBe(false);
+    c.view.light();
+    expect(c.save.daily.results[String(TONIGHT + 1)]).toMatchObject({ night: TONIGHT + 1 });
+    c.answer('primary');
+    expect(c.state().sheet).toBeNull();
+    expect(c.analytics.count('wellbeing_survey')).toBe(0);
+  });
+
+  it('a copy that is current asks it, keeps the answer and sends it once, also beside a stale copy', () => {
+    const a = createWorld({ seed: monthOld, prepare: noReminders });
+    a.advance(1000);
+    const b = a.twin({ prepare: noReminders });
+    b.view.light();
+    b.answer('primary');
+    b.sheet('survey');
+    a.app.storageChanged(GAME.storage.save);
+    expect(a.saves.isStale()).toBe(true);
+    expect(b.saves.isStale()).toBe(false);
+
+    b.advance(4000);
+    b.answer('primary', 'unsure');
+    expect(b.state().sheet).toBeNull();
+    expect(b.analytics.of('wellbeing_survey')).toEqual([{ answer: 'unsure' }]);
+    expect(b.state().toast?.text).toBe(TOASTS.surveyThanks);
+    b.app.pageHidden();
+    expect(stored(b).wellbeing).toEqual({ lastSurveyAt: b.clock.now(), answers: [{ at: b.clock.now(), answer: 'unsure' }] });
   });
 });
