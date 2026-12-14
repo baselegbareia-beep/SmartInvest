@@ -1,7 +1,7 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { GAME } from '../../../src/config/game';
 import { TOASTS } from '../../../src/content/strings';
-import { allWritten, finishTonightQuietly, openGame, openTab, passFirstNight, snapshot, toastShown } from './game';
+import { allWritten, finishTonightQuietly, openGame, openTab, passFirstNight, snapshot, stillDrawn, toastShown } from './game';
 
 /**
  * A toast that rests where a test can measure it, in the real game: the notice of a stale copy
@@ -97,21 +97,36 @@ export interface Covered {
 }
 
 /**
- * The elements matching `selector` (those drawn, with a size) and how much of each lies under
- * the resting toast. Only those with some part under it are returned.
+ * The elements matching `selector` that are drawn (with a size, not hidden or faded out), and how
+ * much of each lies under the toast, once they and the toast have come to rest. Only those with
+ * some part under it are returned, so an empty answer means "clear of the toast"; that it could
+ * also mean "nothing was measured" is ruled out: a selector that matches no drawn element fails
+ * the test. Every caller measures something the screen must show.
  */
 export async function underToast(page: Page, selector: string): Promise<Covered[]> {
+  await stillDrawn(page, [selector, '.kl-layer .toast']);
   const toast = await restingToast(page);
-  return page.locator(selector).evaluateAll(
-    (elements, box) =>
-      elements.flatMap((element) => {
+  const { drawn, covered } = await page.locator(selector).evaluateAll(
+    (elements, box) => {
+      const shown = elements.filter((element) => {
         const rect = element.getBoundingClientRect();
-        if (rect.width === 0 || rect.height === 0) return [];
-        const area = Math.max(0, Math.min(box.right, rect.right) - Math.max(box.left, rect.left)) * Math.max(0, Math.min(box.bottom, rect.bottom) - Math.max(box.top, rect.top));
-        if (area <= 0) return [];
-        const label = element.getAttribute('aria-label') ?? element.textContent?.trim().slice(0, 40) ?? '';
-        return [{ what: `${element.tagName.toLowerCase()}.${[...element.classList].join('.')} "${label}"`, area: Math.round(area) }];
-      }),
+        return rect.width > 0 && rect.height > 0 && element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      });
+      return {
+        drawn: shown.length,
+        covered: shown.flatMap((element) => {
+          const rect = element.getBoundingClientRect();
+          const area = Math.max(0, Math.min(box.right, rect.right) - Math.max(box.left, rect.left)) * Math.max(0, Math.min(box.bottom, rect.bottom) - Math.max(box.top, rect.top));
+          if (area <= 0) return [];
+          const label = element.getAttribute('aria-label') ?? element.textContent?.trim().slice(0, 40) ?? '';
+          return [{ what: `${element.tagName.toLowerCase()}.${[...element.classList].join('.')} "${label}"`, area: Math.round(area) }];
+        }),
+      };
+    },
     toast,
   );
+  if (drawn === 0) {
+    throw new Error(`${selector} matches no drawn element: there is nothing to measure against the toast`);
+  }
+  return covered;
 }

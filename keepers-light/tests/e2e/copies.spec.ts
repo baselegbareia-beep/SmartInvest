@@ -20,6 +20,7 @@ import {
   setVisibility,
   settled,
   snapshot,
+  stillDrawn,
   toastShown,
 } from './helpers/game';
 
@@ -195,7 +196,8 @@ for (const size of [
         const scroller = button.closest('.kl-scroll')!;
         scroller.scrollTop = scroller.scrollHeight;
       });
-      await settled(b);
+      // Measured where the button and the notice come to rest: the notice may still be rising.
+      await stillDrawn(b, ['[data-erase="arm"]', '.kl-layer .toast']);
       const centre = await erase.evaluate((button) => {
         const box = button.getBoundingClientRect();
         const x = box.left + box.width / 2;

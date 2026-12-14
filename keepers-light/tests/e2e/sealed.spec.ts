@@ -5,13 +5,14 @@ import type { Page } from '@playwright/test';
 import { ADDRESS } from './helpers/addresses';
 import { BUILD_VARIABLES } from './helpers/builds';
 import { seal, test } from './helpers/fixtures';
-import { DEFAULT_NIGHT, UNPINNED, gameUrl, nightAt, openGame, pinDefaultNight, pinNight, pinnedNight, ready } from './helpers/game';
+import { DEFAULT_NIGHT, UNPINNED, boardShown, gameUrl, nightAt, openGame, pinDefaultNight, pinNight, pinnedNight, ready, sheetShown } from './helpers/game';
 
 /**
  * The rules every other test stands on (playwright.config.ts): nothing the browser sends reaches
  * another machine, no service worker keeps files between tests, every test plays a night it
- * chose, and no `.env` file of the project reaches a build under test. This project runs first;
- * if a test here fails, no other test runs.
+ * chose, and no `.env` file of the project reaches a build under test. This project runs first.
+ * If a test here fails, the phone and desktop tests do not run; the `alone` timing tests still do,
+ * because they are this project's teardown, which Playwright runs whatever the outcome.
  */
 
 const NOWHERE = 'https://example.invalid/';
@@ -99,6 +100,38 @@ plain('a WebSocket to another host is recorded, closed at once, and fails the te
   }
 });
 
+plain("a worker's WebSocket to another host is not seen by the routes, and the dead proxy refuses it", async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const sealed = await seal(context);
+    const page = await context.newPage();
+    await page.goto(ADDRESS.web + 'licenses.txt');
+    const heard = await page.evaluate(
+      () =>
+        new Promise<string[]>((done) => {
+          const source = `const socket = new WebSocket('ws://worker-socket.invalid/live');
+            socket.onopen = () => postMessage('open');
+            socket.onerror = () => postMessage('error');
+            socket.onclose = (event) => postMessage('close ' + event.code);`;
+          const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+          const seen: string[] = [];
+          worker.onmessage = (event) => {
+            const heard = String(event.data);
+            seen.push(heard);
+            if (heard === 'open' || heard.startsWith('close')) done(seen);
+          };
+        }),
+    );
+    // 1006: the connection failed before it opened. A socket the route had closed would say 1008.
+    expect(heard, "what the worker's socket did").toEqual(['error', 'close 1006']);
+    expect(sealed.outside.sockets, 'sockets the routes saw').toEqual([]);
+    expect(sealed.outside.requests).toEqual([]);
+    expect(() => sealed.verify()).not.toThrow();
+  } finally {
+    await context.close();
+  }
+});
+
 test('the web build plays without a service worker in these tests', async ({ page }) => {
   // Playwright's block answers the game's own registration (made once the page has loaded) with this warning.
   const blocked = page.waitForEvent('console', (message) => message.text().includes('Service Worker registration blocked'));
@@ -136,12 +169,15 @@ test("a test's own pin wins over the default night, whichever was made first", a
 
   const later = await browser.newContext({ serviceWorkers: 'block' });
   try {
-    await seal(later);
+    const sealed = await seal(later);
     await pinNight(later, 10);
     await pinDefaultNight(later);
     const other = await later.newPage();
     await openGame(other);
     await onNight(other, 10);
+    // Checked once the context is closed, as `sealedContext` does: a beacon sent while it closes counts.
+    await later.close();
+    sealed.verify();
   } finally {
     await later.close();
   }
@@ -150,10 +186,15 @@ test("a test's own pin wins over the default night, whichever was made first", a
 plain('a game opened without a pinned night is stopped with a message that says how to pin one', async ({ browser }) => {
   const context = await browser.newContext({ serviceWorkers: 'block' });
   try {
-    await seal(context);
+    const sealed = await seal(context);
     const page = await context.newPage();
     await page.goto(gameUrl());
     await expect(ready(page)).rejects.toThrow(UNPINNED);
+    // A test that opened it with `page.goto` and skipped `ready` is stopped where it waits.
+    await expect(boardShown(page, /./)).rejects.toThrow(UNPINNED);
+    await expect(sheetShown(page, 'prologue')).rejects.toThrow(UNPINNED);
+    await context.close();
+    sealed.verify();
   } finally {
     await context.close();
   }

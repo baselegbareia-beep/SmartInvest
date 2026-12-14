@@ -22,20 +22,21 @@ import { buildEnv } from './tests/e2e/helpers/builds';
  *
  * Nothing may leave this machine, in any project:
  *  1. The browser has a dead proxy for every host but 127.0.0.1. A request that escapes a route
- *     handler (a beacon, a keep-alive fetch while a page closes) dies here. Chromium would
- *     otherwise take its proxy from the environment, where a `--host-resolver-rules` flag does
- *     not stop a request.
+ *     handler (a beacon, a keep-alive fetch while a page closes, a WebSocket a worker opens, which
+ *     no route sees) dies here. Chromium would otherwise take its proxy from the environment,
+ *     where a `--host-resolver-rules` flag does not stop a request.
  *  2. Every request to another host is answered from a route on the context and counted
  *     (tests/e2e/helpers/fixtures.ts); a test that did not expect one fails.
  *  3. Service workers are blocked, except in the one PWA test, so no cache leaks between tests.
  *
  * Four projects:
- *  - `sealed` runs first and proves the three rules above. If it fails, nothing else runs.
+ *  - `sealed` runs first and proves the three rules above. If one of its tests fails, the phone
+ *    and desktop tests do not run; the `alone` tests still do (see below).
  *  - `phone` (the default: touch, 390 x 844) and `desktop` (the keyboard tests) run in parallel.
  *  - `alone` holds the tests that measure time (frames, restart, first board). It is the
  *    `teardown` of `sealed`, which is Playwright's way of saying "after everything else, whatever
- *    the outcome", and it has one file, so its tests run one at a time with the machine to
- *    themselves.
+ *    the outcome": it runs even when a sealed test failed. It has one file, so its tests run one
+ *    at a time with the machine to themselves.
  */
 
 const reuse = process.env.KL_E2E_REUSE === '1';

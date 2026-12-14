@@ -14,6 +14,7 @@ import {
   pinNight,
   sheet,
   sheetShown,
+  snapshot,
   solveQuietly,
   toastShown,
 } from './helpers/game';
@@ -21,8 +22,9 @@ import {
 /**
  * 00:00 UTC (DESIGN.md section 6, Done for today and the new night): the game knows the night has
  * turned within a tick of it (250 ms), and the new night's board comes at once when nothing holds
- * it back, or at once when what held it back is over: the done-for-today sheet closed. A puzzle
- * finished just after midnight gets the late sheet, which keeps its own closing line.
+ * it back, or at once when what held it back is over: the done-for-today sheet closed, or tonight's
+ * board lit and still celebrating. A puzzle finished just after midnight gets the late sheet, which
+ * keeps its own closing line and stands alone: the toast that told of the new night goes.
  */
 
 const NIGHT = 3;
@@ -48,9 +50,19 @@ interface Seen {
   boardClock: number | null;
 }
 
+/** The toast on screen and the sheet open with it, as one frame showed them. */
+interface ToastMoment {
+  id: number | null;
+  text: string | null;
+  sheet: string | null;
+}
+
 declare global {
   interface Window {
     __e2eSeen?: Seen;
+    __e2eToasts?: ToastMoment[];
+    /** The page's clock and the open sheet on the first frame that showed the line drawn whole. */
+    __e2eLineWhole?: { clock: number; sheet: string | null };
   }
 }
 
@@ -76,6 +88,30 @@ async function noteArrival(page: Page, id: string): Promise<void> {
 async function closingLine(page: Page): Promise<string | null> {
   const open = await sheet(page);
   return open?.kind === 'daily_done' ? open.closing : null;
+}
+
+/** Notes in the page, frame by frame from now on, every change of the toast on screen or of the sheet open with it. */
+async function noteToasts(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const moments: ToastMoment[] = [];
+    window.__e2eToasts = moments;
+    let last = '';
+    const look = (): void => {
+      const state = window.__kl!.state();
+      const now: ToastMoment = { id: state.toast?.id ?? null, text: state.toast?.text ?? null, sheet: state.sheet?.kind ?? null };
+      const key = `${now.id}|${now.sheet}`;
+      if (key !== last) {
+        last = key;
+        moments.push(now);
+      }
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+}
+
+async function toastMoments(page: Page): Promise<ToastMoment[]> {
+  return page.evaluate(() => window.__e2eToasts!);
 }
 
 async function arrived(page: Page): Promise<Seen> {
@@ -117,7 +153,7 @@ test("with no sheet open, a lit board gives way to the new night's board within 
   await toastShown(page, TOASTS.newNight);
 });
 
-test('the late sheet keeps its own closing line while minutes pass', async ({ page, context }) => {
+test('the late sheet keeps its own closing line while minutes pass, and takes the place of the toast that told of the new night', async ({ page, context }) => {
   await pinNight(context, NIGHT, { hour: 23, minute: 59, second: 0 });
   await openGame(page);
   await passFirstNight(page);
@@ -126,9 +162,15 @@ test('the late sheet keeps its own closing line while minutes pass', async ({ pa
   // 00:00:20 UTC: the line in progress keeps its night, and finished now it gets the late sheet.
   await advanceClockTo(page, MIDNIGHT + 20_000);
   await toastShown(page, TOASTS.newNightKept);
+  const kept = await page.evaluate(() => ({ durationMs: window.__kl!.state().toast!.durationMs, shownAt: performance.now() }));
+  await noteToasts(page);
   await dragSolution(page);
   await sheetShown(page, 'daily_done');
   expect(await closingLine(page)).toBe(DAILY_DONE.lateClosing(NIGHT));
+  // By its own time the toast would still be on screen: the sheet took it away (DESIGN.md section 6, no second message).
+  const openedAt = await page.evaluate(() => performance.now());
+  expect(openedAt - kept.shownAt, 'ms the kept toast had been on screen when the late sheet opened: less than its own time').toBeLessThan(kept.durationMs);
+  expect((await snapshot(page)).toast, 'the toast with the late sheet open').toBeNull();
 
   // A minute and more, ticks included: the line every open done sheet has redrawn is not this one's.
   await advanceClock(page, 61_000);
@@ -137,4 +179,53 @@ test('the late sheet keeps its own closing line while minutes pass', async ({ pa
   await advanceClock(page, 60_000);
   await page.waitForTimeout(1000);
   expect(await closingLine(page)).toBe(DAILY_DONE.lateClosing(NIGHT));
+  expect((await toastMoments(page)).filter((moment) => moment.sheet !== null && moment.text !== null), 'toasts on screen with the late sheet').toEqual([]);
+});
+
+test("tonight's board lit just before 00:00 UTC holds the new night back: its own done-for-today sheet says the next puzzle is ready, and closing it brings the new night with one toast", async ({
+  page,
+  context,
+}) => {
+  await pinNight(context, NIGHT, { hour: 23, minute: 59, second: 0 });
+  await openGame(page);
+  await passFirstNight(page);
+  await boardShown(page, `daily-${NIGHT}`);
+  // On the first frame that shows the line drawn whole, the page's clock goes on to 00:00:01 UTC:
+  // the celebration, which comes before the sheet, crosses midnight.
+  await page.evaluate((midnight) => {
+    const look = (): void => {
+      const kl = window.__kl!;
+      if (kl.path().length < kl.level()!.solution.length) {
+        requestAnimationFrame(look);
+        return;
+      }
+      window.__e2eLineWhole = { clock: Date.now(), sheet: kl.state().sheet?.kind ?? null };
+      window.__e2eAdvanceClock!(midnight + 1000 - Date.now());
+    };
+    requestAnimationFrame(look);
+  }, MIDNIGHT);
+  await noteToasts(page);
+  await dragSolution(page);
+  // After the celebration comes the sheet of the night the board was lit; the new night waits for it.
+  await page.waitForFunction((lit) => window.__kl!.state().sheet !== null || window.__kl!.level()?.id !== lit, `daily-${NIGHT}`);
+  const after = await snapshot(page);
+  expect({ sheet: after.sheet, board: after.level?.id ?? null }, 'what came after the celebration').toEqual({ sheet: 'daily_done', board: `daily-${NIGHT}` });
+  await sheetShown(page, 'daily_done');
+  const whole = await page.evaluate(() => window.__e2eLineWhole!);
+  expect(MIDNIGHT - whole.clock, "ms before 00:00 UTC on the page's clock when the line was whole").toBeGreaterThan(0);
+  expect(whole.sheet, 'the sheet open when the clock crossed 00:00 UTC').toBeNull();
+  const done = await sheet(page);
+  if (done?.kind !== 'daily_done') throw new Error('not the done-for-today sheet');
+  expect({ title: done.title, closing: done.closing }, 'the sheet of the night the board was lit').toEqual({
+    title: DAILY_DONE.title(NIGHT),
+    closing: DAILY_DONE.closingReady(NIGHT),
+  });
+  expect((await toastMoments(page)).filter((moment) => moment.text !== null), 'toasts before the sheet is closed').toEqual([]);
+
+  await answerSheet(page, 'primary');
+  await boardShown(page, `daily-${NIGHT + 1}`);
+  await toastShown(page, TOASTS.newNight);
+  const told = (await toastMoments(page)).filter((moment) => moment.text === TOASTS.newNight || moment.text === TOASTS.newNightKept);
+  expect(new Set(told.map((moment) => moment.id)).size, 'toasts that told of the new night').toBe(1);
+  expect(told.filter((moment) => moment.sheet !== null), 'such toasts with a sheet open').toEqual([]);
 });

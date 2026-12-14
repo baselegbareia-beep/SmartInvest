@@ -13,9 +13,11 @@ import { pinDefaultNight } from './game';
  *    for nothing outside, the portal build only for its SDK, the keyed build only for its
  *    statistics hosts. Behind this stands the dead proxy of playwright.config.ts, for the
  *    requests a route cannot hold (a beacon sent while a page closes).
- *  - WebSockets to another host are recorded too and closed at once (a route cannot answer them,
- *    `routeWebSocket` can); a test fails, with a message of their own, for one to a host it did
- *    not name.
+ *  - WebSockets a page opens to another host are recorded too and closed at once (a route cannot
+ *    answer them, `routeWebSocket` can); a test fails, with a message of their own, for one to a
+ *    host it did not name. The routes do not see a WebSocket a worker opens: it is not recorded
+ *    and fails no test. The dead proxy refuses it, so it never opens and nothing leaves
+ *    (sealed.spec.ts shows both kinds).
  *  - `problems`: every console error and uncaught error of every page of the context. A test
  *    fails if there was one it did not allow by pattern.
  *  - The night: every page of the context plays DEFAULT_NIGHT (helpers/game.ts) unless the test

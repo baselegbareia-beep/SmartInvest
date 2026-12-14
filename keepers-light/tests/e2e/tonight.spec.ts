@@ -22,6 +22,7 @@ import {
   sheetShown,
   snapshot,
   solveQuietly,
+  stillDrawn,
 } from './helpers/game';
 
 /** Tonight's puzzle and the done-for-today sheet (DESIGN.md section 7). */
@@ -88,6 +89,8 @@ test('on the seventh lit night the lamp-glass line is on screen without scrollin
 
   const line = page.locator('.sheet-layer[data-sheet="daily_done"] .unlocks li').first();
   await expect(line).toBeVisible();
+  // Measured once the sheet has risen into place.
+  await stillDrawn(page, '.sheet-layer[data-sheet="daily_done"] .unlocks li');
   const placed = await line.evaluate((element) => {
     const body = element.closest('.sheet__body')!;
     const own = element.getBoundingClientRect();

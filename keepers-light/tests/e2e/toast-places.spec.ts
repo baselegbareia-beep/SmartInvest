@@ -45,6 +45,10 @@ for (const size of LIT_ON_ITS_SIDE) {
     await solveQuietly(page);
     await page.waitForFunction(() => window.__kl!.state().play.result !== null);
     expect((await snapshot(page)).toast).toBe(TOASTS.staleCopy);
+    const below = page.locator('.kl-below');
+    await expect(below.locator('.caption--result .stars'), 'the stars').toBeVisible();
+    await expect(below.locator('.caption--result .caption__text'), "the result's line").toBeVisible();
+    await expect(below.locator('.controls [data-control]').first(), 'the controls').toBeVisible();
     expect(await underToast(page, '.kl-below .caption--result .stars'), 'the stars').toEqual([]);
     expect(await underToast(page, '.kl-below .caption--result .caption__text'), "the result's line").toEqual([]);
     expect(await underToast(page, '.kl-below .controls [data-control]'), 'the controls').toEqual([]);

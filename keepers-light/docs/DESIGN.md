@@ -768,14 +768,18 @@ falls during a page's life and is not saved.
   (`tests/unit/services/page.test.ts`).
 - **End to end (Playwright):** the first night with real pointer drags and the ghost's wait, the
   daily flow, sharing, Night Watch, persistence across reload, day rollover and the new night
-  within a second of 00:00 UTC, when a board that gives way is reported, challenge link, storage
-  blocked, keyboard only play, slips of the finger, restart under 300 ms, where a toast rests, the
-  2D canvas without WebGL, what a build with statistics keys sends, the PWA offline, the portal
-  build with a stand-in SDK, and the artifact build inside a sandboxed, CSP-restricted iframe.
-  Every test plays a night it chose (night 3 unless it pins another), so the suite gives the same
-  answer on any date; each build sets every build variable itself; and nothing a test does leaves
-  the machine (a dead proxy stands behind the routes that answer outside requests). How to run it:
-  README, "End-to-end tests".
+  within a second of 00:00 UTC (tonight's board lit across it holds the new night back until its
+  sheet is closed; a puzzle finished after it gets the late sheet, alone), when a board that gives
+  way is reported (a skip overtaken by a friend's island included), a resting streak (the offer's
+  words, the line under tonight's board, mended by an island or started fresh), challenge link,
+  storage blocked, keyboard only play, the focus ring (the board's read from its pixels), slips of
+  the finger, restart under 300 ms, where a toast rests, the 2D canvas without WebGL, what a build
+  with statistics keys sends, the PWA offline, the portal build with a stand-in SDK, and the
+  artifact build inside a sandboxed, CSP-restricted iframe. Every test plays a night it chose
+  (night 3 unless it pins another), so the suite gives the same answer on any date; each build sets
+  every build variable itself; and nothing a test does leaves the machine (a dead proxy stands
+  behind the routes that answer outside requests, and refuses a worker's WebSocket, which no route
+  sees). How to run it: README, "End-to-end tests".
 - **Test hook.** In development, debug mode (`#debug`) or with `?e2e=1`, `window.__kl` exposes:
   `ready` (promise), `state()`, `level()`, `path()`, `cellCenter(cell)` (client coordinates),
   `events()`, `setDayOffset(days)`, `solve()` and `save()`. It is not present in normal play.

@@ -105,7 +105,9 @@ test('Z within 0.8 s of the last tile is a slip of the finger: the line still ea
   const arrows = await arrowsAlong(page);
   for (const key of arrows.slice(0, 3)) await page.keyboard.press(key);
   await expect.poll(() => pathLength(page)).toBe(4);
-  // Both moments are read in the page after the fact, so the gap they give is never shorter than the real one.
+  // Each moment is read in the page just after it, so the gap measured is close to the real one,
+  // not a bound on it. A real gap over the slip grace would make the game count an undo, and the
+  // stars below would show it.
   const drawnAt = await page.evaluate(() => performance.now());
   await page.keyboard.press('z');
   const pressedAt = await page.evaluate(() => performance.now());

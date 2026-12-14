@@ -17,6 +17,7 @@ import {
   setDayOffset,
   sheetShown,
   solveQuietly,
+  stillDrawn,
   toastShown,
 } from './helpers/game';
 
@@ -57,8 +58,9 @@ interface Covered {
   doneNote: number | null;
 }
 
-/** Waits until the toast has finished coming in, then measures what it lies over. */
+/** Waits until the toast has finished coming in and the parts under it are at rest, then measures what it lies over. */
 async function covered(page: Page): Promise<Covered> {
+  await stillDrawn(page, ['.kl-layer .toast', '.kl-below .caption', '.kl-below .controls', '#stage']);
   await page.waitForFunction(() => {
     const toast = document.querySelector('.kl-layer .toast');
     return toast !== null && toast.getAnimations({ subtree: true }).every((animation) => animation.playState === 'finished');

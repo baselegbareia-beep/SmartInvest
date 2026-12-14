@@ -3,7 +3,7 @@ import { GAME } from '../../src/config/game';
 import { DEFAULT_TUNABLES } from '../../src/config/tunables';
 import { CAPTIONS, MORE, STREAK_CHIP } from '../../src/content/strings';
 import { expect, test } from './helpers/fixtures';
-import { boardShown, drag, finishTonightQuietly, lightNights, openGame, openTab, passFirstNight, pinNight, save, setDayOffset, snapshot } from './helpers/game';
+import { boardShown, drag, finishTonightQuietly, lightNights, openGame, openTab, passFirstNight, pinNight, save, setDayOffset, settled, snapshot } from './helpers/game';
 
 /**
  * Words the player reads at set moments (DESIGN.md sections 4 and 6): How to play in More, with
@@ -54,7 +54,9 @@ test.describe('How to play', () => {
   });
 });
 
+/** The caption in the state and on screen, read once the frame that draws the state has passed. */
 async function captionWords(page: Page): Promise<{ state: string; shown: string }> {
+  await settled(page);
   return {
     state: (await snapshot(page)).caption,
     shown: (await page.locator('.kl-below .caption .caption__text').textContent()) ?? '',

@@ -17,6 +17,7 @@ import {
   sheetShown,
   snapshot,
   solveQuietly,
+  stillDrawn,
 } from './helpers/game';
 
 /**
@@ -61,7 +62,7 @@ async function closeMarkClearAtEnd(page: Page, kind: Sheet['kind']): Promise<num
     body.scrollTop = body.scrollHeight;
     return body.scrollTop;
   });
-  await settled(page);
+  await stillDrawn(page, '.sheet-layer:not(.is-leaving) .sheet__close');
   const hit = await page.evaluate(() => {
     const close = document.querySelector<HTMLElement>('.sheet-layer:not(.is-leaving) .sheet__close')!;
     const box = close.getBoundingClientRect();
@@ -189,6 +190,8 @@ test.describe('a small phone with large text', () => {
     await setDayOffset(page, 8);
     await sheetShown(page, 'discovery');
     expect((await snapshot(page)).toast, 'the new-night toast is still on screen').not.toBeNull();
+    // Where the sheet and the toast come to rest: both may still be rising.
+    await stillDrawn(page, ['.sheet-layer:not(.is-leaving) .sheet__close', '.kl-layer .toast']);
     const hit = await page.evaluate(() => {
       const close = document.querySelector<HTMLElement>('.sheet-layer:not(.is-leaving) .sheet__close')!;
       const box = close.getBoundingClientRect();

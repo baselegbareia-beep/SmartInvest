@@ -50,13 +50,14 @@ board is solvable by an independent solver and that the same seed gives the same
 game four times into git-ignored `dist-e2e*` folders (the web build, the CrazyGames build, the
 sandboxed preview, and a web build with made-up statistics keys) and serves them on 127.0.0.1,
 ports 5314 (web), 5317 (sandboxed preview) and 5318 (portal, and the keyed build under `/keyed/`).
-Those ports must be free. A cold run takes about five minutes on four cores. A type error or a
+Those ports must be free. A cold run takes about six minutes on four cores. A type error or a
 failed build is printed with its file and message, and the run stops.
 
 - **The same answer on any date and any machine.** Every test plays a night it chose (night 3
   unless it pins another), and every build sets each build variable itself, so a filled
   `.env.local` or variables exported in the shell change nothing under test. Nothing leaves the
-  machine during a run: each request to another host is answered in the test or refused.
+  machine during a run: each request to another host is answered in the test or refused, and a
+  WebSocket a worker opens, which the tests' routes do not see, is refused by the dead proxy.
 - **Four projects:** `sealed` (the isolation checks, run first; if one fails, the phone and
   desktop tests do not run), `phone` (390 x 844), `desktop` (keyboard) and `alone` (timing, run
   last, one test at a time, whatever the others gave: it is the teardown of `sealed`).

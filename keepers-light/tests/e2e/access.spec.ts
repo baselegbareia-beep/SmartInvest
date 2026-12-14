@@ -14,6 +14,7 @@ import {
   sheetShown,
   answerSheet,
   snapshot,
+  stillDrawn,
   wrongStep,
 } from './helpers/game';
 
@@ -86,7 +87,12 @@ function contrasts(page: Page, selectors: readonly string[]): Promise<Contrast[]
 
 const MAIN_TEXT = ['.kl-title', '.kl-subtitle', '.caption__text', '[data-control]', 'button[data-tab]', '[data-streak-chip]'];
 
+/**
+ * Every text matching `selectors` reads at 4.5:1 or more, measured once it has come to rest: a tab
+ * bar still fading in after a board appears is not yet what the player reads.
+ */
 async function expectReadable(page: Page, screen: string, selectors: readonly string[] = MAIN_TEXT): Promise<number> {
+  await stillDrawn(page, selectors);
   const found = await contrasts(page, selectors);
   for (const one of found) expect(one.ratio, `${screen}: "${one.text}" (${one.what})`).toBeGreaterThanOrEqual(4.5);
   return found.length;

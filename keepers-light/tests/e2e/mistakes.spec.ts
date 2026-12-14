@@ -100,7 +100,9 @@ test('three quick take-backs are forgiven: the line still earns three stars', as
 
 test('a tile taken back with the Undo button within 0.8 s is a slip: the line still earns three stars', async ({ page }) => {
   await dragSolution(page, 3);
-  // Both moments are read in the page after the fact, so the gap they give is never shorter than the real one.
+  // Each moment is read in the page just after it, so the gap measured is close to the real one,
+  // not a bound on it. A real gap over the slip grace would make the game count an undo, and the
+  // stars below would show it.
   const drawnAt = await page.evaluate(() => performance.now());
   await pressControl(page, 'undo');
   const pressedAt = await page.evaluate(() => performance.now());

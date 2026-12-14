@@ -1,4 +1,5 @@
-import { CAPTIONS, DAILY_DONE, TOASTS } from '../../src/content/strings';
+import type { BrowserContext, Page } from '@playwright/test';
+import { CAPTIONS, DAILY_DONE, STREAK_REPAIR, TOASTS } from '../../src/content/strings';
 import { expect, test } from './helpers/fixtures';
 import {
   advanceClock,
@@ -27,6 +28,23 @@ import {
  * Nights and the streak (DESIGN.md section 7): a new puzzle every UTC day, a streak of nights in
  * a row, two free freezes for nights away, a sheet to mend a streak after a longer absence.
  */
+
+/**
+ * A player who lit nights 1 and 2 and missed nights 3 to 6: two freezes do not cover four nights,
+ * and night 7 opens with the offer to mend the streak of 2. Nights before the first mechanic, so
+ * no lesson comes between the offer and what follows it.
+ */
+async function restingStreak(page: Page, context: BrowserContext): Promise<void> {
+  await pinNight(context, 1);
+  await openGame(page);
+  await passFirstNight(page);
+  await finishTonightQuietly(page);
+  await setDayOffset(page, 1);
+  await boardShown(page, 'daily-2');
+  await finishTonightQuietly(page);
+  await setDayOffset(page, 6);
+  await sheetShown(page, 'streak_repair');
+}
 
 test('a new night brings a new puzzle, and lighting it makes the streak two', async ({ page, context }) => {
   await pinNight(context, 3);
@@ -63,18 +81,7 @@ test('two nights away: the freezes keep the streak, and say so', async ({ page, 
 });
 
 test('after a longer absence the repair sheet comes, and one Night Watch board mends the streak', async ({ page, context }) => {
-  // Nights before the first mechanic: no lesson comes between the sheet and the watch.
-  await pinNight(context, 1);
-  await openGame(page);
-  await passFirstNight(page);
-  await finishTonightQuietly(page);
-  await setDayOffset(page, 1);
-  await boardShown(page, 'daily-2');
-  await finishTonightQuietly(page);
-
-  // Nights 3 to 6 missed: two freezes do not cover four nights.
-  await setDayOffset(page, 6);
-  await sheetShown(page, 'streak_repair');
+  await restingStreak(page, context);
   expect((await snapshot(page)).streak).toBe(0);
   await answerSheet(page, 'primary');
   await noSheet(page);
@@ -124,6 +131,68 @@ test('with the Night Watch board on the table already lit, the repair sheet\'s b
   await toastShown(page, TOASTS.streakMended(2));
   expect((await eventsNamed(page, 'streak_repair')).map((event) => event.props)).toEqual([{ choice: 'mended', previous: 2 }]);
   expect((await save(page)).streak.current).toBe(2);
+});
+
+test("the repair sheet says the offer lasts until tonight's puzzle is lit; closed, tonight's board says so until a Night Watch island mends the streak", async ({
+  page,
+  context,
+}) => {
+  await restingStreak(page, context);
+  const offer = await sheet(page);
+  expect(offer?.kind === 'streak_repair' ? offer.body : null, "the offer's words").toBe(STREAK_REPAIR.body(2, 2));
+  await expect(page.locator('.sheet-layer:not(.is-leaving)[data-sheet="streak_repair"] .sheet__body')).toContainText(STREAK_REPAIR.body(2, 2));
+  await answerSheet(page, 'dismiss');
+  await noSheet(page);
+
+  // Tonight's board, before its first move: its line says what lighting it first would do.
+  await boardShown(page, 'daily-7');
+  const before = await snapshot(page);
+  expect(before.path, 'the line, at the keeper').toHaveLength(1);
+  expect(before.caption).toBe(CAPTIONS.restingStreak);
+  await expect(page.locator('.kl-below .caption .caption__text')).toHaveText(CAPTIONS.restingStreak);
+
+  await openTab(page, 'watch');
+  await boardShown(page, /^watch-/);
+  await lightBoard(page);
+  await toastShown(page, TOASTS.streakMended(2));
+  expect((await save(page)).streak).toMatchObject({ current: 2, broken: null });
+
+  // Mended: tonight's board no longer says it.
+  await openTab(page, 'tonight');
+  await boardShown(page, 'daily-7');
+  const after = await snapshot(page);
+  expect(after.path, 'the line, at the keeper').toHaveLength(1);
+  expect(after.caption).not.toBe(CAPTIONS.restingStreak);
+  await expect(page.locator('.kl-below .caption .caption__text')).toHaveText(after.caption);
+});
+
+test('tonight\'s puzzle lit before any Night Watch island starts the streak fresh, as the offer said, and an island lit after it mends nothing', async ({
+  page,
+  context,
+}) => {
+  await restingStreak(page, context);
+  await answerSheet(page, 'dismiss');
+  await noSheet(page);
+  await boardShown(page, 'daily-7');
+  await solveQuietly(page);
+  await sheetShown(page, 'daily_done');
+  const done = await sheet(page);
+  expect(done?.kind === 'daily_done' ? done.streakLine : null, "the done-for-today sheet's streak line").toBe(DAILY_DONE.streakFirst);
+  expect((await save(page)).streak).toMatchObject({ current: 1, best: 2, broken: null });
+  await answerSheet(page, 'primary');
+  // The third lit night brings the reminder offer; it is closed unanswered.
+  await sheetShown(page, 'reminder_prompt');
+  await answerSheet(page, 'dismiss');
+  await noSheet(page);
+
+  await openTab(page, 'watch');
+  await boardShown(page, /^watch-/);
+  expect((await snapshot(page)).caption, 'the Night Watch island, before its first move').not.toBe(CAPTIONS.mendHere);
+  await lightBoard(page);
+  await page.waitForFunction(() => window.__kl!.state().play.result !== null);
+  expect(await eventsNamed(page, 'streak_repair')).toEqual([]);
+  expect((await save(page)).streak).toMatchObject({ current: 1, best: 2, broken: null });
+  expect((await snapshot(page)).streak, 'the streak in the header').toBe(1);
 });
 
 test('a clock set back one day shows that night again, quietly, with the streak unchanged', async ({ page, context }) => {

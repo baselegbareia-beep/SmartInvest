@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { TOASTS } from '../../src/content/strings';
 import { expect, test } from './helpers/fixtures';
-import { answerSheet, pinNight, sheetShown, snapshot, solveQuietly } from './helpers/game';
+import { answerSheet, pinNight, sheetShown, snapshot, solveQuietly, stillDrawn } from './helpers/game';
 import { restingToast, sizeName, staleCopy } from './helpers/notice';
 import type { Size } from './helpers/notice';
 
@@ -27,6 +27,8 @@ async function tabAround(page: Page): Promise<{ visited: string[]; under: string
   const under: string[] = [];
   for (let press = 0; press < 40; press++) {
     await page.keyboard.press('Tab');
+    // The sheet may still be rising when the first Tab lands on it.
+    await stillDrawn(page, [':focus', '.kl-layer .toast']);
     const toast = await restingToast(page);
     const focus = await page.evaluate((box) => {
       const active = document.activeElement;

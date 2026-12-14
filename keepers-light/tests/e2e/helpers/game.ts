@@ -145,14 +145,15 @@ export function gameUrl(options: OpenOptions = {}): string {
   return url.href;
 }
 
-/** Thrown by `ready` for a game opened on whatever date the machine has. */
+/** Thrown by `ready`, `boardShown` and `sheetShown` for a game opened on whatever date the machine has. */
 export const UNPINNED =
   'The game was opened without a pinned night, so it plays whatever night today is. Open it in a context the ' +
   'fixtures made (tests/e2e/helpers/fixtures.ts pins the default night) or call pinNight (tests/e2e/helpers/game.ts) first.';
 
 /**
- * Waits until the first board is on screen and takes input. Every way of opening the game passes
- * here, so this is where a game opened without a pinned night is caught.
+ * Waits until the first board is on screen and takes input, and stops a game opened without a
+ * pinned night. `openGame` and `reload` pass here; a test that opens the game with `page.goto`
+ * meets the same check in `boardShown` and `sheetShown`, which every test waits on.
  */
 export async function ready(surface: Surface): Promise<void> {
   await surface.waitForFunction(() => window.__kl !== undefined);
@@ -396,19 +397,26 @@ export async function dragSolution(surface: Surface, upTo?: number, options: Dra
 /** The board with this id is on screen with its line at the keeper (or already drawn, for a restored line). */
 export async function boardShown(surface: Surface, id: string | RegExp): Promise<void> {
   const [source, flags] = typeof id === 'string' ? [null, ''] : [id.source, id.flags];
-  await surface.waitForFunction(
+  const outcome = await surface.waitForFunction(
     ({ wanted, pattern, patternFlags }) => {
       const kl = window.__kl;
+      if (kl !== undefined && window.__e2eClock === undefined) return 'unpinned';
       const level = kl?.level();
       if (!kl || !level || kl.state().sheet !== null) return false;
-      return pattern === null ? level.id === wanted : new RegExp(pattern, patternFlags).test(level.id);
+      return (pattern === null ? level.id === wanted : new RegExp(pattern, patternFlags).test(level.id)) && 'shown';
     },
     { wanted: typeof id === 'string' ? id : '', pattern: source, patternFlags: flags },
   );
+  if ((await outcome.jsonValue()) === 'unpinned') throw new Error(UNPINNED);
 }
 
 export async function sheetShown(surface: Surface, kind: Sheet['kind']): Promise<void> {
-  await surface.waitForFunction((wanted) => window.__kl?.state().sheet?.kind === wanted, kind);
+  const outcome = await surface.waitForFunction((wanted) => {
+    const kl = window.__kl;
+    if (kl !== undefined && window.__e2eClock === undefined) return 'unpinned';
+    return kl?.state().sheet?.kind === wanted && 'shown';
+  }, kind);
+  if ((await outcome.jsonValue()) === 'unpinned') throw new Error(UNPINNED);
   // Drawn as well: the state changes a frame before the sheet is in the document.
   await surface.locator(`.sheet-layer:not(.is-leaving)[data-sheet="${kind}"]`).waitFor();
 }
@@ -426,9 +434,15 @@ export async function answerSheet(surface: Surface, action: SheetAction): Promis
   await button.first().click();
 }
 
+/**
+ * Opens a tab by its button, until the game has it open and has drawn it. The interface draws a
+ * change of state at the next frame, and a busy machine can be slow to give one, so text read
+ * straight after the state turned would still be that of the tab before.
+ */
 export async function openTab(surface: Surface, tab: TabId): Promise<void> {
   await surface.locator(`button[data-tab="${tab}"]`).click();
   await surface.waitForFunction((wanted) => window.__kl!.state().tab === wanted, tab);
+  await settled(surface);
 }
 
 export async function pressControl(surface: Surface, id: string): Promise<void> {
@@ -663,4 +677,35 @@ export async function nextWatchBoard(surface: Surface): Promise<string> {
 /** Two animation frames: what the game does in response to a state is on screen by then. */
 export async function settled(surface: Surface): Promise<void> {
   await surface.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+}
+
+/**
+ * Until what `selectors` match has come to rest: neither those elements nor any of their ancestors
+ * has a transition or a finite animation still to run (a tab bar fading in, a sheet rising, a
+ * toast arriving). An endless one, such as a button's breathing glow, is not waited for. Styles,
+ * boxes and pixels read after this are the ones a player sees once the screen is still. Waits two
+ * frames first, so that what the last change of state starts has started.
+ */
+export async function stillDrawn(surface: Surface, selectors: string | readonly string[]): Promise<void> {
+  await settled(surface);
+  await surface.waitForFunction(
+    (wanted) => {
+      const moving = new Set<Element>();
+      for (const animation of document.getAnimations()) {
+        if (!animation.pending && animation.playState !== 'running') continue;
+        const effect = animation.effect;
+        if (!(effect instanceof KeyframeEffect) || effect.target === null) continue;
+        if (effect.getComputedTiming().endTime === Infinity) continue;
+        moving.add(effect.target);
+      }
+      if (moving.size === 0) return true;
+      for (const selector of wanted) {
+        for (const element of document.querySelectorAll(selector)) {
+          for (let at: Element | null = element; at !== null; at = at.parentElement) if (moving.has(at)) return false;
+        }
+      }
+      return true;
+    },
+    typeof selectors === 'string' ? [selectors] : [...selectors],
+  );
 }
