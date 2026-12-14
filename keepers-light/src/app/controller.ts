@@ -183,6 +183,8 @@ interface Slot {
   glassWon: boolean;
   /** The "a new night has begun, this one still counts" toast was shown for this board. */
   toldOfNewNight: boolean;
+  /** That toast's id, which the late sheet takes back if it is still waiting or on screen (openDailyDone). */
+  keptToast: number | null;
 }
 
 interface Session {
@@ -297,8 +299,8 @@ export function createApp(deps: AppDeps): App {
   let watchRetry: (() => void) | null = null;
   /**
    * What the board that was on the Night Watch table when the request in flight was made does once
-   * it has really given way (requestWatch): it is reported skipped or left. Null when there is
-   * nothing to report or no request is in flight.
+   * it has really given way (requestWatch): it is reported and written skipped (skipBoard), or
+   * reported left. Null when there is nothing to report or no request is in flight.
    */
   let departure: (() => void) | null = null;
   let pendingChallenge: { key: WatchKey; code: string } | null = null;
@@ -607,6 +609,11 @@ export function createApp(deps: AppDeps): App {
    *
    * A lesson says what it is: a small island for trying the new thing, with tonight's puzzle after it.
    *
+   * While a streak rests, a Night Watch island says that lighting it mends the streak, and the
+   * daily puzzle says that a Night Watch island comes first: lighting the puzzle first starts a
+   * fresh streak and ends the offer to mend (src/meta/streak.ts completeDaily). Of the two lines a
+   * daily can open with, that is the one the player can act on, so it takes the hard night's place.
+   *
    * The puzzle is the same for everyone, so a player who arrives at a weekend meets the hardest
    * islands of the week straight after the first night. They are told so, once the board is in
    * front of them and before they draw: honest, and a reminder that help costs nothing.
@@ -614,11 +621,11 @@ export function createApp(deps: AppDeps): App {
   function openingCaption(slot: Slot, atKeeper: boolean): Caption {
     if (!atKeeper) return NO_CAPTION;
     if (slot.mechanic !== null) return calm(lessonWords(slot.mechanic).caption);
+    const resting = repairPending(save.streak, tunables.streak) !== null;
     // Any lit Night Watch island mends a streak that is waiting (recordWatchSolved): this one would.
-    if ((slot.mode === 'watch' || slot.mode === 'challenge') && repairPending(save.streak, tunables.streak) !== null) {
-      return calm(CAPTIONS.mendHere);
-    }
+    if ((slot.mode === 'watch' || slot.mode === 'challenge') && resting) return calm(CAPTIONS.mendHere);
     if (slot.mode !== 'daily') return NO_CAPTION;
+    if (resting) return calm(CAPTIONS.restingStreak);
     const tier = slot.run.level.grade.tier;
     if (tier !== 'hard' && tier !== 'expert') return NO_CAPTION;
     return Object.keys(save.daily.results).length < NEWCOMER_DAILIES ? calm(CAPTIONS.hardNight) : NO_CAPTION;
@@ -633,9 +640,9 @@ export function createApp(deps: AppDeps): App {
 
   /**
    * Toasts are shown one at a time, in order. One with an action stays until it is answered, so it
-   * lets the passing ones go first.
+   * lets the passing ones go first. Returns the toast's id (withdrawToast).
    */
-  function toast(text: string, action?: { label: string; run: () => void }): void {
+  function toast(text: string, action?: { label: string; run: () => void }): number {
     const entry: QueuedToast = {
       vm: { id: ++toastSeq, text, action: action ? { label: action.label } : null, durationMs: action ? 0 : toastDurationMs(text) },
       run: action ? action.run : null,
@@ -645,6 +652,17 @@ export function createApp(deps: AppDeps): App {
     if (action || firstSticky === -1) toasts.push(entry);
     else toasts.splice(firstSticky, 0, entry);
     publish();
+    return entry.vm.id;
+  }
+
+  /**
+   * Take a toast back before its time, on screen or still waiting, because what it says is now
+   * said elsewhere. Every other toast keeps its place; the one behind it is shown in its stead, for
+   * its own full time (the interface times a toast from the moment it is shown). The caller publishes.
+   */
+  function withdrawToast(id: number): void {
+    const index = toasts.findIndex((queued) => queued.vm.id === id);
+    if (index !== -1) toasts.splice(index, 1);
   }
 
   // --- A copy that another copy has saved over ---------------------------------------------------------
@@ -728,6 +746,7 @@ export function createApp(deps: AppDeps): App {
       notes: [],
       glassWon: false,
       toldOfNewNight: false,
+      keptToast: null,
     };
   }
 
@@ -1121,6 +1140,12 @@ export function createApp(deps: AppDeps): App {
     const outcome = slot.outcome;
     if (!outcome) return;
     const late = slot.night < currentNight;
+    // The late sheet says what the toast for a line in progress at 00:00 UTC said: that toast goes,
+    // if it is still waiting or on screen, so the player gets one message, not two (DESIGN section 6).
+    if (late && slot.keptToast !== null) {
+      withdrawToast(slot.keptToast);
+      slot.keptToast = null;
+    }
     track('done_for_today_shown', { day: slot.night, streak: outcome.streakAfter.current });
     if (outcome.page !== null && storyShown(tunables)) sfx.ui('page');
     const sheet = dailyDoneSheet({ outcome, tunables, houses: save.chapter.houses, nowMs: clock.now(), late });
@@ -1327,10 +1352,10 @@ export function createApp(deps: AppDeps): App {
   }
 
   /**
-   * Put the player's own board on the table. `skipping`: the one there is passed over, and the
-   * skip is written when the next board has arrived, so that if it cannot be made the skipped
-   * board stays, and Skip asks for the same next board again. `giveWay`: what the board on the
-   * table does once this one has taken its place.
+   * Put the player's own board on the table. `skipping`: the one there is passed over, so the
+   * board after it is asked for (ownWatch). `giveWay`: what the board on the table does once it has
+   * given way; a skipped board is written skipped only then (skipBoard), so that if the next board
+   * cannot be made the skipped one stays, and Skip asks for the same next board again.
    */
   function loadOwnWatch(entrance: Entrance, skipping = false, giveWay?: GiveWay): void {
     const { key, snapshot } = ownWatch(skipping);
@@ -1338,7 +1363,6 @@ export function createApp(deps: AppDeps): App {
       key,
       'watch',
       (level) => {
-        if (skipping) saves.update((s) => recordWatchSkipped(s));
         const slot = newSlot('watch', level, new LevelRun(level, snapshot), `watch-${key.index + 1}`);
         slot.key = key;
         slot.spotlight = undiscovered(save, mechanicsOf(level));
@@ -1383,14 +1407,26 @@ export function createApp(deps: AppDeps): App {
   }
 
   /**
-   * On to the player's own next board: after a lit one, a skipped one (`skipping`: it is reported
-   * skipped), or a friend's island (`leave`: what it does as it gives way). Either is reported once
-   * the next board has taken its place; a closed watch takes it at once.
+   * A board of the player's own watch that was skipped has given way: the next board took its
+   * place, a newer request took over, or a closing watch put it away. It is reported and written
+   * skipped in the same moment, so a board reported skipped never comes back. The save moves on by
+   * one, to the board ownWatch(true) asked for when Skip was pressed: in between nothing else moves
+   * it, as no board of the watch is on the table to be lit or skipped.
+   */
+  function skipBoard(board: Slot): void {
+    abandon(board, 'skipped');
+    saves.update((s) => recordWatchSkipped(s));
+  }
+
+  /**
+   * On to the player's own next board: after a lit one, a skipped one (`skipping`: skipBoard), or
+   * a friend's island (`leave`: what it does as it gives way). Either gives way once the next board
+   * has taken its place; a closed watch takes it at once. Skip is offered only with its board on
+   * the table (onControl), so that board's giveWay writes the skip, here as everywhere, once.
    */
   function nextWatch(skipping = false, leave?: GiveWay): void {
-    const giveWay: GiveWay | undefined = skipping ? (board) => abandon(board, 'skipped') : leave;
+    const giveWay: GiveWay | undefined = skipping ? skipBoard : leave;
     if (watchLocked()) {
-      if (skipping) saves.update((s) => recordWatchSkipped(s));
       if (watchSlot) giveWay?.(watchSlot);
       watchSlot = null;
       view?.show('none');
@@ -1810,7 +1846,8 @@ export function createApp(deps: AppDeps): App {
         if (slot && slot.mode === 'watch' && slot.phase === 'playing') {
           sfx.ui('tap');
           stopGameplay();
-          // Reported skipped once the next board is there: if it cannot be prepared, this one stays.
+          // Reported and written skipped once it has given way (skipBoard): if the next board cannot
+          // be prepared, this one stays, and nothing is reported or written.
           nextWatch(true);
           publish();
         }
@@ -2222,7 +2259,7 @@ export function createApp(deps: AppDeps): App {
       if (inProgress && slot.night <= night) {
         if (forwards && !slot.toldOfNewNight) {
           slot.toldOfNewNight = true;
-          toast(TOASTS.newNightKept);
+          slot.keptToast = toast(TOASTS.newNightKept);
         }
       } else if (forwards) {
         abandon(slot, 'left');

@@ -85,8 +85,9 @@ export const HEADER = {
 export const STREAK_CHIP = {
   none: "No streak yet. Light tonight's puzzle to start one.",
   ended: (best: number): string => `No streak just now. Tonight's puzzle starts a new one. Best: ${nights(best)}.`,
+  /** The offer to mend ends when the next daily is lit (src/meta/streak.ts completeDaily), so it says until when. */
   resting: (previous: number, best: number): string =>
-    `Your streak of ${nights(previous)} is resting. Light one Night Watch island to carry it on. Best: ${nights(best)}.`,
+    `Your streak of ${nights(previous)} is resting. Light one Night Watch island before tonight's puzzle to carry it on. Best: ${nights(best)}.`,
   /** Says what a freeze is for, in the one place the player can ask about the streak. */
   live: (current: number, ready: number, best: number): string =>
     `${capital(nights(current))} in a row. ${
@@ -128,6 +129,12 @@ export const CAPTIONS = {
   hardNight: "This is one of the week's harder islands. Undo and hints never run out.",
   /** Under the Night Watch island that will mend a resting streak, before its first move. */
   mendHere: 'Light this island and your streak carries on.',
+  /**
+   * Under tonight's puzzle while a streak rests, before its first move: lighting the puzzle first
+   * starts a fresh streak and ends the offer to mend (src/meta/streak.ts completeDaily). Short
+   * enough for two lines at 320 px wide with large text, so the board keeps its size when it goes.
+   */
+  restingStreak: 'Your streak rests. Light a Night Watch island first to carry it on.',
   /** Under a lesson island before its first move. `what` stands inside the sentence: 'mirrors'. */
   lesson: (what: string): string => `This small island is for trying ${what}. Tonight's puzzle follows.`,
   hintForward: 'Follow the glow.',
@@ -247,9 +254,10 @@ export const DISCOVERY_SHEET = { primary: 'Begin' };
 
 export const STREAK_REPAIR = {
   title: 'Your streak is resting',
+  /** The offer lasts until the next daily is lit (src/meta/streak.ts completeDaily), and says so. */
   body: (previous: number, best: number): string =>
     `You were away longer than the streak freezes could cover, so your streak of ${nights(previous)} is resting. ` +
-    `Light one Night Watch island, whenever you like, and it carries on from ${previous}. Or start fresh tonight. ` +
+    `Light one Night Watch island before tonight's puzzle and it carries on from ${previous}. Or start fresh tonight. ` +
     `Your best, ${nights(best)}, stays on record either way.`,
   mend: 'Go to Night Watch',
   fresh: 'Start fresh',
@@ -364,7 +372,8 @@ export const MORE = {
   howToPlay: [
     'Drag one unbroken line from the keeper over every tile. Lanterns light as the line passes.',
     'The line moves up, down, left or right. It never crosses itself, and it may end anywhere.',
-    'Undo, restart and hints are always free and never run out. Three stars for a clean line: no step back and no hint. Two for at most three steps back and no hint. One for any lit island.',
+    // A restart counts as one undo (src/core/run.ts restart), so it costs the third star as a step back does.
+    'Undo, restart and hints are always free and never run out. Three stars for a clean line: no step back and no hint. Two for at most three steps back and no hint; a restart counts as one step back. One for any lit island.',
   ],
   /**
    * After the lines above wherever there is a streak (none in the arm without one). `maxFreezes`:
@@ -373,7 +382,7 @@ export const MORE = {
   howToPlayStreak: (maxFreezes: number): string =>
     `Miss a night and the streak holds by itself, ${
       maxFreezes === 1 ? 'for one night: it uses a streak freeze' : `up to ${inWords(maxFreezes)} nights: each one uses a streak freeze`
-    }. After a longer break, one Night Watch island mends the streak.`,
+    }. After a longer break, one Night Watch island lit before the next daily puzzle mends the streak.`,
   keyboard: 'Keyboard: the arrow keys or W, A, S and D draw the line. Z or Backspace steps back, R restarts, H shows a hint.',
   privacyDevice: 'There are no accounts. Your progress stays on this device and is never sent anywhere.',
   /** In its place inside a portal: the game can speak for itself only, with the portal's code on the page. */

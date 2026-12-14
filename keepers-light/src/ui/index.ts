@@ -33,6 +33,7 @@ import { discoveryReadId, pageReadId, Stopwatch, VisitLog } from './lib/reading'
 import type { ReadReport } from './lib/reading';
 import { gainedItsNote, lostItsFocus, sheetKey, sheetStep } from './lib/sheets';
 import { isClockTime, msUntilNextPuzzleTextChanges } from './lib/time';
+import { toastClock } from './lib/toastClock';
 import { buildShell } from './shell';
 import { headerView, tabsView } from './view/chrome';
 import { expandedKey } from './view/context';
@@ -137,8 +138,6 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   let destroyed = false;
   let frame = 0;
 
-  let toastId: number | null = null;
-  let toastTimer = 0;
   /** The room the scrolling tab on screen was last given under a notice that stays, in px. */
   let noticeRoom = 0;
   /** Where the stage began below the top of the layer when last measured, in px (-1: not yet). */
@@ -333,19 +332,12 @@ export const createUi: CreateUi = (root, store, dispatch) => {
 
   // --- Reacting to state ----------------------------------------------------------------------------
 
-  const syncToast = (next: AppState): void => {
-    const id = next.toast?.id ?? null;
-    if (id === toastId) return;
-    toastId = id;
-    window.clearTimeout(toastTimer);
-    toastTimer = 0;
-    if (next.toast !== null && next.toast.durationMs > 0) {
-      toastTimer = window.setTimeout(() => {
-        toastTimer = 0;
-        if (!destroyed && state.toast?.id === id) dispatch({ type: 'toast_dismiss' });
-      }, next.toast.durationMs);
-    }
-  };
+  /** A passing toast's time is up: it goes. Timed from when it is shown, also when the one before it was withdrawn. */
+  const toastTimes = toastClock(
+    { set: (run, ms) => window.setTimeout(run, ms), clear: (handle) => window.clearTimeout(handle) },
+    () => (destroyed ? null : (state.toast?.id ?? null)),
+    () => dispatch({ type: 'toast_dismiss' }),
+  );
 
   /** A sheet with a page is over and done with: say how long the page was in front of the player. */
   const reportSheetReading = (read: SheetRead | null): void => {
@@ -440,7 +432,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
 
   const onState = (next: AppState, previous: AppState | null): void => {
     state = next;
-    step('toast', () => syncToast(next));
+    step('toast', () => toastTimes.follow(next.toast));
     step('sheet', () => syncSheet(next));
     const tabChanged = previous === null || previous.tab !== next.tab;
     if (tabChanged) {
@@ -874,7 +866,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       unsubscribe();
       cancelAnimationFrame(frame);
       cancelAnimationFrame(liveFrame);
-      window.clearTimeout(toastTimer);
+      toastTimes.stop();
       window.clearTimeout(doneTimer);
       window.clearTimeout(sheetLeaveTimer);
       watcher.disconnect();

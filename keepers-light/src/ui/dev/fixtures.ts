@@ -2,7 +2,7 @@ import type { AppState, ControlVM, DebugVM, DiscoveryVM, GlassVM, PageVM, PlayVM
 import { GLASSES } from '../../content/cosmetics';
 import { DISCOVERIES } from '../../content/discoveries';
 import { CHAPTER_ONE, journalPage } from '../../content/journal';
-import { MORE, SHARE } from '../../content/strings';
+import { MORE, SHARE, STREAK_CHIP, STREAK_REPAIR } from '../../content/strings';
 import { cssColor } from '../../game/palette';
 import { challengeReplyText, dailyShareText, gameLinkText, watchChallengeText } from '../../meta/share';
 
@@ -110,12 +110,7 @@ const base: AppState = {
     canShareGame: true,
     licences: { state: 'closed', text: '' },
     progressIsSaved: true,
-    howToPlay: [
-      'Drag one unbroken line from the keeper over every tile. Lanterns light as the line passes.',
-      'The line moves up, down, left or right. It never crosses itself, and it may end anywhere.',
-      'Undo, restart and hints are always free. Three stars for a clean line, two for at most three steps back, one for a lit island.',
-      'Keyboard: the arrow keys or W, A, S and D draw the line. Z or Backspace steps back, R restarts, H shows a hint.',
-    ],
+    howToPlay: [...MORE.howToPlay, MORE.howToPlayStreak(2), MORE.keyboard],
     privacy: [
       'There are no accounts. Your progress stays on this device and is never sent anywhere.',
       'This copy of the game sends nothing at all. Whatever the switch above says, every count stays in this browser.',
@@ -389,7 +384,7 @@ export const FIXTURES: Record<string, () => AppState> = {
     withSheet({
       kind: 'streak_repair',
       title: 'Your streak is resting',
-      body: 'You were away longer than the streak freezes could cover, so your streak of 12 nights is resting. Light one Night Watch island, whenever you like, and it carries on from 12. Or start fresh tonight. Your best, 12 nights, stays on record either way.',
+      body: STREAK_REPAIR.body(12, 12),
       mendLabel: 'Go to Night Watch',
       freshLabel: 'Start fresh',
     }),
@@ -447,7 +442,7 @@ export const FIXTURES: Record<string, () => AppState> = {
     ...base,
     header: {
       subtitle: 'Night 41 · Saturday',
-      streak: { nights: 0, cold: true, detail: 'Your streak of 29 nights is resting. Light one Night Watch island to carry it on. Best: 29 nights.' },
+      streak: { nights: 0, cold: true, detail: STREAK_CHIP.resting(29, 29) },
     },
   }),
   'journal-empty': () => ({

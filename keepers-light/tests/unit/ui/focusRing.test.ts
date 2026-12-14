@@ -63,9 +63,45 @@ describe('the focus ring', () => {
     for (const rule of visibleOnly) expect(properties(rule.body), rule.selector).toEqual(['border-radius']);
   });
 
-  it('no rule hides the ring on :focus alone, except on the sheet, which never shows one', () => {
+  it('no rule hides the ring on :focus alone, except on the sheet, which never shows one, and on the stage, which draws its own', () => {
     const hiding = all.filter((rule) => /outline:\s*(none|0)\b/.test(rule.body));
-    expect(hiding.map((rule) => `${rule.file} ${rule.selector}`).sort()).toEqual(['base.css .kl :focus:not(:focus-visible)', 'overlay.css .kl .sheet:focus']);
+    expect(hiding.map((rule) => `${rule.file} ${rule.selector}`).sort()).toEqual([
+      'base.css .kl :focus:not(:focus-visible)',
+      'layout.css .kl .kl-stage:focus',
+      'overlay.css .kl .sheet:focus',
+    ]);
+  });
+
+  /**
+   * Release-check RC-2: the stage's ring was its own outline, set inside its edge, and the canvas,
+   * placed absolutely in the stage and as large as it, was painted over it: a board reached with
+   * Tab showed no ring at all. The ring is drawn by a layer over the canvas, the stage's last box,
+   * shown on :focus and hidden on :focus:not(:focus-visible) after it, as every ring is.
+   */
+  it('the stage draws its ring over the canvas, 2 px of fog white inside its edge, taking no input', () => {
+    const layout = all.filter((rule) => rule.file === 'layout.css');
+    const find = (selector: string): number => layout.findIndex((rule) => rule.selector === selector);
+    const stage = find('.kl-stage');
+    const layer = find('.kl .kl-stage::after');
+    const shown = find('.kl .kl-stage:focus::after');
+    const hidden = find('.kl .kl-stage:focus:not(:focus-visible)::after');
+    expect([stage, layer, shown, hidden].every((index) => index >= 0)).toBe(true);
+
+    // The layer is placed against the stage, over all of it; it stays under Night Watch's cover,
+    // which follows the stage, so it takes no z-index.
+    expect(layout[stage]!.body).toContain('position: absolute;');
+    expect(layout[layer]!.body.split(/;\s*/).filter((part) => part !== '')).toEqual([
+      "content: ''",
+      'position: absolute',
+      'inset: 0',
+      'border-radius: inherit',
+      'pointer-events: none',
+    ]);
+    expect(layout[shown]!.body).toBe('box-shadow: inset 0 0 0 2px var(--fog);');
+    expect(hidden).toBeGreaterThan(shown);
+    expect(layout[hidden]!.body).toBe('box-shadow: none;');
+    // No other rule draws on the layer: the ring is the same fog white everywhere, high contrast included.
+    expect(all.filter((rule) => rule.selector.includes('kl-stage') && rule.selector.includes('::after')).length).toBe(3);
   });
 
   it('the places of the ring are set on :focus, where the ring is, after the base rule', () => {
@@ -74,7 +110,6 @@ describe('the focus ring', () => {
       'base.css .kl :focus',
       'controls.css .row--switch:focus',
       'journal.css .kl .kl-scroll:focus',
-      'layout.css .kl .kl-stage:focus',
       'layout.css .kl .tab:focus',
       'more.css .glass:focus',
     ]);

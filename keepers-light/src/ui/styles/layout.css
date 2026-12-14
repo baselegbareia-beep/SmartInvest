@@ -197,11 +197,33 @@
 }
 
 /*
- * The ring's place on :focus (see base.css). The rounded corners stay with :focus-visible: they
- * clip the canvas, which a tap on the board must not do.
+ * The stage's ring. The canvas is placed absolutely inside the stage and fills it, so it is painted
+ * over the stage's own outline, which nobody would see: the ring is drawn by a layer over the
+ * canvas instead, 2 px of fog white inside the stage's edge, taking no pointer input. The layer is
+ * the stage's last box, so it lies over the canvas, and under Night Watch's cover, which follows
+ * the stage. As with every ring (base.css), it is shown on :focus and taken away again on
+ * :focus:not(:focus-visible), in that order, so a browser that does not know :focus-visible still
+ * shows it. The rounded corners stay with :focus-visible: they clip the canvas, which a tap on the
+ * board must not do.
  */
 .kl .kl-stage:focus {
-  outline-offset: -3px;
+  outline: none;
+}
+
+.kl .kl-stage::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.kl .kl-stage:focus::after {
+  box-shadow: inset 0 0 0 2px var(--fog);
+}
+
+.kl .kl-stage:focus:not(:focus-visible)::after {
+  box-shadow: none;
 }
 
 .kl .kl-stage:focus-visible {

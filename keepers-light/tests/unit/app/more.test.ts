@@ -706,13 +706,41 @@ describe('More', () => {
   it('says what is free, what a hint costs in stars, and how the streak keeps, in the decided words', () => {
     const lines = inMore().state().more.howToPlay;
     expect(lines.slice(2, 4)).toEqual([
-      'Undo, restart and hints are always free and never run out. Three stars for a clean line: no step back and no hint. Two for at most three steps back and no hint. One for any lit island.',
-      'Miss a night and the streak holds by itself, up to two nights: each one uses a streak freeze. After a longer break, one Night Watch island mends the streak.',
+      'Undo, restart and hints are always free and never run out. Three stars for a clean line: no step back and no hint. Two for at most three steps back and no hint; a restart counts as one step back. One for any lit island.',
+      'Miss a night and the streak holds by itself, up to two nights: each one uses a streak freeze. After a longer break, one Night Watch island lit before the next daily puzzle mends the streak.',
     ]);
     expect(MORE.howToPlayStreak(1)).toBe(
-      'Miss a night and the streak holds by itself, for one night: it uses a streak freeze. After a longer break, one Night Watch island mends the streak.',
+      'Miss a night and the streak holds by itself, for one night: it uses a streak freeze. After a longer break, one Night Watch island lit before the next daily puzzle mends the streak.',
     );
     expect(MORE.howToPlayStreak(3)).toContain('up to three nights: each one uses a streak freeze');
+  });
+
+  /**
+   * Release-check RC-3: a restart counts as one undo (src/core/run.ts restart), so a clean line
+   * drawn after one Restart has two stars and "1 step back". How to play says so, beside the
+   * stars it costs.
+   */
+  it('says that a restart counts as a step back, which is how the stars of a board are counted', () => {
+    const world = createWorld({ seed: veteran });
+    world.view.step(0);
+    world.press('restart');
+    world.view.light();
+    const sheet = world.sheet('daily_done');
+    expect(sheet.stars).toBe(2);
+    expect(sheet.summary).toBe('2 tries · 1 step back');
+
+    const howToPlay = inMore().state().more.howToPlay.join(' ');
+    expect(howToPlay).toContain('Three stars for a clean line: no step back and no hint.');
+    expect(howToPlay).toContain('a restart counts as one step back.');
+  });
+
+  /** Release-check RC-1: a long break is mended before the next daily is lit, not whenever the player likes. */
+  it('says until when a longer break can be mended, whatever the number of freezes', () => {
+    for (const freezes of [1, 2, 3, 10]) {
+      const words = MORE.howToPlayStreak(freezes);
+      expect(words.endsWith('After a longer break, one Night Watch island lit before the next daily puzzle mends the streak.')).toBe(true);
+      expect(words).not.toMatch(/whenever/i);
+    }
   });
 
   it('in the arm without a streak, How to play says nothing about one', () => {

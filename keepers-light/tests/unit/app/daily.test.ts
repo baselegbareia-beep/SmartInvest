@@ -700,6 +700,132 @@ describe('the new night comes when the night turns', () => {
   });
 });
 
+/**
+ * Review finding fixcheck-final A: checkNight holds a new night back while tonight's board is lit
+ * and its celebration runs. With the night compared on every tick, that hold decides every
+ * celebration that crosses 00:00 UTC, and nothing failed without it: the new night's board took
+ * the lit one's place in the middle of the celebration, and the done sheet never opened.
+ */
+describe('a celebration that crosses 00:00 UTC', () => {
+  const toastIds = (world: World, text: string): number =>
+    new Set(world.states.flatMap((state) => (state.toast?.text === text ? [state.toast.id] : []))).size;
+
+  it('the last tile at 23:59:59.7: the done sheet opens when the celebration is over, then closing it brings the new night', () => {
+    const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 300 });
+    world.view.playSolution();
+    // The ticks pass 00:00 UTC while the lighting still plays.
+    world.advance(1_000);
+    expect(world.view.loaded()).toEqual([`daily-${TONIGHT}`]);
+    expect(world.state().header.subtitle).toBe(`Night ${TONIGHT} · Friday`);
+    expect(world.state().toast).toBeNull();
+
+    world.view.celebrate();
+    const sheet = world.sheet('daily_done');
+    expect(sheet.title).toBe(`Night ${TONIGHT} is lit`);
+    expect(sheet.closing).toBe(DAILY_DONE.closingReady(TONIGHT));
+    expect(world.state().toast).toBeNull();
+    expect(toastIds(world, TOASTS.newNight)).toBe(0);
+    world.advance(2_000);
+    expect(world.view.loaded()).toEqual([`daily-${TONIGHT}`]);
+
+    world.answer('primary');
+    expect(world.state().sheet).toBeNull();
+    expect(world.view.loaded()).toEqual([`daily-${TONIGHT}`, `daily-${TONIGHT + 1}`]);
+    expect(world.state().toast?.text).toBe(TOASTS.newNight);
+    expect(toastIds(world, TOASTS.newNight)).toBe(1);
+    expect(world.analytics.count('daily_complete')).toBe(1);
+    expect(world.analytics.count('level_abandon')).toBe(0);
+  });
+});
+
+/**
+ * Review finding fixcheck-final C: since the night is compared on every tick, a line in progress
+ * at 00:00 UTC is told within a moment that it still counts ("kept" toast); finished a moment
+ * later, it gets the late sheet, which says the same, and the toast was still there. The late
+ * sheet takes that toast back, on screen or waiting, and leaves every other toast where it was.
+ */
+describe('a puzzle finished just after 00:00 UTC gets the late sheet and no second message', () => {
+  const MIDNIGHT_IN = 10_100;
+  const kept = (world: World): number =>
+    new Set(world.states.flatMap((state) => (state.toast?.text === TOASTS.newNightKept ? [state.toast.id] : []))).size;
+  const follow = (world: World): void => {
+    world.platform.launch = { ...world.platform.launch, watchCode: 'zz-3-x-s' };
+    world.app.linkChanged();
+  };
+
+  /** A line in progress, and the clock `ms` past midnight. */
+  function lineAcrossMidnight(ms: number): World {
+    const world = start(regular(2), { nowMs: nightStartMs(TONIGHT + 1) - MIDNIGHT_IN });
+    world.view.play([0, 3]);
+    world.advance(MIDNIGHT_IN + ms);
+    return world;
+  }
+
+  function finish(world: World): void {
+    world.view.play([4, 5, 2]);
+    world.view.celebrate();
+    const sheet = world.sheet('daily_done');
+    expect(sheet.closing).toBe(DAILY_DONE.lateClosing(TONIGHT));
+    expect(sheet.doneLabel).toBe('On to tonight');
+  }
+
+  for (const after of [400, 3_000, 20_000]) {
+    it(`a line in progress at 00:00 finished ${after / 1000} s later: the late sheet, and the "kept" toast is gone`, () => {
+      const world = lineAcrossMidnight(after);
+      expect(world.state().toast?.text).toBe(TOASTS.newNightKept);
+      finish(world);
+      expect(world.state().toast).toBeNull();
+
+      world.answer('primary');
+      expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT + 1}`);
+      expect(world.state().toast?.text).toBe(TOASTS.nowTonight(TONIGHT + 1));
+      world.dispatch({ type: 'toast_dismiss' });
+      expect(world.state().toast).toBeNull();
+      expect(kept(world)).toBe(1);
+    });
+  }
+
+  it('a line still in progress keeps its one "kept" toast', () => {
+    const world = lineAcrossMidnight(400);
+    world.advance(5 * 60_000);
+    expect(world.state().toast?.text).toBe(TOASTS.newNightKept);
+    world.view.step(4);
+    world.dispatch({ type: 'tab', tab: 'journal' });
+    world.dispatch({ type: 'tab', tab: 'tonight' });
+    expect(world.state().toast?.text).toBe(TOASTS.newNightKept);
+    expect(kept(world)).toBe(1);
+  });
+
+  it('a toast that waits behind the "kept" toast is shown in its place', () => {
+    const world = lineAcrossMidnight(400);
+    const keptToast = world.state().toast;
+    follow(world);
+    expect(world.state().toast).toEqual(keptToast);
+    finish(world);
+    expect(world.state().toast?.text).toBe(TOASTS.challengeWaiting);
+    world.dispatch({ type: 'toast_dismiss' });
+    expect(world.state().toast).toBeNull();
+  });
+
+  it('a "kept" toast still waiting behind another is taken back as well, and the one in front stays', () => {
+    // A friend's word shown just before midnight; the "kept" toast waits behind it.
+    const world = start(regular(2), { nowMs: nightStartMs(TONIGHT + 1) - MIDNIGHT_IN });
+    world.view.play([0, 3]);
+    world.advance(MIDNIGHT_IN - 200);
+    follow(world);
+    const inFront = world.state().toast;
+    expect(inFront?.text).toBe(TOASTS.challengeWaiting);
+    world.advance(600);
+    expect(world.state().toast).toEqual(inFront);
+
+    finish(world);
+    expect(world.state().toast).toEqual(inFront);
+    world.dispatch({ type: 'toast_dismiss' });
+    expect(world.state().toast).toBeNull();
+    expect(kept(world)).toBe(0);
+  });
+});
+
 describe('a clock that goes back', () => {
   const back = (world: World, days = 1): void => {
     world.clock.jump(-days * MS_PER_DAY);

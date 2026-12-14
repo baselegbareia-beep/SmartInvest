@@ -46,7 +46,8 @@ in code: no image files, no audio files.
   is drawn above the mist, with the outline it has on a clear tile.
 - A level has full information. Nothing is hidden, so a clean line is always earned by thinking.
 
-Stars: 3 = clean line (no undo, no hint). 2 = no hint and at most three undos. 1 = lit.
+Stars: 3 = clean line (no undo, no hint). 2 = no hint and at most three undos. 1 = lit. A restart
+counts as one undo, and How to play in More says so ("a restart counts as one step back").
 Counting rules live in `src/core/run.ts`. One continuous drag back is one undo however many tiles
 it removes; lifting the finger ends it. A slip of the finger is forgiven: taking back the tile
 just drawn within 0.8 s is not an undo. A board forgives three slips (`FORGIVEN_SLIPS`); after
@@ -70,7 +71,7 @@ Monday. Difficulty by UTC weekday: Monday easiest, Sunday hardest. A player who 
 weekend therefore meets the hardest islands straight after the first night; the puzzle stays the
 same for everyone, so until three dailies are lit a `hard` or `expert` night says so under the
 board before the first move ("This is one of the week's harder islands. Undo and hints never run
-out.").
+out."), unless a resting streak's line takes its place (section 6, Streak).
 
 **Mechanics over time (decided here).** The daily puzzle is identical for everyone, so mechanics
 arrive by calendar: nights 1-7 base rules, mirrors from night 8, fog from night 15, bridges from
@@ -288,7 +289,10 @@ the new night waits until then, and comes when that sheet is closed.
 A lesson belongs to no night: a new night that begins while one is on screen leaves it there with
 the same short toast, and the puzzle that follows it is the one of the night it then is.
 The night is read from the clock at the moment a daily is completed, so a puzzle finished just
-after 00:00 UTC gets the late sheet (**On to tonight**) and no second message. A clock that moves
+after 00:00 UTC gets the late sheet (**On to tonight**) and no second message: the toast "A new night
+has begun. This puzzle still counts for its own night.", if it is still waiting or on screen, is
+taken back when the sheet opens; every other toast keeps its place, and the one behind it is shown
+for its full time. A clock that moves
 back is not a new night: the board of the night it now is comes without a toast, nothing is
 reported as left, the streak is not touched, and a line stored for the later night stays in the
 save until a new line replaces it.
@@ -308,8 +312,11 @@ Watch island says "Light this island and your streak carries on." before its fir
 caption the board has to show takes its place, and it is not shown once the streak is mended or
 started fresh. If the next island cannot be prepared, the error is reported (`error`, where
 `levels.watch`) and nothing is lost: a board on the table stays, with the toast "The next island
-could not be prepared. Please try once more.", and its button asks again; a skip counts, and is
-reported (`level_abandon`, reason `skipped`), only once the next island has arrived. With no board
+could not be prepared. Please try once more.", and its button asks again; a skip counts (the watch moves on by one
+in the save), and is reported (`level_abandon`, reason `skipped`), only once the skipped board has
+given way: the next island has arrived, a newer request has taken over, or a new night has closed
+the watch in the `afterDaily` arm. It is written and reported in the same moment, once, so a board
+reported skipped never comes back. With no board
 on the table the tab says "This island could not be prepared." and offers **Try once more**.
 A friend's island that cannot be prepared goes back to where it was before it was opened: waiting
 in Night Watch. Its link counts as unread again, so following the same link asks again, and
@@ -351,13 +358,19 @@ arrives while that sheet is already open. No badge is set and no toast is shown 
 (`streak_freeze_used`, a calm toast on return). Two freezes at most; one is earned back at every
 multiple of seven nights. If an absence outlasts the freezes the streak is "resting": on return a
 sheet offers to **mend it** by lighting one Night Watch board (free, no timer, valid until the next
-daily is lit) or to **start fresh**; the personal best is always shown. In the `none` arm no streak
-is shown anywhere. The streak chip says what its words mean: "3 nights in a row. 2 streak freezes
+daily is lit, and the sheet says so: "Light one Night Watch island before tonight's puzzle and it
+carries on from 7. Or start fresh tonight.") or to **start fresh**; the personal best is always
+shown. While a streak rests, its chip says the same ("Your streak of 7 nights is resting. Light one
+Night Watch island before tonight's puzzle to carry it on. Best: 7 nights."), and tonight's puzzle
+says "Your streak rests. Light a Night Watch island first to carry it on." under the board before
+its first move, in place of the harder-island line (section 4); any other caption the board has to
+show takes its place, a lesson keeps its own line, and it is not shown once the streak is mended or
+started fresh. In the `none` arm no streak is shown anywhere. The streak chip says what its words mean: "3 nights in a row. 2 streak freezes
 ready: a missed night will not break it. Best: 5 nights." (one: "1 streak freeze ready: ..."; none:
 "3 nights in a row. No streak freeze ready just now. Best: 5 nights."). How to play in More has one
 line about freezes and mending, worded from `streak.maxFreezes` ("Miss a night and the streak holds
 by itself, up to two nights: each one uses a streak freeze. After a longer break, one Night Watch
-island mends the streak."), left out in the `none` arm.
+island lit before the next daily puzzle mends the streak."), left out in the `none` arm.
 
 **Journal, island, collection.** The Journal lists unlocked pages (short text, "Read more" for
 the longer one) and discovery notes; reading time is measured while a page is on screen
@@ -380,8 +393,10 @@ by a new night, left by **Back to your own watch** or replaced by another friend
 skipped and a friend's island that is left or replaced are reported only once the board that takes
 its place has arrived; if that board cannot be prepared, nothing is reported and the board stays in
 play. A board already set aside is reported at once when it can no longer come back: a newer request
-takes over, or a new night closes the watch in the `afterDaily` arm. One set aside when progress is
-erased is not reported. `restart`: Restart
+takes over, or a new night closes the watch in the `afterDaily` arm. A skipped Night Watch board is
+written skipped in that same moment (the save's watch moves on by one), so a board reported skipped
+never comes back, and a skip is written once however many requests overtake it. One set aside when
+progress is erased is not reported. `restart`: Restart
 pressed with a line longer than the keeper. `hint_used`: each hint.
 A lesson (section 6) reports as a level of its own: `level_start`, `level_complete`,
 `level_abandon`, `restart` and `hint_used` carry `mode: 'lesson'` and `id: 'lesson-<mechanic>'`
@@ -688,7 +703,10 @@ shown (`src/ui/lib/notice.ts`).
 **Focus.** One focus ring, 2 px fog white, is drawn on `:focus` and hidden by
 `.kl :focus:not(:focus-visible)` after it, so a browser that does not know `:focus-visible` (Safari
 before 15.4, Firefox before 85) still shows where the focus is, after a click as well; rules under
-`:focus-visible` only round the ring's corners.
+`:focus-visible` only round the ring's corners. The stage is drawn over by its canvas, which would
+hide an outline, so its outline is none and its ring is a layer over the canvas (`.kl-stage::after`:
+2 px of fog white inside the stage's edge, its corners rounded with the stage's, taking no pointer
+input), shown on `:focus` and taken away on `:focus:not(:focus-visible)` after it, as every ring is.
 
 **A part that cannot be drawn.** The interface runs each step of its reaction to a state change, and
 each region of a draw, on its own (`src/ui/lib/guard.ts`): a step that throws (a browser call that
