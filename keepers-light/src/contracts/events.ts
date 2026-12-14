@@ -1,5 +1,5 @@
 /**
- * The analytics event catalogue. This is the complete list from the plan (section 10) plus four
+ * The analytics event catalogue. This is the complete list from the plan (section 10) plus five
  * extras the design needs (marked EXTRA). Every event the game sends goes through
  * Analytics.track(name, props) with exactly these property shapes. No event may carry anything
  * that identifies a person: no names, no free text typed by the player, no precise location.
@@ -32,12 +32,14 @@ export interface EventProps {
   session_start: { session_n: number; days_since_install: number; platform: string; installed: boolean; source: string; first_source: string };
   session_end: { duration_s: number; levels_completed: number; levels_started: number };
 
-  // --- First-time experience: 1 board shown, 2 first move, 3-5 boards one to three lit -----
+  // --- First-time experience: 1 board shown, 2 first move, 3-6 boards one to four lit ------
   ftue_step_1: { t_ms: number };
   ftue_step_2: { t_ms: number };
   ftue_step_3: { t_ms: number };
   ftue_step_4: { t_ms: number };
   ftue_step_5: { t_ms: number };
+  /** EXTRA: the first night's fourth board, its first real puzzle, is lit. Reported beside the plan's FTUE gate, not in it (DESIGN 7). */
+  ftue_step_6: { t_ms: number };
 
   // --- Levels ----------------------------------------------------------------------------
   level_start: LevelRef;

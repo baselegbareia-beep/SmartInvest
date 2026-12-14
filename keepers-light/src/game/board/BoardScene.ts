@@ -426,7 +426,8 @@ export class BoardScene extends Phaser.Scene {
       this.spotlight = [];
       this.layer?.setSpotlight([]);
     }
-    this.cue(batch, () => this.playStep(effects, progress, rareLit, cutOff));
+    const lanterns = run.lanterns;
+    this.cue(batch, () => this.playStep(effects, progress, lanterns, rareLit, cutOff));
 
     if (!this.firstMove) {
       this.firstMove = true;
@@ -452,7 +453,10 @@ export class BoardScene extends Phaser.Scene {
     this.restGhost();
     // Sounds still waiting belong to tiles that may just have been taken off again.
     this.cues.length = 0;
-    guard(() => this.deps.sfx.undo());
+    // The island covered before the undo: the run's progress counts the line as it is now.
+    const spaces = run.board.landCount - 1;
+    const before = spaces <= 0 ? 1 : (run.line.length + removed.length - 1) / spaces;
+    guard(() => this.deps.sfx.undo(before));
     if (removed.some((pop) => pop.fogReturned.length > 0)) guard(() => this.deps.sfx.fogReturn());
     guard(() => this.deps.haptics.step());
 
@@ -494,15 +498,16 @@ export class BoardScene extends Phaser.Scene {
   // --- Sound and haptics -----------------------------------------------------------------------------------
 
   /**
-   * The sound and haptic of one step. `cutOff`: the step cut tiles off, which is told once, here,
+   * The sound and haptic of one step. `lanterns`: the board's lantern count, for the lantern's
+   * place in the scale. `cutOff`: the step cut tiles off, which is told once, here,
    * and not again while they stay cut off. Its double tap takes the place of the step's own tick:
    * a device plays one vibration at a time, and a second request would only cut the first short.
    */
-  private playStep(effects: StepEffects, progress: number, rareLit: boolean, cutOff: boolean): void {
+  private playStep(effects: StepEffects, progress: number, lanterns: number, rareLit: boolean, cutOff: boolean): void {
     const { sfx, haptics } = this.deps;
     if (effects.lanternOrdinal !== null) {
       const ordinal = effects.lanternOrdinal;
-      guard(() => (rareLit ? sfx.rareLantern() : sfx.lantern(ordinal)));
+      guard(() => (rareLit ? sfx.rareLantern() : sfx.lantern(ordinal, lanterns)));
       if (!cutOff) guard(() => haptics.lantern());
     } else {
       guard(() => {
@@ -544,7 +549,7 @@ export class BoardScene extends Phaser.Scene {
     // Whatever a fast last swipe still had to say is said now, so that the win has the last word.
     for (const cue of this.cues.splice(0)) cue.play();
     guard(() => this.deps.sfx.win(options.run.stars()));
-    guard(() => this.deps.haptics.win());
+    guard(() => this.deps.haptics.win(options.run.stars()));
 
     const quiet = this.look.juice === 'minimal' || this.look.reduceMotion;
     if (quiet) {

@@ -24,7 +24,7 @@ const KEY = GAME.storage.save;
 /** A save with something in every section, built the way the game builds it. */
 function busySave(): SaveData {
   const save = newSave(NOW - 20 * DAY, seededRandom(7));
-  save.ftue = { boardsDone: 3, done: true, skipped: false };
+  save.ftue = { boardsDone: 3, done: true, skipped: false, strandedTold: false };
   for (let night = 1; night <= 9; night++) {
     const nowMs = NOW - (10 - night) * DAY;
     noteSessionStart(save, nowMs);
@@ -113,7 +113,7 @@ describe('newSave', () => {
       createdAt: NOW,
       lastSeenAt: NOW,
       firstSource: 'direct',
-      ftue: { boardsDone: 0, done: false, skipped: false },
+      ftue: { boardsDone: 0, done: false, skipped: false, strandedTold: false },
       daily: { results: {}, progress: null, lastLine: null },
       streak: { current: 0, best: 0, lastNight: null, freezes: 2, broken: null },
       chapter: { pages: 0, houses: 0, read: [] },
@@ -321,6 +321,45 @@ describe('parseSave: the fields added after the first release', () => {
     const result = parse(withValue('watch.challenge.progress', { levelId: 'watch-friend', path: [2, 3, 4], undos: -1, hints: 0, attempts: 1, moves: 2, activeMs: 5, slips: 1 }));
     expect(result.repairs).toEqual(['watch.challenge.progress.undos']);
     expect(result.save.watch.challenge!.progress).toEqual({ levelId: 'watch-friend', path: [2, 3, 4], undos: 0, hints: 0, attempts: 1, moves: 2, activeMs: 5, slips: 1 });
+  });
+});
+
+describe('parseSave: ftue.strandedTold, added without a version bump', () => {
+  /** The busy save as a build before the field wrote it. */
+  function withoutField(): Record<string, unknown> {
+    const stored = JSON.parse(JSON.stringify(busySave())) as { ftue: Record<string, unknown> };
+    delete stored.ftue.strandedTold;
+    return stored;
+  }
+
+  it('a new save has it false', () => {
+    expect(newSave(NOW, seededRandom(3)).ftue.strandedTold).toBe(false);
+  });
+
+  it('a save without it loads with it false, is not reported as repaired, and keeps everything else', () => {
+    const result = parse(withoutField());
+    expect(result).toMatchObject({ fresh: false, repaired: false, future: false, repairs: [] });
+    expect(result.save.ftue.strandedTold).toBe(false);
+    expect(result.save).toEqual(busySave());
+    expect(result.save.v).toBe(1);
+  });
+
+  it('a stored true is kept', () => {
+    const result = parse(withValue('ftue.strandedTold', true));
+    expect(result.repairs).toEqual([]);
+    expect(result.save.ftue.strandedTold).toBe(true);
+  });
+
+  it.each([['yes'], [1], [null]])('a stored %j is damage: it falls back to false and is noted', (value) => {
+    const result = parse(withValue('ftue.strandedTold', value));
+    expect(result.repairs).toEqual(['ftue.strandedTold']);
+    expect(result.save.ftue.strandedTold).toBe(false);
+  });
+
+  it('a save whose whole ftue section is missing has it false', () => {
+    const stored = JSON.parse(JSON.stringify(busySave())) as Record<string, unknown>;
+    delete stored.ftue;
+    expect(parse(stored).save.ftue).toEqual({ boardsDone: 0, done: false, skipped: false, strandedTold: false });
   });
 });
 

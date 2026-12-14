@@ -209,38 +209,56 @@ export interface Reminders {
 
 // --- Sound and touch --------------------------------------------------------------------------
 
+/** The chord a win resolves to: G major, or E minor 7 (successive Night Watch wins alternate). */
+export type WinVoicing = 'major' | 'minor';
+
 /** All sound is synthesised in code. There are no audio files. */
 export interface Sfx {
-  /** Call from the first tap; browsers keep audio suspended until a user gesture. */
+  /** Call from every gesture listener. Until audio first runs, the first stroke's sounds are kept and played back once (DESIGN 8). */
   unlock(): void;
   configure(options: { sound: boolean; ambience: boolean; muted: boolean }): void;
-  /** A step onto a plain tile. `progress` is 0..1 through the board; pitch rises gently with it. */
+  /** One tile added. `progress` 0..1: the island covered after the step. A note of G major pentatonic, G4..B5. */
   step(progress: number): void;
-  /** The nth lantern lit by the current line (1-based): each one a step higher in the scale. */
-  lantern(n: number): void;
+  /** Lantern `n` (1-based, in lighting order) of `total` lit. The last lantern always sounds G5. `muted`: lit into a dead end. */
+  lantern(n: number, total: number, options?: { muted?: boolean }): void;
   rareLantern(): void;
   mirror(): void;
   bridge(): void;
   fogLift(): void;
   fogReturn(): void;
-  undo(): void;
+  /** Lantern `n` of `total` rung again softly as the win's light passes it. Dropped, never kept, while audio is not live. */
+  echo(n: number, total: number): void;
+  /** Every lantern of the board together, each at min(0.05, 0.15 / total): the close of tonight's puzzle. */
+  chord(total: number): void;
+  /** Star `i` (1..3) of a result appearing: D5, E5, G5. */
+  star(i: number): void;
+  /** Tonight's house lit on the island: G5, B5, D6. */
+  house(): void;
+  /** Tiles taken off; `progress` 0..1 is the island covered before the undo. */
+  undo(progress: number): void;
   /** A refused move. */
   bump(): void;
   /** The line has just cut tiles off: they can no longer be reached. Soft and low, never an alarm. */
   stranded(): void;
-  win(stars: number): void;
+  /** The win's resolution. `voicing` alternates on Night Watch; absent means 'major'. */
+  win(stars: number, voicing?: WinVoicing): void;
   ui(kind: 'tap' | 'open' | 'close' | 'toggle' | 'page' | 'unlock'): void;
 }
 
 export interface Haptics {
   configure(options: { enabled: boolean }): void;
-  /** A light tick for every step. */
+  /** From the page's gesture listeners: plays a win pattern refused for want of a gesture, if at most 3000 ms old and activation is now granted. */
+  unlock(): void;
+  /** A light tick for every step (12 ms). */
   step(): void;
   lantern(): void;
   bump(): void;
   /** Tiles were just cut off by the line: one light double tap. */
   stranded(): void;
-  win(): void;
+  /** One undo: a 10 ms tick. */
+  undo(): void;
+  /** The win: 3 stars [18,237,22,233,30], 2 [18,237,30], 1 [18,152,30]. */
+  win(stars: number): void;
 }
 
 // --- The bundle handed to the app ---------------------------------------------------------------

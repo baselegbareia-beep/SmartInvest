@@ -44,7 +44,7 @@ describe('createServices', () => {
     expect(() => {
       services.sfx.configure({ sound: true, ambience: false, muted: false });
       services.sfx.step(0.5);
-      services.sfx.lantern(1);
+      services.sfx.lantern(1, 1);
       services.sfx.stranded();
       services.haptics.configure({ enabled: true });
       services.haptics.step();

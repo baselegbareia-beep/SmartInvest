@@ -371,6 +371,12 @@ export function createSfx(): Sfx {
       noiseBurst(g, 0.45, 0.045, { from: 1800, to: 420, q: 0.7 });
     },
 
+    // Silent: nothing in this build calls these four.
+    echo(): void {},
+    chord(): void {},
+    star(): void {},
+    house(): void {},
+
     undo(): void {
       const g = live();
       if (!g) return;

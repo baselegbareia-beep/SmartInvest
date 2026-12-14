@@ -59,7 +59,7 @@ function parts(sheet: Sheet, local: LocalState, on: Handlers): Parts {
           ${earned(sheet.unlocks, sheet.chapterComplete)}
           <div class="tally">
             ${sheet.streakLine === null ? nothing : html`<p class="tally__line">${sheet.streakLine}</p>`}
-            <p class="tally__line">${sheet.houseLine}</p>
+            ${sheet.houseLine === null ? nothing : html`<p class="tally__line">${sheet.houseLine}</p>`}
             ${seasonBar(sheet.season)}
           </div>
           ${sheet.page === null ? nothing : pageCard(sheet.page, 'sheet', local, on)}`,

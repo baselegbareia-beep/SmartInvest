@@ -23,7 +23,7 @@ import type {
 } from '../../../src/contracts/services';
 import { LevelRun } from '../../../src/core/run';
 import type { Hint, Level } from '../../../src/core/types';
-import type { BoardOptions, GameView, GameViewEvents, IslandModel } from '../../../src/game/contract';
+import type { BoardOptions, Celebration, GameView, GameViewEvents, IslandModel } from '../../../src/game/contract';
 import { nightStartMs } from '../../../src/meta/calendar';
 import { createSaveStore, type SaveStore } from '../../../src/meta/save';
 import { createAnalyticsCore } from '../../../src/services/analytics/core';
@@ -218,6 +218,8 @@ type Handlers = { [K in keyof GameViewEvents]: Set<(payload: GameViewEvents[K]) 
  * A GameView that draws nothing. A test plays on it with step(), play() and celebrate(); like the
  * real board it applies each step to the shared run and reports first_move, step, stuck and
  * complete, and it refuses input while input is off, the board is hidden or the run is finished.
+ * The events it does not work out for itself (stranded, house_lit) a test sends with strand() and
+ * houseLit().
  */
 export class FakeView implements GameView {
   readonly calls: string[] = [];
@@ -239,6 +241,8 @@ export class FakeView implements GameView {
     complete: new Set(),
     celebrated: new Set(),
     house: new Set(),
+    stranded: new Set(),
+    house_lit: new Set(),
   };
 
   on<K extends keyof GameViewEvents>(event: K, handler: (payload: GameViewEvents[K]) => void): () => void {
@@ -377,9 +381,24 @@ export class FakeView implements GameView {
     this.celebrate();
   }
 
+  /** The board reports `count` tiles cut off by the line (0: none are left), as the real board does when the count changes. */
+  strand(count: number): void {
+    this.emit('stranded', { count });
+  }
+
+  /** The island scene reports the window of `house` fully lit. */
+  houseLit(house: number): void {
+    this.emit('house_lit', { house });
+  }
+
   /** The board ids of every loadBoard call, in order. */
   loaded(): string[] {
     return this.boards.map((options) => options.run.level.id);
+  }
+
+  /** The celebration of every loadBoard call, in order. */
+  celebrations(): Celebration[] {
+    return this.boards.map((options) => options.celebration);
   }
 
   private noteStuck(): void {
@@ -787,6 +806,10 @@ function fakeSfx(): FakeSfx {
     bridge: quiet,
     fogLift: quiet,
     fogReturn: quiet,
+    echo: quiet,
+    chord: quiet,
+    star: quiet,
+    house: quiet,
     undo: quiet,
     bump: quiet,
     stranded: quiet,
@@ -805,10 +828,12 @@ function fakeHaptics(): FakeHaptics {
   const haptics: FakeHaptics = {
     configured: [],
     configure: (options) => void haptics.configured.push(options.enabled),
+    unlock: quiet,
     step: quiet,
     lantern: quiet,
     bump: quiet,
     stranded: quiet,
+    undo: quiet,
     win: quiet,
   };
   return haptics;

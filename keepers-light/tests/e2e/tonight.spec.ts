@@ -46,6 +46,7 @@ test('tonight: a clean solve shows the done-for-today sheet, and Done returns to
   await expect(layer.locator('.sheet__title')).toHaveText(done.title);
   await expect(layer.locator('.stars--large')).toBeVisible();
   await expect(layer.locator('.sheet__summary')).toHaveText(done.summary);
+  if (done.houseLine === null) throw new Error('no house line on the done-for-today sheet');
   await expect(layer.locator('.tally__line', { hasText: done.houseLine })).toBeVisible();
   await expect(layer.locator('article.page')).toHaveCount(1);
   await expect(layer.locator('.sheet__closing')).toHaveText(done.closing);

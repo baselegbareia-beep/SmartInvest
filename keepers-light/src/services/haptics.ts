@@ -27,6 +27,8 @@ export function createHaptics(): Haptics {
   }
 
   return {
+    // No pattern: nothing in this build calls unlock() or undo().
+    unlock(): void {},
     configure(options): void {
       enabled = options.enabled;
       // Switched off: stop a pattern that may still be running. Before the first gesture nothing
@@ -50,6 +52,7 @@ export function createHaptics(): Haptics {
     stranded(): void {
       buzz([6, 50, 6]);
     },
+    undo(): void {},
     win(): void {
       buzz([18, 60, 26, 60, 34]);
     },

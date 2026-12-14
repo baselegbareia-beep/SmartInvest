@@ -27,7 +27,7 @@ function state(caption: Caption, extra: Partial<AppState> = {}): AppState {
 }
 
 const MIRROR = CAPTIONS.mirror(3);
-const LIT = { stars: 2 as const, text: 'Lit with 2 steps back. Watch 4 kept.' };
+const LIT = { stars: 2 as const, text: 'Lit with 2 steps back. Watch 4 kept.', stagger: false };
 
 describe('announcement (ui-11: what the board says is heard)', () => {
   it('speaks a caption the app marks as spoken, whatever its tone', () => {

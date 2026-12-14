@@ -522,7 +522,7 @@ describe('Night Watch', () => {
     world.view.celebrate();
     const play = world.state().play;
     expect(world.state().sheet).toBeNull();
-    expect(play.result).toEqual({ stars: 3, text: 'Clean line. Watch 1 kept.' });
+    expect(play.result).toEqual({ stars: 3, text: 'Clean line. Watch 1 kept.', stagger: false });
     expect(play.controls.map((control) => [control.id, control.label, control.style])).toEqual([
       ['challenge_friend', 'Challenge a friend', 'plain'],
       ['next_watch', 'Next watch', 'primary'],
@@ -545,7 +545,7 @@ describe('Night Watch', () => {
     world.press('undo');
     world.press('hint');
     world.view.light();
-    expect(world.state().play.result).toEqual({ stars: 1, text: 'Lit with 1 hint. Watch 1 kept.' });
+    expect(world.state().play.result).toEqual({ stars: 1, text: 'Lit with 1 hint. Watch 1 kept.', stagger: false });
     expect(WATCH.result(2, { undos: 2, hints: 0 }, 4)).toBe('Lit with 2 steps back. Watch 4 kept.');
   });
 
@@ -915,7 +915,7 @@ describe("a friend's challenge", () => {
     world.view.light();
     world.answer('primary');
     const play = world.state().play;
-    expect(play.result).toEqual({ stars: 3, text: WATCH.challengeResult });
+    expect(play.result).toEqual({ stars: 3, text: WATCH.challengeResult, stagger: false });
     expect(play.controls.map((control) => [control.id, control.label])).toEqual([['next_watch', 'On to your own watch']]);
   });
 
@@ -1157,7 +1157,7 @@ describe('a Night Watch board that could not be made', () => {
     expect(world.state().toast?.text).toBe('The next island could not be prepared. Please try once more.');
     expect(world.view.shown).toBe('board');
     expect(world.view.board.run.level.id).toBe(lit);
-    expect(world.state().play.result).toEqual({ stars: 3, text: 'Clean line. Watch 1 kept.' });
+    expect(world.state().play.result).toEqual({ stars: 3, text: 'Clean line. Watch 1 kept.', stagger: false });
     expect(world.state().play.controls.map((control) => control.id)).toEqual(['challenge_friend', 'next_watch']);
     expect(world.state().header.subtitle).toBe('Night Watch · watch 1');
 

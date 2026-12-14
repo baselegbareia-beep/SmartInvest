@@ -152,7 +152,7 @@ describe('sound: no audio context while nothing can be heard', () => {
     sfx.configure(OFF);
     for (let i = 0; i < 5; i++) sfx.unlock();
     sfx.step(0.5);
-    sfx.lantern(1);
+    sfx.lantern(1, 1);
     sfx.win(3);
     sfx.ui('toggle');
     expect(FakeAudioContext.made).toHaveLength(0);
@@ -295,7 +295,7 @@ describe('sound: no audio context while nothing can be heard', () => {
     expect(() => {
       sfx.unlock();
       sfx.unlock();
-      sfx.lantern(2);
+      sfx.lantern(2, 2);
       sfx.ui('toggle');
       sfx.configure(OFF);
       vi.advanceTimersByTime(1000);
@@ -330,11 +330,11 @@ describe('haptics: nothing is asked of the browser before the first gesture', ()
     const nav = stubNavigator(false);
     const haptics = createHaptics();
     haptics.configure({ enabled: true });
-    haptics.win();
+    haptics.win(3);
     expect(vibrate).not.toHaveBeenCalled(); // still before the first gesture
 
     nav.userActivation!.hasBeenActive = true;
-    haptics.win();
+    haptics.win(3);
     expect(vibrate).toHaveBeenCalledTimes(1);
 
     haptics.configure({ enabled: false });
@@ -373,7 +373,7 @@ describe('haptics: nothing is asked of the browser before the first gesture', ()
       haptics.configure({ enabled: false });
       haptics.configure({ enabled: true });
       haptics.step();
-      haptics.win();
+      haptics.win(3);
     }).not.toThrow();
 
     vi.stubGlobal('navigator', {});

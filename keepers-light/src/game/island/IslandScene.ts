@@ -97,11 +97,17 @@ function clamp01(value: number): number {
  *   - static KEY
  *   - setModel(model): may be called before create(), and again whenever anything changes
  *   - onHouse: set by the game view; called with a 1-based house number, or null for the background
+ *   - onHouseLit: set by the game view, which forwards it as its `house_lit` event
  */
 export class IslandScene extends Phaser.Scene {
   static readonly KEY = 'island';
 
   onHouse: ((house: number | null) => void) | null = null;
+  /**
+   * For the window of IslandModel.justLit's house when it is fully lit, with that house's 1-based
+   * number. Nothing in this scene calls it in this build.
+   */
+  onHouseLit: ((house: number) => void) | null = null;
 
   private model: IslandModel = {
     lit: 0,

@@ -183,7 +183,7 @@ describe('the first night', () => {
     const state = world.state();
     expect(state.bare).toBe(true);
     expect(state.tab).toBe('tonight');
-    expect(state.header).toEqual({ subtitle: HEADER.firstNight, streak: null });
+    expect(state.header).toEqual({ subtitle: HEADER.firstNight, streak: null, lap: null });
     expect(state.play).toEqual({ hud: null, caption: { text: '', tone: 'calm', spoken: false, said: 0 }, controls: [], locked: null, done: null, result: null });
     expect(world.view.board).toMatchObject({ ghost: { afterIdleMs: 0 }, entrance: 'first', review: false, rare: null, spotlight: [] });
     expect(world.view.inputEnabled).toBe(true);
@@ -220,10 +220,10 @@ describe('the first night', () => {
     expect(world.analytics.count('ftue_step_2')).toBe(1);
     expect(world.analytics.of('level_start').map((props) => props.id)).toEqual(['ftue-1', 'ftue-2', 'ftue-3']);
     // The boards are lit; the first night itself is over when the sheet after them is answered.
-    expect(world.save.ftue).toEqual({ boardsDone: 3, done: false, skipped: false });
+    expect(world.save.ftue).toEqual({ boardsDone: 3, done: false, skipped: false, strandedTold: false });
     world.view.celebrate();
     world.answer('primary');
-    expect(world.save.ftue).toEqual({ boardsDone: 3, done: true, skipped: false });
+    expect(world.save.ftue).toEqual({ boardsDone: 3, done: true, skipped: false, strandedTold: false });
   });
 
   it('tells the portal that play begins with the first move on every board and stops when it is lit or a sheet is up', () => {
@@ -382,13 +382,13 @@ describe('the first night', () => {
     expect(third.state().play.controls).toEqual([]);
     // The boards were lit once and are not reported again.
     expect(third.analytics.names()).toEqual(['load_time', 'session_start']);
-    expect(third.save.ftue).toEqual({ boardsDone: 3, done: false, skipped: false });
+    expect(third.save.ftue).toEqual({ boardsDone: 3, done: false, skipped: false, strandedTold: false });
 
     // Closed again with the sheet open: it comes once more, and answering it ends the first night for good.
     const fourth = third.reload();
     fourth.sheet('prologue');
     fourth.answer('primary');
-    expect(fourth.save.ftue).toEqual({ boardsDone: 3, done: true, skipped: false });
+    expect(fourth.save.ftue).toEqual({ boardsDone: 3, done: true, skipped: false, strandedTold: false });
     expect(fourth.state().bare).toBe(false);
     expect(fourth.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
     expect(fourth.state().journal.pages.map((page) => page.n)).toEqual([0]);

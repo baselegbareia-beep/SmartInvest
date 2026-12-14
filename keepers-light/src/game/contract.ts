@@ -27,6 +27,9 @@ export interface BoardLook {
   juice: 'full' | 'minimal';
 }
 
+/** How a win is played out and when 'celebrated' comes (DESIGN 9). */
+export type Celebration = 'brief' | 'watch' | 'daily';
+
 export interface BoardOptions {
   /** Level and line. May arrive part-drawn (restored) or complete (review). The view mutates it on input. */
   run: LevelRun;
@@ -55,6 +58,8 @@ export interface BoardOptions {
    * carried; a way on (`forward`) is a glance and is not shown again.
    */
   hint?: Hint | null;
+  /** 'brief': first-night boards and lessons. 'watch': Night Watch and a friend's island. 'daily': a night's puzzle. */
+  celebration: Celebration;
 }
 
 export interface IslandModel {
@@ -94,21 +99,25 @@ export interface GameViewEvents {
   /** The last tile was covered. Fired once, immediately. */
   complete: void;
   /**
-   * The win beat (slow motion, burst, warm wash) has finished. Open sheets now, not earlier.
-   * Runs on a wall clock, so it arrives even if the canvas stops drawing; it is not emitted when
-   * the board is replaced or the view destroyed first.
+   * The win has played out as far as the mode needs (BoardOptions.celebration): R + 1100 ms brief,
+   * R + 400 ms watch, R + 1300 ms daily; 250 ms with reduced motion. Runs on a wall clock, so it
+   * arrives even if the canvas stops drawing; not emitted when the board is replaced first.
    */
   celebrated: void;
   /** A house on the island map was tapped (1-based), or the background (null). */
   house: { house: number | null };
+  /** Tiles the line has cut off: emitted when the count changes (0 when none are left). Not for a restored or review board. */
+  stranded: { count: number };
+  /** The island scene: the window of IslandModel.justLit's house is fully lit (at once with reduced motion). */
+  house_lit: { house: number };
 }
 
 export interface GameView {
   on<K extends keyof GameViewEvents>(event: K, handler: (payload: GameViewEvents[K]) => void): () => void;
 
   /**
-   * Which scene the canvas shows. 'none' stops all rendering work (other tabs, page hidden) and
-   * leaves the stage empty: the last frame of a board or of the map does not stay on the canvas.
+   * Which scene the canvas shows. 'none' stops all rendering work and leaves the stage showing the
+   * night backdrop; no board and no map stay on it.
    */
   show(scene: 'board' | 'island' | 'none'): void;
 

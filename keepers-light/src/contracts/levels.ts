@@ -6,7 +6,7 @@ import type { Hint, Level } from '../core/types';
  * Where boards come from. Implemented in src/core/levelSource.ts; the app depends on this
  * interface only, so its flows can be tested with a fake source.
  *
- * Level ids: 'ftue-1'..'ftue-3', 'daily-<night>', 'watch-<code>' where <code> is watchCode(key).
+ * Level ids: 'ftue-1'..'ftue-4', 'daily-<night>', 'watch-<code>' where <code> is watchCode(key).
  */
 
 /** Identifies one Night Watch board. The same key gives the same board on every device. */
@@ -21,8 +21,8 @@ export interface WatchKey {
 }
 
 export interface LevelSource {
-  /** First-night boards 1..3. Instant. */
-  ftue(board: 1 | 2 | 3): Level;
+  /** First-night boards 1..4. Instant. */
+  ftue(board: 1 | 2 | 3 | 4): Level;
   /** The daily puzzle of a night (1-based). Instant for pre-generated nights; generated on the spot past them. */
   daily(night: number): Level;
   /** A Night Watch board. Resolves at once when it comes from the pack or was prefetched. Never rejects. */

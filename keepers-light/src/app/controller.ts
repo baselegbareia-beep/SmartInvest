@@ -63,6 +63,7 @@ import type {
 } from './state';
 import {
   boardLook,
+  celebrationFor,
   challengeDoneSheet,
   control,
   dailyClosing,
@@ -403,7 +404,7 @@ export function createApp(deps: AppDeps): App {
 
   const listeners = new Set<(state: AppState, previous: AppState) => void>();
   let stale = true;
-  let header: HeaderVM = { subtitle: '', streak: null };
+  let header: HeaderVM = { subtitle: '', streak: null, lap: null };
   let play: PlayVM = composePlay();
   let journal = journalVM(save, tunables, currentNight);
   let island = islandVM(save, tunables, null, false);
@@ -458,6 +459,7 @@ export function createApp(deps: AppDeps): App {
       island,
       more,
       sheet: top ? top.sheet : null,
+      interlude: null,
       // Nothing but the board during the first-night boards: toasts wait until they are over,
       // except the one that says this copy no longer saves.
       toast: ready && toasts[0] && (!bare || toasts[0].urgent) ? toasts[0].vm : null,
@@ -501,7 +503,7 @@ export function createApp(deps: AppDeps): App {
   // --- Composing the header and the play screen ------------------------------------------------------
 
   function composeHeader(): HeaderVM {
-    return { subtitle: subtitle(), streak: bare || !showsStreak ? null : streakChipVM(save.streak) };
+    return { subtitle: subtitle(), streak: bare || !showsStreak ? null : streakChipVM(save.streak), lap: null };
   }
 
   function subtitle(): string {
@@ -566,7 +568,7 @@ export function createApp(deps: AppDeps): App {
           // The puzzle after this board's night, not the next midnight after now: past 00:00 UTC it
           // is already waiting. The interface shows "next puzzle in ..." against the real clock, so
           // the debug offset comes off.
-          done: { text: TONIGHT.done, nextAtMs: nightStartMs(slot.night + 1) - clock.dayOffset() * MS_PER_DAY },
+          done: { text: TONIGHT.done, nextAtMs: nightStartMs(slot.night + 1) - clock.dayOffset() * MS_PER_DAY, nextAtClock: '00:00 UTC' },
           controls: [control('share_result', CONTROLS.share(tunables.share.wording)), control('go_watch', CONTROLS.goWatch, 'quiet')],
         };
       }
@@ -794,6 +796,7 @@ export function createApp(deps: AppDeps): App {
       review: slot.review,
       spotlight: slot.spotlight,
       hint: slot.stepBack,
+      celebration: celebrationFor(slot.mode),
     });
     syncInput();
     // The panel names the board on screen at once; its other lines catch up about once a second.
@@ -1482,7 +1485,7 @@ export function createApp(deps: AppDeps): App {
     }
     stopGameplay();
     slot.result =
-      own ? { stars, text: WATCH.result(stars, run, watchNumber(slot)) } : { stars, text: WATCH.challengeResult };
+      own ? { stars, text: WATCH.result(stars, run, watchNumber(slot)), stagger: false } : { stars, text: WATCH.challengeResult, stagger: false };
   }
 
   // --- A friend's challenge ----------------------------------------------------------------------------

@@ -125,7 +125,7 @@ let shown: 'board' | 'island' | 'none' = 'board';
 let inputOn = true;
 
 function optionsFor(name: BoardName, entrance: BoardOptions['entrance']): BoardOptions {
-  const base = { look: { ...look }, rare: null, ghost: ghostMs === null ? null : { afterIdleMs: ghostMs }, entrance, review: false, spotlight: [] };
+  const base = { look: { ...look }, rare: null, ghost: ghostMs === null ? null : { afterIdleMs: ghostMs }, entrance, review: false, spotlight: [], celebration: 'brief' as const };
   if (name === 'review') {
     // A finished board, shown for looking back.
     return { ...base, run: LevelRun.finished(SAMPLES.big), ghost: null, review: true };

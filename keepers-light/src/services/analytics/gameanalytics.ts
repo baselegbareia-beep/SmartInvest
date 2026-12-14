@@ -66,6 +66,7 @@ const DESIGN: DesignMapping = {
   ftue_step_3: (p) => ({ parts: [], value: p.t_ms }),
   ftue_step_4: (p) => ({ parts: [], value: p.t_ms }),
   ftue_step_5: (p) => ({ parts: [], value: p.t_ms }),
+  ftue_step_6: (p) => ({ parts: [], value: p.t_ms }),
   restart: (p) => ({ parts: [p.mode], value: p.progress_pct }),
   hint_used: (p) => ({ parts: [p.kind, p.mode], value: p.hint_n }),
   daily_complete: (p) => ({ parts: [`stars_${p.stars}`], value: p.time_s }),

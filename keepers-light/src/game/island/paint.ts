@@ -448,15 +448,25 @@ function paintNextMark(ctx: Ctx, house: HouseSpot, look: IslandLook): void {
 
 // --- Tower --------------------------------------------------------------------------------------
 
-/** Centre of the lamp room, where the beam turns. */
-export function lampPoint(layout: IslandLayout): Pt {
-  return { x: layout.tower.x, y: layout.tower.y - layout.tower.height * 0.78 };
+/** Centre of the lamp room of a tower whose foot is at (x, y), `height` tall; it rises towards smaller y. */
+function lampAbove(base: { x: number; y: number; height: number }): Pt {
+  return { x: base.x, y: base.y - base.height * 0.78 };
 }
 
-function paintTower(ctx: Ctx, layout: IslandLayout, look: IslandLook, lit: boolean): void {
-  const { x, y, height: h } = layout.tower;
+/** Centre of the lamp room, where the beam turns. */
+export function lampPoint(layout: IslandLayout): Pt {
+  return lampAbove(layout.tower);
+}
+
+/**
+ * The lighthouse standing at `base` (its foot), `height` tall: the island map's tower, and the
+ * one on the board's horizon. Dark: a dim lamp room behind a glazing bar. Lit: the lamp room
+ * filled with the glass colour, a glow round it and six short rays, so the two differ by shape.
+ */
+export function paintTowerAt(ctx: Ctx, base: { x: number; y: number; height: number }, look: IslandLook, lit: boolean): void {
+  const { x, y, height: h } = base;
   const { slate, slateDeep, slateLight, fog, fogDim } = look.palette;
-  const lamp = lampPoint(layout);
+  const lamp = lampAbove(base);
   const outline = look.highContrast ? rgba(fog, 1) : rgba(mix(fogDim, fog, 0.25), 0.9);
   const line = thin(look, h * 0.022);
   const galleryY = y - h * 0.68;
@@ -571,7 +581,7 @@ export function paintIsland(ctx: Ctx, layout: IslandLayout, look: IslandLook, pr
   // Far houses first, so that a nearer roof may overlap a farther glow, never the reverse.
   const order = layout.houses.map((_, i) => i).sort((a, b) => layout.houses[a]!.y - layout.houses[b]!.y || a - b);
   for (const i of order) paintHouse(ctx, layout.houses[i]!, look, isLit(i + 1));
-  paintTower(ctx, layout, look, progress.towerLit);
+  paintTowerAt(ctx, layout.tower, look, progress.towerLit);
   if (progress.next !== null && layout.houses[progress.next - 1]) {
     paintNextMark(ctx, layout.houses[progress.next - 1]!, look);
   }

@@ -18,7 +18,7 @@ function page(n: number, fresh = false): PageVM {
 }
 
 function season(lit: number): SeasonVM {
-  return { lit, total: 28, fill: 0.1 + 0.9 * (lit / 28), label: `${lit} of 28 houses lit` };
+  return { lit, total: 28, fill: 0.1 + 0.9 * (lit / 28), fillFrom: null, label: `${lit} of 28 houses lit` };
 }
 
 function control(id: ControlVM['id'], label: string, style: ControlVM['style'] = 'plain', extra: Partial<ControlVM> = {}): ControlVM {
@@ -53,7 +53,7 @@ const PLAY_CONTROLS: ControlVM[] = [control('undo', 'Undo'), control('restart', 
 const base: AppState = {
   ready: true,
   tab: 'tonight',
-  header: { subtitle: 'Night 6 · Saturday', streak: { nights: 5, cold: false, detail: '5 nights in a row. 2 streak freezes ready. Best: 12 nights.' } },
+  header: { subtitle: 'Night 6 · Saturday', streak: { nights: 5, cold: false, detail: '5 nights in a row. 2 streak freezes ready. Best: 12 nights.' }, lap: null },
   play: {
     hud: { lit: 2, lanterns: 5, covered: 11, total: 24 },
     caption: caption('One line, over every tile.'),
@@ -120,6 +120,7 @@ const base: AppState = {
     version: 'Version 0.1.0',
   },
   sheet: null,
+  interlude: null,
   toast: null,
   look: { highContrast: false, largeText: false, reduceMotion: false, glassCss: '#ffbf5e' },
   badges: [],
@@ -220,6 +221,8 @@ const dailyDone: DailyDone = {
   watchLabel: 'One more night in Night Watch',
   doneLabel: 'Done for today',
   closing: 'That is the whole of tonight’s puzzle. The next one arrives at 00:00 UTC, in 5 h 12 min.',
+  layout: 'usual',
+  watchNote: null,
 };
 
 /** The done-for-today sheet of the player's Nth lit daily, with what that night earns. */
@@ -240,7 +243,7 @@ export const FIXTURES: Record<string, () => AppState> = {
   first: () => ({
     ...base,
     bare: true,
-    header: { subtitle: 'First night', streak: null },
+    header: { subtitle: 'First night', streak: null, lap: null },
     play: { ...base.play, hud: null, caption: caption(''), controls: [] },
   }),
   tonight: () => base,
@@ -277,7 +280,7 @@ export const FIXTURES: Record<string, () => AppState> = {
       hud: { lit: 5, lanterns: 5, covered: 24, total: 24 },
       caption: caption(''),
       controls: [control('share_result', 'Share result', 'plain'), control('go_watch', 'Night Watch', 'quiet')],
-      done: { text: 'Tonight’s island is lit. That is all for tonight.', nextAtMs: Date.now() + (5 * 60 + 12) * 60_000 - 20_000 },
+      done: { text: 'Tonight’s island is lit. That is all for tonight.', nextAtMs: Date.now() + (5 * 60 + 12) * 60_000 - 20_000, nextAtClock: '00:00 UTC' },
     },
   }),
   watch: () => ({
@@ -299,7 +302,7 @@ export const FIXTURES: Record<string, () => AppState> = {
       ...base.play,
       hud: { lit: 4, lanterns: 4, covered: 20, total: 20 },
       controls: [control('challenge_friend', 'Challenge a friend', 'plain'), control('next_watch', 'Next watch', 'primary')],
-      result: { stars: 2, text: 'Lit with 2 steps back. Watch 4 kept.' },
+      result: { stars: 2, text: 'Lit with 2 steps back. Watch 4 kept.', stagger: false },
     },
   }),
   // A friend's island in play: the way back to the player's own watch among the one-word controls.
@@ -339,7 +342,7 @@ export const FIXTURES: Record<string, () => AppState> = {
   'sheet-prologue': () =>
     withSheet(
       { kind: 'prologue', title: 'The keeper’s journal', page: page(0), primary: 'One more night', secondary: 'Continue tomorrow' },
-      { header: { subtitle: 'First night', streak: null }, bare: true },
+      { header: { subtitle: 'First night', streak: null, lap: null }, bare: true },
     ),
   'sheet-daily': () => withSheet(dailyDone, { play: { ...base.play, hud: { lit: 5, lanterns: 5, covered: 24, total: 24 } } }),
   // The 7th, 12th and 28th lit daily: the nights that earn lamp glass and close the chapter.
@@ -433,7 +436,7 @@ export const FIXTURES: Record<string, () => AppState> = {
   // A late month: a two-digit streak in the header and every house lit, for the tightest layouts.
   late: () => ({
     ...base,
-    header: { subtitle: 'Night 29 · Monday', streak: { nights: 29, cold: false, detail: '29 nights in a row. 2 streak freezes ready. Best: 29 nights.' } },
+    header: { subtitle: 'Night 29 · Monday', streak: { nights: 29, cold: false, detail: '29 nights in a row. 2 streak freezes ready. Best: 29 nights.' }, lap: null },
     journal: { ...base.journal, season: season(28) },
     island: { ...base.island, season: season(28), caption: 'Every house on Skerry Wick is lit, and the tower with them.' },
   }),
@@ -443,12 +446,13 @@ export const FIXTURES: Record<string, () => AppState> = {
     header: {
       subtitle: 'Night 41 · Saturday',
       streak: { nights: 0, cold: true, detail: STREAK_CHIP.resting(29, 29) },
+      lap: null,
     },
   }),
   'journal-empty': () => ({
     ...base,
     tab: 'journal',
-    header: { subtitle: 'The keeper’s journal', streak: null },
+    header: { subtitle: 'The keeper’s journal', streak: null, lap: null },
     journal: {
       chapter: CHAPTER_ONE.title,
       season: season(0),
@@ -488,7 +492,7 @@ export const FIXTURES: Record<string, () => AppState> = {
   'more-unsaved': () => ({
     ...base,
     tab: 'more',
-    header: { subtitle: 'Collection and settings', streak: { nights: 0, cold: true, detail: 'No streak yet. Light tonight’s puzzle to start one.' } },
+    header: { subtitle: 'Collection and settings', streak: { nights: 0, cold: true, detail: 'No streak yet. Light tonight’s puzzle to start one.' }, lap: null },
     more: {
       ...base.more,
       canInstall: false,

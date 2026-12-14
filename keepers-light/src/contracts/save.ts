@@ -67,7 +67,14 @@ export interface SaveData {
   /** LaunchParams.source of the very first visit ('direct' for saves made before it was kept). */
   firstSource: string;
 
-  ftue: { boardsDone: number; done: boolean; skipped: boolean };
+  ftue: {
+    /** First-night boards lit, 0..4 (was 0..3). A 3 from an older save means board 4 is next. */
+    boardsDone: number;
+    done: boolean;
+    skipped: boolean;
+    /** The words for stranded tiles were shown once. Added with takeAdded: absent = false; no version bump. */
+    strandedTold: boolean;
+  };
 
   daily: {
     /** Keyed by night number. */

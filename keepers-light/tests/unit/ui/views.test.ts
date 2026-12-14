@@ -173,6 +173,14 @@ describe('done-for-today sheet (ui-3: nothing earned sits below the fold)', () =
     expect(sheetMarkup(state('sheet-daily').sheet)).not.toContain('class="earned"');
   });
 
+  it('draws the house line as a line of the tally, and nothing at all when there is none', () => {
+    const sheet = state('sheet-daily').sheet;
+    if (sheet?.kind !== 'daily_done' || sheet.houseLine === null) throw new Error('The fixture is a done sheet with a house line');
+    const lines = (html: string): string[] => [...html.matchAll(/<p class="tally__line">([^<]*)<\/p>/g)].map((match) => match[1]!);
+    expect(lines(sheetMarkup(sheet))).toEqual([sheet.streakLine, sheet.houseLine]);
+    expect(lines(sheetMarkup({ ...sheet, houseLine: null }))).toEqual([sheet.streakLine]);
+  });
+
   it('keeps its three buttons in the foot, outside what scrolls', () => {
     const html = sheetMarkup(state('sheet-daily-full').sheet);
     const foot = html.slice(html.indexOf('class="sheet__foot"'));

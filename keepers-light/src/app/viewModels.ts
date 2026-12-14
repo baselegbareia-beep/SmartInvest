@@ -26,7 +26,7 @@ import type { Refusal } from '../core/rules';
 import { mechanicsOf } from '../core/rules';
 import type { LevelRun } from '../core/run';
 import type { Dir, Level } from '../core/types';
-import type { BoardLook } from '../game/contract';
+import type { BoardLook, Celebration } from '../game/contract';
 import { cssColor } from '../game/palette';
 import { formatCountdown, formatTime, nightStartMs } from '../meta/calendar';
 import type { DailyOutcome } from '../meta/progress';
@@ -65,7 +65,7 @@ export function control(id: ControlId, label: string, style: ControlVM['style'] 
 export function seasonVM(houses: number): SeasonVM {
   const total = GAME.chapterLength;
   const lit = Math.min(total, Math.max(0, houses));
-  return { lit, total, fill: seasonFill(lit, total, GAME.seasonBarHeadStart), label: JOURNAL.season(lit, total) };
+  return { lit, total, fill: seasonFill(lit, total, GAME.seasonBarHeadStart), fillFrom: null, label: JOURNAL.season(lit, total) };
 }
 
 /** Page `n` of the journal (0 = prologue) as a card, or null past the end of the chapter. */
@@ -151,6 +151,12 @@ export function boardLook(save: SaveData, tunables: Tunables, devicePrefersReduc
     reduceMotion: effectiveReduceMotion(save, devicePrefersReducedMotion),
     juice: tunables.juice,
   };
+}
+
+/** How a board's win plays out: first-night boards and lessons brief, Night Watch and a friend's island quick, a night's puzzle (a late one too) in full. */
+export function celebrationFor(mode: PlayMode): Celebration {
+  if (mode === 'daily') return 'daily';
+  return mode === 'watch' || mode === 'challenge' ? 'watch' : 'brief';
 }
 
 // --- Header -----------------------------------------------------------------------------------------
@@ -448,6 +454,8 @@ export function dailyDoneSheet(input: DailyDoneInput): Sheet {
     watchLabel: late ? null : DAILY_DONE.watchOffer,
     doneLabel: late ? DAILY_DONE.lateDone : DAILY_DONE.done,
     closing: late ? DAILY_DONE.lateClosing(result.night) : dailyClosing(result.night, input.nowMs),
+    layout: 'usual',
+    watchNote: null,
   };
 }
 

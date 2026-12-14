@@ -99,7 +99,7 @@ export function newSave(nowMs: number, random: () => number): SaveData {
     createdAt: nowMs,
     lastSeenAt: nowMs,
     firstSource: DEFAULT_SOURCE,
-    ftue: { boardsDone: 0, done: false, skipped: false },
+    ftue: { boardsDone: 0, done: false, skipped: false, strandedTold: false },
     daily: { results: {}, progress: null, lastLine: null },
     streak: newStreak(DEFAULT_TUNABLES.streak),
     chapter: { pages: 0, houses: 0, read: [] },
@@ -555,6 +555,7 @@ function validate(stored: Record<string, unknown>, defaults: SaveData, repairs: 
       boardsDone: ftue.take('boardsDone', asInt(0, FTUE_BOARDS), 0),
       done: ftue.take('done', asBoolean, false),
       skipped: ftue.take('skipped', asBoolean, false),
+      strandedTold: ftue.takeAdded('strandedTold', asBoolean, false),
     },
     daily: daily.present
       ? {

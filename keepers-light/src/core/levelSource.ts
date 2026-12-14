@@ -323,7 +323,8 @@ export function createLevelSource(options: LevelSourceOptions = {}): LevelSource
 
   return {
     ftue(board) {
-      return packBoard(board - 1);
+      // Only the first FTUE_BOARDS boards of the pack are first-night boards: a number past them gets the last one.
+      return packBoard(Math.min(board, FTUE_BOARDS) - 1);
     },
 
     daily(night) {

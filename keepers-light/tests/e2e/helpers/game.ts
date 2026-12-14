@@ -1,5 +1,5 @@
 import type { BrowserContext, CDPSession, Frame, Page } from '@playwright/test';
-import type { Sheet, SheetAction, TabId } from '../../../src/app/state';
+import type { CaptionTone, Sheet, SheetAction, TabId } from '../../../src/app/state';
 import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import type { Mechanic } from '../../../src/config/game';
 import { CAPTIONS } from '../../../src/content/strings';
@@ -227,7 +227,7 @@ export interface Snapshot {
   sheet: Sheet['kind'] | null;
   toast: string | null;
   caption: string;
-  captionTone: 'calm' | 'notice';
+  captionTone: CaptionTone;
   /** Ids of the controls under the board, left to right. */
   controls: string[];
   glowing: string[];

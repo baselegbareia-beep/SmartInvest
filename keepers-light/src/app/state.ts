@@ -25,11 +25,23 @@ export interface StreakChipVM {
   detail: string;
 }
 
+/** Night Watch: where the board on screen stands in its lap of five. */
+export interface LapVM {
+  /** 1..5 */
+  at: number;
+  /** 1..5: the lap's harder board, drawn as a diamond. */
+  peak: number;
+  /** Spoken: "Island 2 of 5 in this lap. Island 4 asks a little more." */
+  label: string;
+}
+
 export interface HeaderVM {
   /** Under the title: "Night 6 · Saturday", "First night", "A small island first · Mirrors", "Night Watch · watch 4", "A friend's challenge". */
   subtitle: string;
   /** Null hides the chip (first night, or the no-streak experiment arm). */
   streak: StreakChipVM | null;
+  /** The lap marks of a Night Watch board; null hides them (every other board, and a watch with no laps). */
+  lap: LapVM | null;
 }
 
 // --- Play screen (Tonight and Night Watch share it) -----------------------------------------------
@@ -46,7 +58,11 @@ export type ControlId =
   | 'skip_watch'
   | 'skip_lesson'
   /** On a friend's island in play: put it away for good and go back to the player's own watch. */
-  | 'leave_challenge';
+  | 'leave_challenge'
+  /** The first night's end: go on (tonight's island, a friend's island, or Night Watch when tonight is lit). */
+  | 'first_night_next'
+  /** The first night's end: stop here and come back tomorrow. */
+  | 'first_night_later';
 
 export interface ControlVM {
   id: ControlId;
@@ -64,6 +80,9 @@ export interface HudVM {
   total: number;
 }
 
+/** `story`: the first night's closing lines, in the journal's serif. */
+export type CaptionTone = 'calm' | 'notice' | 'story';
+
 export interface PlayVM {
   /** Null hides the counters (the first two boards show nothing but the board). */
   hud: HudVM | null;
@@ -76,18 +95,23 @@ export interface PlayVM {
    * refused move, a hint), also when its words are the same as last time, so that the interface
    * can say them again. It never falls during a page's life and is not saved.
    */
-  caption: { text: string; tone: 'calm' | 'notice'; spoken: boolean; said: number };
+  caption: { text: string; tone: CaptionTone; spoken: boolean; said: number };
   /** Buttons in the thumb zone, left to right. May be empty. */
   controls: ControlVM[];
   /** When set, the board is replaced by this message (Night Watch locked until tonight's puzzle is lit). */
   locked: { title: string; body: string; action: ControlVM } | null;
-  /** Shown when tonight's puzzle is already lit. `nextAtMs` is the real time of the next puzzle (00:00 UTC). */
-  done: { text: string; nextAtMs: number } | null;
+  /**
+   * Shown when tonight's puzzle is already lit. `nextAtMs` is the real time of the next puzzle
+   * (00:00 UTC); `nextAtClock` is that time on the player's own clock: "02:00", "4:00 PM", or
+   * "00:00 UTC" where the browser cannot say.
+   */
+  done: { text: string; nextAtMs: number; nextAtClock: string } | null;
   /**
    * A finished Night Watch or challenge board: stars and one line ("Clean line. Watch 4 kept.").
    * Shown in place of the caption, with no sheet, so the next board is one tap away.
+   * `stagger`: the stars appear one by one, then the line and the buttons; false shows them at once.
    */
-  result: { stars: Stars; text: string } | null;
+  result: { stars: Stars; text: string; stagger: boolean } | null;
 }
 
 // --- Journal ------------------------------------------------------------------------------------
@@ -116,6 +140,8 @@ export interface SeasonVM {
   total: number;
   /** 0..1 width of the bar. Starts at 0.1 with nothing lit (the head start), 1 when complete. */
   fill: number;
+  /** 0..1: the bar animates from here to `fill` (tonight's house). Null: no animation. */
+  fillFrom: number | null;
   label: string;
 }
 
@@ -219,7 +245,8 @@ export type Sheet =
       summary: string;
       /** Null in the no-streak arm. */
       streakLine: string | null;
-      houseLine: string;
+      /** Null when the island interlude already said it. */
+      houseLine: string | null;
       season: SeasonVM;
       /** Null in the lantern-only arm or when the chapter has no more pages. */
       page: PageVM | null;
@@ -230,8 +257,12 @@ export type Sheet =
       /** False where Night Watch should not be offered here. */
       watchLabel: string | null;
       doneLabel: string;
-      /** "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 5 h 12 min." */
+      /** "The next island arrives at 02:00, in 5 h 12 min." */
       closing: string;
+      /** 'first': the player's first lit daily (Done for today and Another island, equal and plain; Share quiet). 'usual': as before. */
+      layout: 'first' | 'usual';
+      /** One line above the buttons on the first layout: "Night Watch has more islands, as many as you like." */
+      watchNote: string | null;
     }
   | { kind: 'challenge_intro'; title: string; body: string; primary: string }
   | { kind: 'challenge_done'; title: string; stars: Stars; summary: string; shareLabel: string; watchLabel: string; closeLabel: string }
@@ -252,7 +283,8 @@ export type Sheet =
   | { kind: 'share'; title: string; text: string; note: string | null; shareLabel: string | null; copyLabel: string; closeLabel: string };
 
 /**
- * What the player chose on a sheet. `primary` is always the filled button. Per sheet kind:
+ * What the player chose on a sheet. `primary` is the filled button, except on daily_done's 'first'
+ * layout, where no button is filled. Per sheet kind:
  *
  *   prologue         primary = `primary` (One more night)      secondary = `secondary` (Continue tomorrow)
  *   daily_done       primary = doneLabel (Done for today)      secondary = shareLabel      tertiary = watchLabel
@@ -295,6 +327,14 @@ export interface DebugVM {
 
 // --- The whole state --------------------------------------------------------------------------------
 
+/** The island after tonight's puzzle: tonight's house lights up; any touch or key goes on to the sheet. */
+export interface InterludeVM {
+  /** "The first house on Skerry Wick is lit." Also the caption under the island (spoken). */
+  text: string;
+  /** The name of the full-screen button that goes on: "Continue". */
+  skipLabel: string;
+}
+
 export interface AppState {
   /** False until the first board is on screen. */
   ready: boolean;
@@ -310,6 +350,8 @@ export interface AppState {
   island: IslandVM;
   more: MoreVM;
   sheet: Sheet | null;
+  /** The island after tonight's puzzle, before its sheet opens; null at every other time. */
+  interlude: InterludeVM | null;
   toast: ToastVM | null;
   /** Applied to <body> as classes by the interface. */
   look: { highContrast: boolean; largeText: boolean; reduceMotion: boolean; glassCss: string };
@@ -343,6 +385,8 @@ export type Intent =
   | { type: 'erase_progress' }
   | { type: 'toast_action' }
   | { type: 'toast_dismiss' }
+  /** A touch or key during the island interlude: go on to the sheet at once. */
+  | { type: 'interlude_skip' }
   | { type: 'debug'; action: DebugAction };
 
 export type Dispatch = (intent: Intent) => void;

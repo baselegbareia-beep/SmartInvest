@@ -1199,7 +1199,7 @@ describe('erasing progress', () => {
 
     // Everything done in the game is new.
     expect(world.save.playerId).not.toBe(oldPlayer);
-    expect(world.save.ftue).toEqual({ done: false, boardsDone: 0, skipped: false });
+    expect(world.save.ftue).toEqual({ done: false, boardsDone: 0, skipped: false, strandedTold: false });
     expect(world.save.daily.results).toEqual({});
     expect(world.save.daily.progress).toBeNull();
     expect(world.save.streak.current).toBe(0);

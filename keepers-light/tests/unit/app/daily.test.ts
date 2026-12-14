@@ -211,7 +211,7 @@ describe('lighting the daily puzzle', () => {
       summary: 'First try · clean line',
       streakLine: 'The first night of a new streak.',
       houseLine: 'The first house on Skerry Wick is lit.',
-      season: { lit: 1, total: 28, fill: world.state().journal.season.fill, label: '1 of 28 houses lit' },
+      season: { lit: 1, total: 28, fill: world.state().journal.season.fill, fillFrom: null, label: '1 of 28 houses lit' },
       page: { n: 1, label: 'Page 1', short: PAGES[0]!.short, more: PAGES[0]!.more, fresh: true },
       unlocks: [],
       chapterComplete: null,
@@ -219,6 +219,8 @@ describe('lighting the daily puzzle', () => {
       watchLabel: 'One more night in Night Watch',
       doneLabel: 'Done for today',
       closing: "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 12 h.",
+      layout: 'usual',
+      watchNote: null,
     });
     expect(sheet.season.fill).toBeGreaterThan(0);
     expect(world.view.inputEnabled).toBe(false);
@@ -373,7 +375,7 @@ describe('lighting the daily puzzle', () => {
     world.answer('primary');
     const state = world.state();
     expect(state.sheet).toBeNull();
-    expect(state.play.done).toEqual({ text: TONIGHT_TEXT.done, nextAtMs: nightStartMs(TONIGHT + 1) });
+    expect(state.play.done).toEqual({ text: TONIGHT_TEXT.done, nextAtMs: nightStartMs(TONIGHT + 1), nextAtClock: '00:00 UTC' });
     expect(state.play.controls.map((control) => [control.id, control.label, control.style])).toEqual([
       ['share_result', 'Share result', 'plain'],
       ['go_watch', 'Night Watch', 'quiet'],

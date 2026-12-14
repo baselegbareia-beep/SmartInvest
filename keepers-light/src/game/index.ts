@@ -61,6 +61,7 @@ export const createGameView: CreateGameView = (parent, deps) => {
   const board = new BoardScene(deps, emitter);
   const island = new IslandScene();
   island.onHouse = (house) => emitter.emit('house', { house });
+  island.onHouseLit = (house) => emitter.emit('house_lit', { house });
 
   let shown: Shown = 'board';
   /** The game has started its loop: scenes exist and can be switched. */

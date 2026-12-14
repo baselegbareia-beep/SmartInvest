@@ -137,6 +137,14 @@ describe('first-night boards', () => {
     expect(source.ftue(1)).toBe(source.ftue(1));
     for (const board of [1, 2, 3] as const) expect(isSolution(source.ftue(board), source.ftue(board).solution)).toBe(true);
   });
+
+  it('board 4 is a playable first-night board, ready at once', () => {
+    const source = createLevelSource();
+    const board = source.ftue(4);
+    expect(board.id).toMatch(/^ftue-\d$/);
+    expect(isSolution(board, board.solution)).toBe(true);
+    expect(source.ftue(4)).toBe(board);
+  });
 });
 
 describe('daily puzzles', () => {
