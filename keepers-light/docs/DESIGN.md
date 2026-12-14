@@ -601,10 +601,13 @@ is opened from a reminder.
 Where the browser has blocked notifications for the game (the capability is `best_effort` and the
 browser's notification permission is `denied`), the offer is not shown and does not count as made:
 the follow-up after **Done for today** goes on as if none were due, and the offer comes after a
-later daily puzzle, once notifications are no longer blocked. More keeps the switch, and its note
-says that notifications are blocked for the game in the browser's settings and that the switch can
-turn a reminder on once they are allowed there; switched on before that, it says the browser did not
-allow notifications and records nothing.
+later daily puzzle, once notifications are no longer blocked. More keeps the switch, shown off, and
+its note says that notifications are blocked for the game in the browser's settings, so no reminder
+can be sent until they are allowed there; switched on before that, the switch says the browser did
+not allow notifications and records nothing. A reminder that was on before they were blocked stays
+chosen, and is on again once they are allowed. Wherever the game speaks of a reminder as on (More's
+switch, the thanks for a "No" to the monthly question), it is on only while the browser allows
+notifications too. More follows a change of the browser's permissions while it is on screen.
 Where the capability is `calendar`, accepting saves a daily entry into the player's own calendar
 and the game switches nothing on: `settings.reminders.enabled` is not changed, only the decision
 and the chosen time are kept. The entry repeats whether or not tonight's puzzle is lit and is
