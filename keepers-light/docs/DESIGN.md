@@ -276,7 +276,8 @@ new night's board at once.
 Reopening the Tonight tab shows the lit board and that same note.
 
 After **Done for today** at most ONE follow-up may appear per session, in this order of priority:
-the reminder offer (section 8) if eligible, else the monthly wellbeing question if due.
+the reminder offer (section 8) if eligible, else the monthly wellbeing question if due. A stale
+copy (section 8, Two copies) asks neither.
 
 The game compares the night with the clock on every tick, four times a second, so a new night is
 noticed within a moment of 00:00 UTC. A night that rolls over while a line is in progress may still
@@ -451,12 +452,14 @@ in-memory fallback are not staleness.
 A copy that was loaded in the background and is stale when it is first shown reloads once in the
 same way and shows no notice. A stale copy does not write the stored event log either: when it is
 hidden or closed it calls `Analytics.flush({ localLog: false })`, so the sinks still hear its
-`session_end` and the log in storage stays the other copy's (after an erase there, the new
-player's alone). A notice that stays (this one or the update toast, `durationMs: 0`) never hides
-the last control of a scrolling tab: while one is shown, More and the Journal carry the class
-`is-under-notice` and end with extra room as high as the part the notice covers (`--notice-room`,
-measured by `src/ui/index.ts` after each render and on resize, kept while a sheet moves the notice
-to the top, none where the notice lies beside the view).
+`session_end` and the log in storage stays the other copy's (after an erase there, the new player's
+alone). Nor does it touch the reminder: it never writes the worker's copy of the reminder or
+registers or removes the wake-up, it asks no follow-up after **Done for today**, and its reminder
+switch, calendar button and time change nothing and bring the notice back. A notice that stays (this
+one or the update toast, `durationMs: 0`) never hides the last control of a scrolling tab: while one
+is shown, More and the Journal carry the class `is-under-notice` and end with extra room as high as
+the part the notice covers (`--notice-room`, measured by `src/ui/index.ts` after each render and on
+resize, kept while a sheet moves the notice to the top, none where the notice lies beside the view).
 
 *Erase progress* (in More) starts the game over: a new anonymous player id, first night, daily
 puzzles, streak, journal, discoveries, Night Watch run, lamp glass, statistics and wellbeing

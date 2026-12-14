@@ -193,7 +193,9 @@ export interface Reminders {
   /**
    * Calls `listener` whenever what capability() or permission() answers may have changed: the
    * browser's permission for notifications or for Periodic Background Sync changed, or its first
-   * answer about Periodic Background Sync granted it. Returns a function that stops the calls.
+   * answer about Periodic Background Sync granted it. (Where enable() finds that the browser will
+   * not wake the worker after all, capability() changes too; enable() says so itself, by
+   * answering 'unsupported'.) Returns a function that stops the calls.
    */
   onChange(listener: () => void): () => void;
   /** Ask the browser for permission (must be called from a tap) and schedule one reminder a day. */
