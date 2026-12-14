@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { TOASTS } from '../../src/content/strings';
 import type { LoggedEvent } from '../../src/contracts/events';
+import type { SaveData } from '../../src/contracts/save';
 import { expect, test } from './helpers/fixtures';
 import {
   allWritten,
@@ -119,6 +120,42 @@ test('with both copies on screen the stale one offers a reload and waits for it'
   await ready(b);
   expect(loads.count).toBe(1);
   expect((await snapshot(b)).done).toBe(true);
+});
+
+test("a reminder time set in the stale copy is not kept, and its field goes back to the kept one", async ({ context }) => {
+  const storedReminder = (page: Page): Promise<SaveData['settings']['reminders']> =>
+    page.evaluate(() => JSON.parse(localStorage.getItem('kl.save.v1')!).settings.reminders);
+  const shown = ({ hour, minute }: SaveData['settings']['reminders']): string =>
+    `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  await firstNightDone(context);
+  const b = await context.newPage();
+  await openGame(b);
+  await allWritten(b);
+  const own = (await save(b)).settings.reminders;
+  const a = await context.newPage();
+  await openGame(a);
+
+  // In the copy that is current, a time is kept and stays in the field; that makes b stale.
+  await openTab(a, 'more');
+  const inA = a.locator('[data-reminder-time]');
+  await inA.fill('06:15');
+  await a.waitForFunction(() => JSON.parse(localStorage.getItem('kl.save.v1')!).settings.reminders.hour === 6);
+  await expect(inA).toHaveValue('06:15');
+  expect(await storedReminder(a)).toEqual({ ...own, hour: 6, minute: 15 });
+
+  await toastShown(b, TOASTS.staleCopy);
+  // The notice is put away, so that its coming back can be seen.
+  await b.locator('.toast__close').click();
+  await b.waitForFunction(() => window.__kl!.state().toast === null);
+  await openTab(b, 'more');
+  const inB = b.locator('[data-reminder-time]');
+  await expect(inB).toHaveValue(shown(own));
+  await inB.fill('05:45');
+  await toastShown(b, TOASTS.staleCopy);
+  // Nothing was kept, and the field does not say otherwise.
+  await expect(inB).toHaveValue(shown(own));
+  expect((await save(b)).settings.reminders).toEqual(own);
+  expect(await storedReminder(b)).toEqual({ ...own, hour: 6, minute: 15 });
 });
 
 test('a page loaded in the background starts its session when it is first shown', async ({ context }) => {

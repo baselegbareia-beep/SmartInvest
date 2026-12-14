@@ -455,11 +455,13 @@ hidden or closed it calls `Analytics.flush({ localLog: false })`, so the sinks s
 `session_end` and the log in storage stays the other copy's (after an erase there, the new player's
 alone). Nor does it touch the reminder: it never writes the worker's copy of the reminder or
 registers or removes the wake-up, it asks no follow-up after **Done for today**, and its reminder
-switch, calendar button and time change nothing and bring the notice back. A notice that stays (this
-one or the update toast, `durationMs: 0`) never hides the last control of a scrolling tab: while one
-is shown, More and the Journal carry the class `is-under-notice` and end with extra room as high as
-the part the notice covers (`--notice-room`, measured by `src/ui/index.ts` after each render and on
-resize, kept while a sheet moves the notice to the top, none where the notice lies beside the view).
+switch, calendar button and time, and **Remind me** on a reminder offer that was already open when
+it became stale, change nothing and bring the notice back (the time field shows the kept time
+again). A notice that stays (this one or the update toast, `durationMs: 0`) never hides the last
+control of a scrolling tab: while one is shown, More and the Journal carry the class
+`is-under-notice` and end with extra room as high as the part the notice covers (`--notice-room`,
+measured by `src/ui/index.ts` after each render and on resize, kept while a sheet moves the notice
+to the top, none where the notice lies beside the view).
 
 *Erase progress* (in More) starts the game over: a new anonymous player id, first night, daily
 puzzles, streak, journal, discoveries, Night Watch run, lamp glass, statistics and wellbeing

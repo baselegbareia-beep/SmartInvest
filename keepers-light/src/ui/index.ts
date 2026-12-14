@@ -303,8 +303,13 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       if (state.more.reminder) dispatch({ type: 'reminder_toggle', on: !state.more.reminder.enabled });
     },
     reminderTime: (event) => {
-      const time = (event.currentTarget as HTMLInputElement).value;
-      if (isClockTime(time)) dispatch({ type: 'reminder_time', time });
+      const field = event.currentTarget as HTMLInputElement;
+      if (!isClockTime(field.value)) return;
+      dispatch({ type: 'reminder_time', time: field.value });
+      // A time the app did not keep (a copy that another copy has saved over keeps none) does not
+      // stay in the field: lit-html sets `.value` again only when the state's time changes.
+      const kept = state.more.reminder?.time;
+      if (kept !== undefined && field.value !== kept) field.value = kept;
     },
     simple: (event) => {
       const type = dataOf(event, 'intent');
