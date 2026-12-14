@@ -1,9 +1,15 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
+import { GAME } from '../../src/config/game';
+import type { LoggedEvent } from '../../src/contracts/events';
+import type { SaveData } from '../../src/contracts/save';
 import { SLIP_GRACE_MS } from '../../src/core/run';
+import { ENTRY_QUIET_MS } from '../../src/ui/lib/timeEntry';
 import { expect, test } from './helpers/fixtures';
 import {
+  allWritten,
   answerSheet,
   boardShown,
+  events,
   eventsNamed,
   finishTonightQuietly,
   lightNights,
@@ -12,6 +18,7 @@ import {
   passFirstNight,
   pinNight,
   pressControl,
+  save,
   setDayOffset,
   settled,
   sheetShown,
@@ -23,8 +30,17 @@ import {
  * Test 19: the whole game by keyboard, on a desktop. Arrow keys draw the line, Z steps back, R
  * restarts; a button that has the focus (Undo after a click, a tab after Tab and Enter) leaves the
  * arrows to the board, a time field keeps them; Tab reaches every control, a sheet keeps the
- * focus inside until Escape closes it and gives the focus back. Plus the keyboard half of test 35.
+ * focus inside until Escape closes it and gives the focus back. A reminder time typed with the
+ * keys is one change (DESIGN.md section 7, `settings_change`), also when the page is hidden before
+ * the entry is finished. Plus the keyboard half of test 35.
  */
+
+declare global {
+  interface Window {
+    /** Put there by the test of a time typed as the page is hidden: when the last key went down in the reminder time field (performance.now()). */
+    __e2eLastTimeKeyAt?: number;
+  }
+}
 
 const ARROW = ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft'] as const;
 
@@ -216,6 +232,82 @@ test('"Read page N" by keyboard leaves the focus on that page of the Journal', a
   await expect
     .poll(() => page.evaluate(() => document.activeElement?.id ?? ''), { message: 'the heading of the page that was asked for has the focus' })
     .toBe(`kl-journal-page-${pageNumber}-label`);
+});
+
+/** What the game has reported of the reminder (`settings_change` for it), in order. */
+async function reminderChanges(page: Page): Promise<string[]> {
+  return (await eventsNamed(page, 'settings_change')).filter((event) => event.props.key === 'reminders').map((event) => event.props.value);
+}
+
+/** The reminder as the stored save holds it. */
+async function storedReminder(page: Page): Promise<SaveData['settings']['reminders']> {
+  return page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).settings.reminders, GAME.storage.save);
+}
+
+/** More's reminder time field, with the focus brought to it by Tab: on its first part, the hour. */
+async function tabToReminderTime(page: Page): Promise<Locator> {
+  await openTab(page, 'more');
+  await tabTo(page, '[data-reminder-time]');
+  return page.locator('[data-reminder-time]');
+}
+
+/** The keys of 05:45 in the time field, a part at a time: Chromium fires `change` as each part is done. */
+const TYPED_TIME = { keys: ['0', '5', '4', '5', 'a'], time: '05:45', hour: 5, minute: 45 } as const;
+
+test('a reminder time typed with the keys is one change: one settings_change with that time, and the save keeps it', async ({ page, context }) => {
+  await pinNight(context, 3);
+  await openGame(page);
+  await passFirstNight(page);
+  const field = await tabToReminderTime(page);
+  expect(await field.inputValue()).not.toBe(TYPED_TIME.time);
+
+  for (const key of TYPED_TIME.keys) await page.keyboard.press(key);
+  await expect(field).toHaveValue(TYPED_TIME.time);
+  await page.keyboard.press('Enter');
+  await expect.poll(() => reminderChanges(page)).toEqual([TYPED_TIME.time]);
+  expect((await save(page)).settings.reminders).toMatchObject({ hour: TYPED_TIME.hour, minute: TYPED_TIME.minute });
+  await allWritten(page);
+  expect(await storedReminder(page)).toMatchObject({ hour: TYPED_TIME.hour, minute: TYPED_TIME.minute });
+
+  // Nothing follows: not once the field has rested, nor when the focus leaves it.
+  await page.waitForTimeout(ENTRY_QUIET_MS + 500);
+  await field.blur();
+  await settled(page);
+  expect(await reminderChanges(page)).toEqual([TYPED_TIME.time]);
+  await expect(field).toHaveValue(TYPED_TIME.time);
+});
+
+test('a reminder time still being typed when the page is hidden is kept, and reported before the session ends', async ({ page, context }) => {
+  await pinNight(context, 3);
+  await openGame(page);
+  await passFirstNight(page);
+  const field = await tabToReminderTime(page);
+  await field.evaluate((input) => input.addEventListener('keydown', () => (window.__e2eLastTimeKeyAt = performance.now())));
+  for (const key of TYPED_TIME.keys) await page.keyboard.press(key);
+
+  // In one task of the page, so that the entry cannot rest in between: what was sent so far, then
+  // the page hidden as a tab put away is (setVisibility in helpers/game.ts does the same).
+  const before = await page.evaluate(() => {
+    const sent = window.__kl!.events().filter((event) => event.name === 'settings_change' && (event.props as { key: string }).key === 'reminders').length;
+    const restedMs = performance.now() - window.__e2eLastTimeKeyAt!;
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    return { sent, restedMs };
+  });
+  test.info().annotations.push({ type: 'measured', description: `page hidden ${Math.round(before.restedMs)} ms after the last key` });
+  expect(before.restedMs, 'ms from the last key to the page hidden: the entry had not rested yet').toBeLessThan(ENTRY_QUIET_MS);
+  expect(before.sent, 'reminder settings_change events before the page was hidden').toBe(0);
+
+  expect(await reminderChanges(page)).toEqual([TYPED_TIME.time]);
+  // Written at once: the page may be about to go.
+  expect(await storedReminder(page)).toMatchObject({ hour: TYPED_TIME.hour, minute: TYPED_TIME.minute });
+  const order = (await events(page)).flatMap((event) => {
+    if (event.name === 'session_end') return [event.name];
+    const { key, value } = event.props as Partial<LoggedEvent<'settings_change'>['props']>;
+    return event.name === 'settings_change' && key === 'reminders' ? [value] : [];
+  });
+  expect(order, 'the time is reported before the session ends').toEqual([TYPED_TIME.time, 'session_end']);
 });
 
 /**

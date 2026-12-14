@@ -29,9 +29,10 @@ import { answerPortalSdk, sdkPresent } from '../helpers/portal';
  *
  * What they measure is the game's own pace on this machine, so they want it not busy with other
  * work. On four cores they pass beside two busy processes as on a quiet machine (frame gaps p95
- * 33.3 ms with the processor four times slower). Beside three that p95 is three frames, 50.1 ms,
- * over its limit; beside four the game itself draws a frame every 50 ms or more, and Restart
- * misses its limit too. The message of each time limit gives the load.
+ * 33.3 ms with the processor four times slower). Beside three or four, that p95 can reach three
+ * frames (50 ms) and miss its limit. In the runs measured there it was the only limit to miss, and
+ * Restart stayed within its own; one run beside four once saw more, the game drawing a frame only
+ * every 50 ms and Restart over its limit. The message of each time limit gives the load.
  */
 
 declare global {

@@ -9,6 +9,7 @@ import {
   countLoads,
   eventNames,
   events,
+  eventsNamed,
   finishTonightQuietly,
   gameUrl,
   openGame,
@@ -122,40 +123,114 @@ test('with both copies on screen the stale one offers a reload and waits for it'
   expect((await snapshot(b)).done).toBe(true);
 });
 
-test("a reminder time set in the stale copy is not kept, and its field goes back to the kept one", async ({ context }) => {
-  const storedReminder = (page: Page): Promise<SaveData['settings']['reminders']> =>
-    page.evaluate(() => JSON.parse(localStorage.getItem('kl.save.v1')!).settings.reminders);
-  const shown = ({ hour, minute }: SaveData['settings']['reminders']): string =>
-    `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+// --- More's reminder time in two copies (DESIGN.md section 8, Two copies) -----------------------------
+
+type Reminder = SaveData['settings']['reminders'];
+
+const storedReminder = (page: Page): Promise<Reminder> => page.evaluate(() => JSON.parse(localStorage.getItem('kl.save.v1')!).settings.reminders);
+
+/** What More's time field shows for this hour and minute. */
+const shown = ({ hour, minute }: Pick<Reminder, 'hour' | 'minute'>): string => `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+
+/** What this copy has reported of the reminder (`settings_change` for it), in order. */
+async function reminderChanges(page: Page): Promise<string[]> {
+  return (await eventsNamed(page, 'settings_change')).filter((event) => event.props.key === 'reminders').map((event) => event.props.value);
+}
+
+/** The reminder time the current copy keeps in these tests. */
+const KEPT = { hour: 6, minute: 15 } as const;
+
+/**
+ * Two copies on More. `b` opens first and is stale from the moment `a` opens. In `a`, the current
+ * copy, the time KEPT is chosen and kept. `own` is the reminder `b` read at its start and still
+ * shows. `a` is left open: `closeA` closes it.
+ */
+async function twoCopiesOnMore(context: BrowserContext): Promise<{ a: Page; b: Page; own: Reminder }> {
   await firstNightDone(context);
   const b = await context.newPage();
   await openGame(b);
   await allWritten(b);
   const own = (await save(b)).settings.reminders;
+  // The last save another copy wrote, as b heard it (closeA waits for a's last one).
+  await b.evaluate(() => {
+    window.addEventListener('storage', (event) => {
+      if (event.key === 'kl.save.v1') window.__e2eHeardSave = event.newValue;
+    });
+  });
   const a = await context.newPage();
   await openGame(a);
 
-  // In the copy that is current, a time is kept and stays in the field; that makes b stale.
   await openTab(a, 'more');
   const inA = a.locator('[data-reminder-time]');
-  await inA.fill('06:15');
-  await a.waitForFunction(() => JSON.parse(localStorage.getItem('kl.save.v1')!).settings.reminders.hour === 6);
-  await expect(inA).toHaveValue('06:15');
-  expect(await storedReminder(a)).toEqual({ ...own, hour: 6, minute: 15 });
+  await inA.fill(shown(KEPT));
+  await a.waitForFunction((kept) => {
+    const stored = JSON.parse(localStorage.getItem('kl.save.v1')!).settings.reminders;
+    return stored.hour === kept.hour && stored.minute === kept.minute;
+  }, KEPT);
+  await expect(inA).toHaveValue(shown(KEPT));
+  expect(await storedReminder(a)).toEqual({ ...own, ...KEPT });
+  expect(await reminderChanges(a)).toEqual([shown(KEPT)]);
+  return { a, b, own };
+}
 
+/**
+ * Leaves `b` alone with the player. `a` goes to the background, where it writes its save once
+ * more, and is closed: hidden already, it writes nothing as it goes. (Open, it saves its play time
+ * every 10 s, and each of those saves brings b's notice back by itself.) Once b has heard that last
+ * save, and shows the notice it brings, the notice is put away, so that its coming back can be
+ * seen, and b opens More. From here on only what is done in b can bring the notice back.
+ */
+async function closeA(a: Page, b: Page): Promise<void> {
+  await setVisibility(a, 'hidden');
+  await allWritten(a);
+  const last = await a.evaluate(() => localStorage.getItem('kl.save.v1'));
+  await a.close();
+  await b.waitForFunction((text) => window.__e2eHeardSave === text, last);
   await toastShown(b, TOASTS.staleCopy);
-  // The notice is put away, so that its coming back can be seen.
   await b.locator('.toast__close').click();
   await b.waitForFunction(() => window.__kl!.state().toast === null);
   await openTab(b, 'more');
+}
+
+test('a reminder time set in the stale copy is not kept, brings the notice back by itself, and its field goes back to the kept one', async ({ context }) => {
+  const { a, b, own } = await twoCopiesOnMore(context);
+  await closeA(a, b);
   const inB = b.locator('[data-reminder-time]');
   await expect(inB).toHaveValue(shown(own));
+
   await inB.fill('05:45');
-  await toastShown(b, TOASTS.staleCopy);
-  // Nothing was kept, and the field does not say otherwise.
+  // The time itself brings the notice back, within 2 s: nothing else can now (closeA).
+  await b.waitForFunction((text) => window.__kl!.state().toast?.text === text, TOASTS.staleCopy, { timeout: 2000 });
+  // Nothing was kept or reported, and the field does not say otherwise.
   await expect(inB).toHaveValue(shown(own));
   expect((await save(b)).settings.reminders).toEqual(own);
-  expect(await storedReminder(b)).toEqual({ ...own, hour: 6, minute: 15 });
+  expect(await storedReminder(b)).toEqual({ ...own, ...KEPT });
+  expect(await reminderChanges(b)).toEqual([]);
+});
+
+test('a cleared reminder time field shows the kept time again: nothing changes in the current copy, and the stale one brings no notice', async ({
+  context,
+}) => {
+  const { a, b, own } = await twoCopiesOnMore(context);
+  // The current copy: no time was chosen, so the field shows the kept one again, and nothing is kept or reported.
+  const inA = a.locator('[data-reminder-time]');
+  await inA.fill('');
+  await expect(inA).toHaveValue(shown(KEPT));
+  expect(await storedReminder(a)).toEqual({ ...own, ...KEPT });
+  expect(await reminderChanges(a)).toEqual([shown(KEPT)]);
+
+  // The stale copy: its own kept time again, and no notice, for no time was chosen.
+  await closeA(a, b);
+  const inB = b.locator('[data-reminder-time]');
+  await expect(inB).toHaveValue(shown(own));
+  await inB.fill('');
+  await expect(inB).toHaveValue(shown(own));
+  await settled(b);
+  expect(await b.evaluate(() => window.__kl!.state().toast)).toBeNull();
+  await expect(b.locator('.kl-layer .toast')).toHaveCount(0);
+  expect((await save(b)).settings.reminders).toEqual(own);
+  expect(await storedReminder(b)).toEqual({ ...own, ...KEPT });
+  expect(await reminderChanges(b)).toEqual([]);
 });
 
 test('a page loaded in the background starts its session when it is first shown', async ({ context }) => {
@@ -272,6 +347,8 @@ declare global {
   interface Window {
     /** Put there by `startUnseen`: the page comes to the front; returns the page's two clocks at that moment. */
     __e2eShow?: () => { now: number; date: number };
+    /** Put there by `twoCopiesOnMore`: the last save another copy wrote, as this copy heard it. */
+    __e2eHeardSave?: string | null;
   }
 }
 

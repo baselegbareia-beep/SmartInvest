@@ -206,7 +206,10 @@ const CHOSEN = { enabled: true, hour: 7, minute: 30 } as const;
  * A player who has passed the first night and switched the reminder on (CHOSEN): the first night is
  * played in a further context on night 1, the night every test here plays, and its save, with the
  * reminder on, is put in place in `context` before the game's first line runs (the settings are
- * read at start). Once per tab: a page that loads again starts from what the game wrote.
+ * read at start). Once per context: only where no save is stored yet, so a page that loads again,
+ * and a second tab, start from what the game wrote. The script runs in every page and frame of the
+ * context, and does nothing where the game's storage cannot be reached: a new tab's about:blank
+ * refuses storage outright, and another address holds another store.
  */
 async function seedChosenReminder(context: BrowserContext, sealedContext: (options?: BrowserContextOptions) => Promise<SealedContext>): Promise<void> {
   const scout = await sealedContext();
@@ -218,12 +221,12 @@ async function seedChosenReminder(context: BrowserContext, sealedContext: (optio
   await scout.context.close();
   data.settings.reminders = { ...CHOSEN };
   await context.addInitScript(
-    ({ key, text }) => {
-      if (sessionStorage.getItem('e2e-seeded') !== null) return;
+    ({ origin, key, text }) => {
+      if (location.origin !== origin) return;
+      if (localStorage.getItem(key) !== null) return;
       localStorage.setItem(key, text);
-      sessionStorage.setItem('e2e-seeded', '1');
     },
-    { key: GAME.storage.save, text: JSON.stringify(data) },
+    { origin: new URL(ADDRESS.web).origin, key: GAME.storage.save, text: JSON.stringify(data) },
   );
 }
 
@@ -275,6 +278,27 @@ test('More follows the browser while it is on screen: a chosen reminder shows of
   // More stayed on screen all along, and the page was never hidden (that ends a session).
   expect(await page.evaluate(() => [window.__kl!.state().tab, document.visibilityState])).toEqual(['more', 'visible']);
   expect(await eventsNamed(page, 'session_end')).toEqual([]);
+});
+
+test('the chosen reminder is seeded once per context: a second tab, and the blank page it opens on, keep what the game wrote', async ({
+  page,
+  context,
+  sealedContext,
+  problems,
+}) => {
+  await seedChosenReminder(context, sealedContext);
+  await openGame(page);
+  expect((await save(page)).settings.reminders).toEqual(CHOSEN);
+  // The player chooses another time: the game writes it.
+  await openTab(page, 'more');
+  await page.locator('[data-reminder-time]').fill('06:15');
+  await page.waitForFunction((key) => JSON.parse(localStorage.getItem(key)!).settings.reminders.hour === 6, GAME.storage.save);
+
+  // A second tab opens on about:blank, which refuses storage, before it goes to the game.
+  const second = await context.newPage();
+  await openGame(second);
+  expect((await save(second)).settings.reminders, 'what the first tab wrote, as the second read it at start').toEqual({ ...CHOSEN, hour: 6, minute: 15 });
+  expect(problems.unexpected(), 'console errors and uncaught errors in either tab').toEqual([]);
 });
 
 test('the sandboxed preview build never speaks of reminders', async ({ page }) => {
