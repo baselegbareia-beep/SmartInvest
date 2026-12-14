@@ -25,7 +25,8 @@ import {
  * The reminder offer (DESIGN.md section 8): once, after the third lit night, in the words of what
  * this browser can really do. A browser tab without periodic background sync can only be handed
  * a calendar entry. Where the browser could wake the game's worker but blocks notifications, the
- * offer waits, unmade, until they are allowed. The sandboxed preview offers no reminder at all.
+ * offer waits, unmade, until they are allowed, and More follows the browser's permission while it
+ * is on screen. The sandboxed preview offers no reminder at all.
  */
 
 declare global {
@@ -34,6 +35,12 @@ declare global {
     __e2eNotificationPermission?: NotificationPermission;
     /** Put there by `blockNotifications`: calls of Notification.requestPermission, which a browser dialog needs. */
     __e2ePermissionRequests?: number;
+    /**
+     * Put there by `blockNotifications`: the browser's record of the notification permission, as
+     * `navigator.permissions.query` hands it to the game. Its `state` follows the flag above; the
+     * test fires `change` on it, as the browser does when the player changes the site's setting.
+     */
+    __e2eNotificationStatus?: EventTarget;
   }
 }
 
@@ -105,13 +112,27 @@ test('accepting the offer hands over a calendar file whose link is marked notifi
  * Background Sync is granted, so the browser can wake the game's worker (reminders are
  * `best_effort`; a tab is refused it), and Notification.permission is 'denied'. This suite's
  * Chromium (the headless shell) already answers 'denied' to a page that has asked nothing, and its
- * new headless mode 'default', so the answer is set here rather than left to the browser.
+ * new headless mode 'default', so the answer is set here rather than left to the browser. The
+ * permission registry's record for notifications reads the same answer, and fires `change` only
+ * when the test says so (window.__e2eNotificationStatus).
  */
 async function blockNotifications(context: BrowserContext): Promise<void> {
   await context.addInitScript(() => {
     const granted = { state: 'granted', addEventListener: () => undefined } as unknown as PermissionStatus;
+    const notifications = new EventTarget();
+    Object.defineProperties(notifications, {
+      name: { value: 'notifications' },
+      state: { get: () => (window.__e2eNotificationPermission === 'default' ? 'prompt' : window.__e2eNotificationPermission) },
+      onchange: { value: null, writable: true },
+    });
+    window.__e2eNotificationStatus = notifications;
     const query = navigator.permissions.query.bind(navigator.permissions);
-    navigator.permissions.query = (descriptor) => ((descriptor.name as string) === 'periodic-background-sync' ? Promise.resolve(granted) : query(descriptor));
+    navigator.permissions.query = (descriptor) => {
+      const name = descriptor.name as string;
+      if (name === 'periodic-background-sync') return Promise.resolve(granted);
+      if (name === 'notifications') return Promise.resolve(notifications as PermissionStatus);
+      return query(descriptor);
+    };
     // Not in the DOM typings: Chromium's PeriodicSyncManager.
     const manager = (window as unknown as { PeriodicSyncManager?: { prototype: { register(): Promise<void>; unregister(): Promise<void> } } })
       .PeriodicSyncManager;
@@ -169,6 +190,38 @@ test('while the browser blocks notifications the offer waits unmade, More says w
   await expect(page.locator('.sheet-layer:not(.is-leaving)[data-sheet="reminder_prompt"]')).toContainText(REMINDER.note('best_effort'));
   expect((await eventsNamed(page, 'notif_prompt_shown')).map((event) => event.props)).toEqual([{ dailies: 4, capability: 'best_effort' }]);
   expect((await save(page)).reminders.promptedAt).not.toBeNull();
+});
+
+test('More follows the browser when notifications are allowed, or blocked again, while it is on screen', async ({ page, context }) => {
+  await blockNotifications(context);
+  await openGame(page);
+  await passFirstNight(page);
+  await openTab(page, 'more');
+  const reminders = page.locator('section[aria-labelledby="kl-more-reminders"]');
+  const toggle = reminders.locator('[role="switch"][data-key="reminder"]');
+  const note = reminders.locator('.card__note');
+  await expect(note).toHaveText(REMINDER.settingsNoteBlocked);
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+  // The player allows notifications for the game from the browser's site settings, with the game
+  // still in front: the browser's record of the permission changes and says so. No tab changes.
+  await page.evaluate(() => {
+    window.__e2eNotificationPermission = 'default';
+    window.__e2eNotificationStatus!.dispatchEvent(new Event('change'));
+  });
+  await expect(note).toHaveText(REMINDER.settingsNote('best_effort'));
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+  // Blocked again: the note says so again, in place.
+  await page.evaluate(() => {
+    window.__e2eNotificationPermission = 'denied';
+    window.__e2eNotificationStatus!.dispatchEvent(new Event('change'));
+  });
+  await expect(note).toHaveText(REMINDER.settingsNoteBlocked);
+
+  // More stayed on screen all along, and the page was never hidden (that ends a session).
+  expect(await page.evaluate(() => [window.__kl!.state().tab, document.visibilityState])).toEqual(['more', 'visible']);
+  expect(await eventsNamed(page, 'session_end')).toEqual([]);
 });
 
 test('the sandboxed preview build never speaks of reminders', async ({ page }) => {

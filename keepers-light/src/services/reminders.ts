@@ -164,6 +164,18 @@ export function createReminders(deps: RemindersDeps): Reminders {
   /** From the last sync(), so enable() can tell the worker whether tonight is already lit. */
   let lastCompletedNight: number | null = null;
 
+  /** onChange's subscriptions: one entry per call, so the same function given twice is told twice. */
+  const listeners = new Set<() => void>();
+  /**
+   * Every permission record the service listens to, held for the life of the service: a record
+   * that nothing holds may be collected, and its `change` events go with it.
+   */
+  const watched: PermissionStatus[] = [];
+
+  function changed(): void {
+    for (const listener of Array.from(listeners)) listener();
+  }
+
   /**
    * Chromium grants Periodic Background Sync to installed apps only, and there is no prompt for
    * it: anything but 'granted' means the worker will not be woken. Asking the permission registry
@@ -173,14 +185,34 @@ export function createReminders(deps: RemindersDeps): Reminders {
   async function askPeriodicSync(): Promise<void> {
     try {
       const status = await navigator.permissions.query({ name: 'periodic-background-sync' as PermissionName });
+      watched.push(status);
       const read = (): void => {
         periodic = status.state === 'granted' ? 'available' : 'refused';
       };
       read();
       // Installing the game mid-visit grants it; uninstalling takes it away.
-      status.addEventListener('change', read);
+      status.addEventListener('change', () => {
+        read();
+        changed();
+      });
     } catch {
       periodic = 'available';
+    }
+  }
+
+  /**
+   * The player can allow or block notifications for the game in the browser's settings while the
+   * page stays open (and the browser's own dialog changes them too); the browser reports it on this
+   * record. Where there is no Permissions API, or it refuses here (a sandboxed frame, a portal's
+   * iframe), nothing is heard and the page learns of a change only when it asks permission() again.
+   */
+  async function watchNotifications(): Promise<void> {
+    try {
+      const status = await navigator.permissions.query({ name: 'notifications' });
+      watched.push(status);
+      status.addEventListener('change', changed);
+    } catch {
+      /* nothing to listen to here */
     }
   }
 
@@ -193,6 +225,14 @@ export function createReminders(deps: RemindersDeps): Reminders {
   } catch {
     periodic = 'refused';
   }
+  // The first answer can change what capability() says: 'calendar' while the browser is asked,
+  // 'best_effort' once it grants the wake-up. Tell the listeners then, so that a reminder that is
+  // on renews its wake-up in this visit (sync() renews it only once capability() is 'best_effort').
+  // Outside askPeriodicSync, so a listener that throws cannot reject `asked`, which enable() awaits.
+  void asked.then(() => {
+    if (periodic === 'available') changed();
+  });
+  if (capabilities.notifications) void watchNotifications();
 
   function capability(): ReminderCapability {
     return reminderCapability({
@@ -269,6 +309,14 @@ export function createReminders(deps: RemindersDeps): Reminders {
   return {
     capability,
     permission,
+
+    onChange(listener): () => void {
+      const subscription = (): void => listener();
+      listeners.add(subscription);
+      return () => {
+        listeners.delete(subscription);
+      };
+    },
 
     async enable(hour, minute): Promise<'enabled' | 'denied' | 'unsupported'> {
       await asked;

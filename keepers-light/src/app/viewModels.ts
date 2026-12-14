@@ -31,7 +31,7 @@ import { cssColor } from '../game/palette';
 import { formatCountdown, formatTime, nightStartMs } from '../meta/calendar';
 import type { DailyOutcome } from '../meta/progress';
 import { dailyResult, resultForHouse, seasonFill } from '../meta/progress';
-import { notificationsBlocked, type ReminderPermission } from '../meta/reminderPolicy';
+import { notificationsBlocked, reminderIsOn, type ReminderPermission } from '../meta/reminderPolicy';
 import { statRows } from '../meta/stats';
 import type {
   AppState,
@@ -374,7 +374,7 @@ export function moreVM(input: MoreInput): MoreVM {
             capability,
             // A background reminder needs the browser's permission as well as the player's switch.
             // A calendar entry is the player's own: here the game has nothing switched on.
-            enabled: capability !== 'calendar' && reminders.enabled && input.permission === 'granted',
+            enabled: reminderIsOn(save, capability, input.permission),
             time: formatTime(reminders.hour, reminders.minute),
             // The switch stays: once the player allows notifications in the browser's settings it works.
             note: notificationsBlocked(capability, input.permission) ? REMINDER.settingsNoteBlocked : REMINDER.settingsNote(capability),

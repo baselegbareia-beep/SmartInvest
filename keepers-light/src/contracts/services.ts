@@ -190,6 +190,12 @@ export interface ReminderState {
 export interface Reminders {
   capability(): ReminderCapability;
   permission(): 'granted' | 'denied' | 'default' | 'unsupported';
+  /**
+   * Calls `listener` whenever what capability() or permission() answers may have changed: the
+   * browser's permission for notifications or for Periodic Background Sync changed, or its first
+   * answer about Periodic Background Sync granted it. Returns a function that stops the calls.
+   */
+  onChange(listener: () => void): () => void;
   /** Ask the browser for permission (must be called from a tap) and schedule one reminder a day. */
   enable(hour: number, minute: number): Promise<'enabled' | 'denied' | 'unsupported'>;
   disable(): Promise<void>;

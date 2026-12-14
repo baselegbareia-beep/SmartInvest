@@ -41,7 +41,7 @@ import {
   recordWatchSolved,
   undiscovered,
 } from '../meta/progress';
-import { recordReminderDecision, recordReminderPrompt, shouldOfferReminder } from '../meta/reminderPolicy';
+import { recordReminderDecision, recordReminderPrompt, reminderIsOn, shouldOfferReminder } from '../meta/reminderPolicy';
 import { MECHANICS, type SaveStore } from '../meta/save';
 import { challengeReplyText, dailyShareText, gameLinkText, watchChallengeText } from '../meta/share';
 import { reconcileStreak, startFresh } from '../meta/streak';
@@ -2167,10 +2167,18 @@ export function createApp(deps: AppDeps): App {
     invalidate();
   }
 
-  /** A reminder of the game's own is on here, so More has a switch that turns it off. */
-  function reminderSwitchedOn(): boolean {
-    const capability = reminders.capability();
-    return save.settings.reminders.enabled && (capability === 'exact' || capability === 'best_effort');
+  /**
+   * The browser's permission for notifications or for the background wake-up changed while the
+   * page is open: allowed or blocked in its settings (the page need not be hidden for that), or
+   * the game was installed; or the browser's first answer granted the wake-up. More shows it at
+   * once, and a reminder that is on registers its wake-up again now that it can (sync() does so
+   * only while the wake-up is granted and notifications are allowed).
+   */
+  function remindersChanged(): void {
+    if (destroyed) return;
+    invalidate();
+    publish();
+    syncReminders();
   }
 
   function setReminderTime(text: string): void {
@@ -2193,7 +2201,8 @@ export function createApp(deps: AppDeps): App {
       const answer = action === 'primary' && (value === 'yes' || value === 'unsure' || value === 'no') ? value : 'skipped';
       saves.update((s) => recordSurvey(s, answer, clock.now()));
       track('wellbeing_survey', { answer });
-      if (answer === 'no') toast(TOASTS.surveyNo(reminderSwitchedOn()));
+      // Points at More's switch only while it shows the reminder on there.
+      if (answer === 'no') toast(TOASTS.surveyNo(reminderIsOn(save, reminders.capability(), reminders.permission())));
       else if (answer !== 'skipped') toast(TOASTS.surveyThanks);
       closeSheet();
     });
@@ -3014,6 +3023,7 @@ export function createApp(deps: AppDeps): App {
     publish();
   });
   saves.onStale(tellStale);
+  unsubscribes.push(reminders.onChange(remindersChanged));
   platform.onUpdateReady((apply) => {
     toast(TOASTS.updateReady, {
       label: TOASTS.updateAction,

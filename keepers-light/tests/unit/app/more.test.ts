@@ -295,19 +295,20 @@ describe('reminders in More', () => {
   });
 });
 
+/**
+ * Where the browser can wake the game's worker (best_effort) but has blocked notifications for
+ * the game. Asked to switch a reminder on, it answers 'denied' at once, without a dialog, as
+ * src/services/reminders.ts does.
+ */
+function blocked(fakes: Fakes): void {
+  fakes.reminders.means = 'best_effort';
+  fakes.reminders.allowed = 'denied';
+  fakes.reminders.answer = 'denied';
+}
+
 // release-check2-1: the offer promised a browser dialog that never came, "Remind me" could only be
 // refused, and the one offer was spent; More's note said nothing about the block.
 describe('reminders while the browser blocks notifications', () => {
-  /**
-   * Where the browser can wake the game's worker (best_effort) but has blocked notifications for
-   * the game. Asked to switch a reminder on, it answers 'denied' at once, without a dialog, as
-   * src/services/reminders.ts does.
-   */
-  const blocked = (fakes: Fakes): void => {
-    fakes.reminders.means = 'best_effort';
-    fakes.reminders.allowed = 'denied';
-    fakes.reminders.answer = 'denied';
-  };
   /** The player allows notifications for the game in the browser's settings. */
   const allow = (world: World): void => {
     world.reminders.allowed = 'default';
@@ -416,6 +417,100 @@ describe('reminders while the browser blocks notifications', () => {
     world.answer('primary');
     expect(world.sheet('reminder_prompt').capability).toBe('best_effort');
   });
+
+  // FIX-REMIND2 B: the note told a player whose reminder was on that the switch could turn one on
+  // once notifications were allowed; their reminder comes back by itself.
+  it('a reminder that was on stays chosen while they are blocked, and is on again, with no tap, once they are allowed', async () => {
+    // Switched on through the offer, at a time of the player's own: the browser allowed notifications.
+    const world = toReminderOffer();
+    world.answer('primary', '07:30');
+    await world.settle();
+    expect(world.reminders.allowed).toBe('granted');
+    world.dispatch({ type: 'tab', tab: 'more' });
+    const on = { capability: 'best_effort', enabled: true, time: '07:30', note: REMINDER.settingsNote('best_effort') };
+    expect(world.state().more.reminder).toEqual(on);
+
+    // Blocked in the browser's settings: shown off, and the note says no reminder can be sent until they are allowed.
+    world.reminders.allowed = 'denied';
+    world.reminders.change();
+    expect(world.state().more.reminder).toEqual({ ...on, enabled: false, note: REMINDER.settingsNoteBlocked });
+    expect(REMINDER.settingsNoteBlocked).toBe(
+      "Notifications are blocked for this game in your browser's settings, so no reminder can be sent until they are allowed there.",
+    );
+    expect(world.save.settings.reminders).toEqual({ enabled: true, hour: 7, minute: 30 });
+
+    // Allowed again. Nothing was tapped: the switch shows on by itself, at the time the player chose.
+    world.reminders.allowed = 'granted';
+    world.reminders.change();
+    expect(world.state().more.reminder).toEqual(on);
+    expect(world.save.settings.reminders).toEqual({ enabled: true, hour: 7, minute: 30 });
+    expect(world.save.reminders.decision).toBe('accepted');
+    expect(world.reminders.enabledWith).toEqual([{ hour: 7, minute: 30 }]);
+  });
+});
+
+// FIX-REMIND2 C: More showed the permission as it was when it was last composed (a tab change, the
+// page coming back to the front, a setting changed); nothing listened for the browser's own change.
+describe("More follows the browser's permissions while it is on screen", () => {
+  it("notifications allowed in the browser's settings: the note changes at once, with no tab change and no return to the front", () => {
+    const world = createWorld({ seed: veteran, prepare: blocked });
+    world.dispatch({ type: 'tab', tab: 'more' });
+    expect(world.state().more.reminder?.note).toBe(REMINDER.settingsNoteBlocked);
+    const published = world.states.length;
+
+    world.reminders.allowed = 'default';
+    world.reminders.change();
+    const general = { capability: 'best_effort', enabled: false, time: '20:00', note: REMINDER.settingsNote('best_effort') };
+    expect(world.state().tab).toBe('more');
+    expect(world.state().more.reminder).toEqual(general);
+    // The interface was told: one new state, with the general note.
+    expect(world.states).toHaveLength(published + 1);
+    expect(world.states[published]?.more.reminder).toEqual(general);
+  });
+
+  it('a reminder that is on registers its wake-up again as soon as notifications are allowed', () => {
+    const world = createWorld({
+      seed: (save) => {
+        veteran(save);
+        save.settings.reminders = { enabled: true, hour: 6, minute: 15 };
+      },
+      prepare: blocked,
+    });
+    world.dispatch({ type: 'tab', tab: 'more' });
+    expect(world.state().more.reminder).toMatchObject({ enabled: false, note: REMINDER.settingsNoteBlocked });
+    const synced = world.reminders.synced.length;
+
+    world.reminders.allowed = 'granted';
+    world.reminders.change();
+    expect(world.state().more.reminder).toEqual({ capability: 'best_effort', enabled: true, time: '06:15', note: REMINDER.settingsNote('best_effort') });
+    expect(world.reminders.synced.slice(synced)).toEqual([{ enabled: true, hour: 6, minute: 15, lastCompletedNight: null }]);
+  });
+
+  it('the game installed while More is open: the switch takes the place of the calendar entry at once', () => {
+    const world = createWorld({ seed: veteran, prepare: (fakes) => (fakes.reminders.means = 'calendar') });
+    world.dispatch({ type: 'tab', tab: 'more' });
+    expect(world.state().more.reminder).toMatchObject({ capability: 'calendar', note: REMINDER.settingsNote('calendar') });
+
+    world.reminders.means = 'best_effort';
+    world.reminders.change();
+    expect(world.state().more.reminder).toEqual({ capability: 'best_effort', enabled: false, time: '20:00', note: REMINDER.settingsNote('best_effort') });
+  });
+
+  it('listens from the start and stops when the game is torn down: after destroy() a change publishes nothing', () => {
+    const world = createWorld({ seed: veteran, prepare: blocked });
+    world.dispatch({ type: 'tab', tab: 'more' });
+    expect(world.reminders.listening()).toBe(1);
+
+    world.app.destroy();
+    expect(world.reminders.listening()).toBe(0);
+    const published = world.states.length;
+    const synced = world.reminders.synced.length;
+    world.reminders.allowed = 'default';
+    world.reminders.change();
+    expect(world.states).toHaveLength(published);
+    expect(world.reminders.synced).toHaveLength(synced);
+    expect(world.state().more.reminder?.note).toBe(REMINDER.settingsNoteBlocked);
+  });
 });
 
 describe('wellbeing', () => {
@@ -428,6 +523,32 @@ describe('wellbeing', () => {
     world.view.light();
     world.answer('primary');
     return world;
+  };
+  /**
+   * The monthly question after tonight's daily, answered "No", where a reminder was switched on
+   * (`enabled`) or declined, reminders are `means` here and the browser answers `permission`.
+   */
+  const answerNo = (
+    means: 'best_effort' | 'calendar' | 'exact',
+    enabled: boolean,
+    permission: 'granted' | 'denied' | 'default' | 'unsupported',
+  ): { world: World; toast: string | undefined } => {
+    const world = createWorld({
+      seed: (save, nowMs) => {
+        surveyDue(save, nowMs);
+        save.settings.reminders.enabled = enabled;
+        save.reminders = { promptedAt: nowMs - MS_PER_DAY, decision: enabled ? 'accepted' : 'declined', lastNotifiedNight: null };
+      },
+      prepare: (fakes) => {
+        fakes.reminders.means = means;
+        fakes.reminders.allowed = permission;
+      },
+    });
+    world.view.light();
+    world.answer('primary');
+    world.sheet('survey');
+    world.answer('primary', 'no');
+    return { world, toast: world.state().toast?.text };
   };
 
   it('asks one question, records the answer and thanks for it', () => {
@@ -454,27 +575,39 @@ describe('wellbeing', () => {
     expect(world.analytics.last('wellbeing_survey')).toEqual({ answer: 'no' });
     expect(world.state().toast?.text).toBe('Thank you for saying so. A night away never costs you anything.');
 
-    const answerNo = (means: 'best_effort' | 'calendar', enabled: boolean): string | undefined => {
-      const asked = createWorld({
-        seed: (save, nowMs) => {
-          surveyDue(save, nowMs);
-          save.settings.reminders.enabled = enabled;
-          save.reminders = { promptedAt: nowMs - MS_PER_DAY, decision: enabled ? 'accepted' : 'declined', lastNotifiedNight: null };
-        },
-        prepare: (fakes) => (fakes.reminders.means = means),
-      });
-      asked.view.light();
-      asked.answer('primary');
-      asked.answer('primary', 'no');
-      return asked.state().toast?.text;
-    };
-    expect(answerNo('best_effort', true)).toBe(
+    expect(answerNo('best_effort', true, 'granted').toast).toBe(
       'Thank you for saying so. Reminders can be switched off in More, and a night away never costs you anything.',
     );
     // Reminders declined, or a calendar entry that More has no switch for: nothing to point at.
-    expect(answerNo('best_effort', false)).toBe(TOASTS.surveyNo(false));
-    expect(answerNo('calendar', true)).toBe(TOASTS.surveyNo(false));
+    expect(answerNo('best_effort', false, 'granted').toast).toBe(TOASTS.surveyNo(false));
+    expect(answerNo('calendar', true, 'granted').toast).toBe(TOASTS.surveyNo(false));
     expect(TOASTS.surveyNo(false)).not.toMatch(/reminder/i);
+  });
+
+  it('after "No", points at the reminder switch only while More shows it on: not while the browser blocks notifications', () => {
+    // A reminder the player switched on, and then blocked notifications for in the browser's settings.
+    const blocked = answerNo('best_effort', true, 'denied');
+    expect(blocked.toast).toBe(TOASTS.surveyNo(false));
+    expect(blocked.world.save.settings.reminders.enabled).toBe(true);
+    blocked.world.dispatch({ type: 'tab', tab: 'more' });
+    expect(blocked.world.state().more.reminder).toMatchObject({ enabled: false, note: REMINDER.settingsNoteBlocked });
+
+    // Allowed: the same reminder is on, in More and in the thanks.
+    const allowed = answerNo('best_effort', true, 'granted');
+    expect(allowed.toast).toBe(TOASTS.surveyNo(true));
+    allowed.world.dispatch({ type: 'tab', tab: 'more' });
+    expect(allowed.world.state().more.reminder).toMatchObject({ enabled: true, note: REMINDER.settingsNote('best_effort') });
+
+    // Everywhere else as well, the thanks points at the switch exactly when More shows it on.
+    for (const means of ['best_effort', 'calendar', 'exact'] as const) {
+      for (const permission of ['granted', 'denied', 'default', 'unsupported'] as const) {
+        const { world, toast } = answerNo(means, true, permission);
+        world.dispatch({ type: 'tab', tab: 'more' });
+        const on = world.state().more.reminder?.enabled === true;
+        expect(on, `${means}, ${permission}`).toBe(means !== 'calendar' && permission === 'granted');
+        expect(toast, `${means}, ${permission}`).toBe(TOASTS.surveyNo(on));
+      }
+    }
   });
 
   it('skipping is recorded as shown, with no answer and no toast', () => {

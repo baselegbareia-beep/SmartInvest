@@ -302,7 +302,7 @@ export const REMINDER = {
    * settings can allow them.
    */
   settingsNoteBlocked:
-    "Notifications are blocked for this game in your browser's settings, so no reminder can be sent. Once they are allowed there, the switch can turn one on.",
+    "Notifications are blocked for this game in your browser's settings, so no reminder can be sent until they are allowed there.",
   calendarFilename: 'keepers-light-reminder.ics',
 };
 

@@ -278,19 +278,43 @@ interface FakeBrowser {
   cache: Map<string, string>;
   notification: { permission: NotificationPermission; requestPermission(): Promise<NotificationPermission> };
   setPeriodicPermission(state: PermissionState): void;
+  /** The player allows or blocks notifications in the browser's settings: the browser fires `change` on their record. */
+  setNotificationPermission(permission: NotificationPermission): void;
 }
 
-function installFakeBrowser(options: { periodic: PermissionState | 'unknown'; notification: NotificationPermission; answer?: NotificationPermission; registerFails?: boolean; ready?: boolean }): FakeBrowser {
+/** A PermissionStatus whose `state` is read from `state()` and whose `change` listeners `fire()` calls. */
+function fakeStatus(state: () => PermissionState): { status: PermissionStatus; fire(): void } {
+  const listeners: Array<() => void> = [];
+  const status = {
+    get state(): PermissionState {
+      return state();
+    },
+    addEventListener: (type: string, listener: () => void) => {
+      if (type === 'change') listeners.push(listener);
+    },
+  } as unknown as PermissionStatus;
+  return {
+    status,
+    fire() {
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+function installFakeBrowser(options: {
+  periodic: PermissionState | 'unknown';
+  notification: NotificationPermission;
+  answer?: NotificationPermission;
+  registerFails?: boolean;
+  ready?: boolean;
+  /** 'refused': the registry will not answer for notifications here, as in a sandboxed frame. */
+  notificationsQuery?: 'refused';
+}): FakeBrowser {
   const log: string[] = [];
   const cache = new Map<string, string>();
   let permissionState: PermissionState = options.periodic === 'unknown' ? 'prompt' : options.periodic;
-  const changeListeners: Array<() => void> = [];
-  const status = {
-    get state(): PermissionState {
-      return permissionState;
-    },
-    addEventListener: (_type: string, listener: () => void) => void changeListeners.push(listener),
-  };
+  const periodicStatus = fakeStatus(() => permissionState);
+  const notificationsStatus = fakeStatus(() => (notification.permission === 'default' ? 'prompt' : notification.permission));
   const registration = {
     scope: 'https://example.org/kl/',
     periodicSync: {
@@ -317,7 +341,12 @@ function installFakeBrowser(options: { periodic: PermissionState | 'unknown'; no
     permissions: {
       query: (descriptor: { name: string }) => {
         log.push(`query ${descriptor.name}`);
-        return options.periodic === 'unknown' ? Promise.reject(new TypeError('unknown permission')) : Promise.resolve(status);
+        if (descriptor.name === 'notifications') {
+          return options.notificationsQuery === 'refused'
+            ? Promise.reject(new DOMException('not allowed in this frame', 'NotAllowedError'))
+            : Promise.resolve(notificationsStatus.status);
+        }
+        return options.periodic === 'unknown' ? Promise.reject(new TypeError('unknown permission')) : Promise.resolve(periodicStatus.status);
       },
     },
     serviceWorker: { ready: options.ready === false ? new Promise(() => undefined) : Promise.resolve(registration) },
@@ -342,7 +371,11 @@ function installFakeBrowser(options: { periodic: PermissionState | 'unknown'; no
     notification,
     setPeriodicPermission(state) {
       permissionState = state;
-      for (const listener of changeListeners) listener();
+      periodicStatus.fire();
+    },
+    setNotificationPermission(permission) {
+      notification.permission = permission;
+      notificationsStatus.fire();
     },
   };
 }
@@ -399,7 +432,7 @@ describe('createReminders', () => {
     expect(reminders.capability()).toBe('best_effort');
     expect(reminders.permission()).toBe('default');
     expect(reminders.calendarFile(19, 0)).toBeNull();
-    expect(browser.log).toEqual(['query periodic-background-sync']);
+    expect(browser.log).toEqual(['query periodic-background-sync', 'query notifications']);
   });
 
   it('enables: asks for permission, registers the daily wake-up and stores the state for the worker', async () => {
@@ -410,7 +443,12 @@ describe('createReminders', () => {
     await expect(reminders.enable(19, 30)).resolves.toBe('enabled');
     await settle();
     // The write of the earlier sync() overlaps the permission dialog; only the rest is ordered.
-    expect(browser.log.filter((entry) => entry !== 'write')).toEqual(['query periodic-background-sync', 'requestPermission', `register kl-daily ${12 * 60 * 60 * 1000}`]);
+    expect(browser.log.filter((entry) => entry !== 'write')).toEqual([
+      'query periodic-background-sync',
+      'query notifications',
+      'requestPermission',
+      `register kl-daily ${12 * 60 * 60 * 1000}`,
+    ]);
     expect(browser.log.filter((entry) => entry === 'write')).toHaveLength(2);
     expect(JSON.parse(browser.cache.get(STATE_KEY) ?? '')).toEqual({ enabled: true, hour: 19, minute: 30, lastCompletedNight: 41, dayOffset: 3 });
     expect(reminders.permission()).toBe('granted');
@@ -428,7 +466,7 @@ describe('createReminders', () => {
     const reminders = createReminders({ platform: fakePlatform(everything) });
     await expect(reminders.enable(19, 30)).resolves.toBe('denied');
     await settle();
-    expect(browser.log).toEqual(['query periodic-background-sync', 'requestPermission']);
+    expect(browser.log).toEqual(['query periodic-background-sync', 'query notifications', 'requestPermission']);
     expect(browser.cache.size).toBe(0);
     expect(reminders.permission()).toBe('denied');
   });
@@ -516,6 +554,130 @@ describe('createReminders', () => {
     expect(browser.cache.has(STATE_KEY)).toBe(false);
     expect(browser.log.at(-2)).toBe('clear');
     expect(browser.log.at(-1)).toBe('unregister kl-daily');
+  });
+
+  // FIX-REMIND2 C: More showed the permission as it was when it was last composed; nothing heard the
+  // browser's own change.
+  it("tells its listeners when the browser's notification permission changes, and permission() has the new answer by then", async () => {
+    const browser = installFakeBrowser({ periodic: 'granted', notification: 'denied' });
+    const reminders = createReminders({ platform: fakePlatform(everything) });
+    await settle();
+    const heard: string[] = [];
+    reminders.onChange(() => heard.push(reminders.permission()));
+    browser.setNotificationPermission('default');
+    browser.setNotificationPermission('granted');
+    expect(heard).toEqual(['default', 'granted']);
+  });
+
+  it('tells them when Periodic Background Sync is granted or taken away, once capability() has followed', async () => {
+    const browser = installFakeBrowser({ periodic: 'denied', notification: 'default' });
+    const reminders = createReminders({ platform: fakePlatform(everything) });
+    await settle();
+    const heard: string[] = [];
+    reminders.onChange(() => heard.push(reminders.capability()));
+    browser.setPeriodicPermission('granted');
+    browser.setPeriodicPermission('denied');
+    expect(heard).toEqual(['best_effort', 'calendar']);
+  });
+
+  it('the function returned stops the calls of its own subscription only', async () => {
+    const browser = installFakeBrowser({ periodic: 'granted', notification: 'default' });
+    const reminders = createReminders({ platform: fakePlatform(everything) });
+    await settle();
+    const listener = vi.fn();
+    const other = vi.fn();
+    const stop = reminders.onChange(listener);
+    // The same function given twice is told twice, and each subscription stops on its own.
+    const stopSecond = reminders.onChange(listener);
+    reminders.onChange(other);
+    browser.setNotificationPermission('granted');
+    expect(listener).toHaveBeenCalledTimes(2);
+    stop();
+    stop();
+    browser.setNotificationPermission('denied');
+    expect(listener).toHaveBeenCalledTimes(3);
+    stopSecond();
+    browser.setNotificationPermission('granted');
+    browser.setPeriodicPermission('denied');
+    expect(listener).toHaveBeenCalledTimes(3);
+    expect(other).toHaveBeenCalledTimes(4);
+  });
+
+  it('a registry that will not answer for notifications (a sandboxed frame) is harmless, and the wake-up is still heard', async () => {
+    const browser = installFakeBrowser({ periodic: 'denied', notification: 'denied', notificationsQuery: 'refused' });
+    const reminders = createReminders({ platform: fakePlatform(everything) });
+    await settle();
+    const listener = vi.fn();
+    const stop = reminders.onChange(listener);
+    browser.setNotificationPermission('granted');
+    expect(listener).not.toHaveBeenCalled();
+    // Asked again, the browser's answer is the new one all the same.
+    expect(reminders.permission()).toBe('granted');
+    browser.setPeriodicPermission('granted');
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(() => stop()).not.toThrow();
+  });
+
+  it('without a Permissions API, or with one that refuses or throws, nothing is called and nothing throws', async () => {
+    const registries = [
+      undefined,
+      { query: () => Promise.reject(new TypeError('unknown permission')) },
+      {
+        query: (): never => {
+          throw new TypeError('Illegal invocation');
+        },
+      },
+    ];
+    for (const permissions of registries) {
+      installFakeBrowser({ periodic: 'granted', notification: 'default' });
+      vi.stubGlobal('navigator', { ...(permissions ? { permissions } : {}), serviceWorker: { ready: new Promise(() => undefined) } });
+      const reminders = createReminders({ platform: fakePlatform(everything) });
+      await settle();
+      const listener = vi.fn();
+      const stop = reminders.onChange(listener);
+      expect(listener).not.toHaveBeenCalled();
+      expect(() => stop()).not.toThrow();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // capability() says 'calendar' while the browser is asked about the wake-up. A visit that began
+  // with a reminder on synced while it was asked, so its once-a-visit renewal never ran.
+  it("tells its listeners when the browser's first answer grants the wake-up, and only then", async () => {
+    for (const periodic of ['granted', 'unknown', 'denied', 'prompt'] as const) {
+      installFakeBrowser({ periodic, notification: 'granted' });
+      const reminders = createReminders({ platform: fakePlatform(everything) });
+      const heard: string[] = [];
+      reminders.onChange(() => heard.push(reminders.capability()));
+      expect(reminders.capability(), periodic).toBe('calendar');
+      await settle();
+      // A registry that does not know the name leaves registering to decide (askPeriodicSync).
+      expect(heard, periodic).toEqual(periodic === 'granted' || periodic === 'unknown' ? ['best_effort'] : []);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a visit that begins with a reminder on renews its wake-up once the first answer has come', async () => {
+    const browser = installFakeBrowser({ periodic: 'granted', notification: 'granted' });
+    const reminders = createReminders({ platform: fakePlatform(everything) });
+    const state = { enabled: true, hour: 19, minute: 0, lastCompletedNight: 4 };
+    // As the app does: one sync() as it starts, and one on every change it hears of.
+    reminders.onChange(() => reminders.sync(state));
+    reminders.sync(state);
+    await settle();
+    expect(browser.log.filter((entry) => entry.startsWith('register'))).toEqual([`register kl-daily ${12 * 60 * 60 * 1000}`]);
+  });
+
+  it('where there are no notifications, their record is never asked for', async () => {
+    const browser = installFakeBrowser({ periodic: 'granted', notification: 'default' });
+    const reminders = createReminders({ platform: fakePlatform({ serviceWorker: true, fileDownload: true }) });
+    await settle();
+    expect(browser.log).not.toContain('query notifications');
+    const listener = vi.fn();
+    const stop = reminders.onChange(listener);
+    browser.setNotificationPermission('granted');
+    expect(listener).not.toHaveBeenCalled();
+    expect(() => stop()).not.toThrow();
   });
 
   it('never throws where the cache refuses', async () => {

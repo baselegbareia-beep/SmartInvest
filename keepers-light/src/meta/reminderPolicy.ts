@@ -24,6 +24,17 @@ export function notificationsBlocked(capability: ReminderCapability, permission:
 }
 
 /**
+ * Is a reminder of the game's own on here? All of: the game sends it itself (`exact` or
+ * `best_effort`; a `calendar` entry is the player's own, with nothing to switch off in the game),
+ * the player switched it on, and the browser allows notifications ('granted'). A reminder that was
+ * on stays chosen in the save while the browser does not allow them, and is on again, by itself,
+ * once it does. Wherever the game speaks of a reminder as on, this is what it asks.
+ */
+export function reminderIsOn(save: SaveData, capability: ReminderCapability, permission: ReminderPermission): boolean {
+  return (capability === 'exact' || capability === 'best_effort') && save.settings.reminders.enabled && permission === 'granted';
+}
+
+/**
  * May the reminder offer be shown now? All of:
  *  - reminders can be offered here at all (`capability` is not 'none');
  *  - the browser has not blocked notifications for the game (notificationsBlocked): such an offer

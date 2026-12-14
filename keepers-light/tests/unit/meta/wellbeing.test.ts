@@ -7,6 +7,7 @@ import {
   notificationsBlocked,
   recordReminderDecision,
   recordReminderPrompt,
+  reminderIsOn,
   shouldOfferReminder,
   type ReminderPermission,
 } from '../../../src/meta/reminderPolicy';
@@ -354,5 +355,26 @@ describe('while the browser blocks notifications', () => {
       recordReminderPrompt(save, now);
     }
     expect(shownOnNights).toEqual([11]);
+  });
+});
+
+// FIX-REMIND2 A: the thanks after a "No" to the monthly question pointed at a switch that More
+// showed off, because it ignored the browser's permission. Both now ask the same question.
+describe("whether a reminder of the game's own is on", () => {
+  const CAPABILITIES: readonly ReminderCapability[] = ['exact', 'best_effort', 'calendar', 'none'];
+  const PERMISSIONS: readonly ReminderPermission[] = ['granted', 'denied', 'default', 'unsupported'];
+
+  it('only where the game sends it itself, the player switched it on, and the browser allows notifications', () => {
+    const on: string[] = [];
+    for (const enabled of [true, false]) {
+      const save = player(3);
+      save.settings.reminders.enabled = enabled;
+      for (const capability of CAPABILITIES) {
+        for (const permission of PERMISSIONS) {
+          if (reminderIsOn(save, capability, permission)) on.push(`${String(enabled)} ${capability} ${permission}`);
+        }
+      }
+    }
+    expect(on).toEqual(['true exact granted', 'true best_effort granted']);
   });
 });

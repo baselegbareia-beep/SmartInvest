@@ -715,9 +715,14 @@ export interface FakeReminders extends Reminders {
   disabled: number;
   synced: ReminderState[];
   files: Array<{ hour: number; minute: number }>;
+  /** onChange subscriptions that have not been stopped. */
+  listening(): number;
+  /** The browser's permission changed (set `means` and `allowed` first): tells every subscriber, as the service does. */
+  change(): void;
 }
 
 function fakeReminders(): FakeReminders {
+  const listeners = new Set<() => void>();
   const reminders: FakeReminders = {
     means: 'best_effort',
     allowed: 'default',
@@ -744,6 +749,17 @@ function fakeReminders(): FakeReminders {
     },
     sync(state) {
       reminders.synced.push({ ...state });
+    },
+    onChange(listener) {
+      const subscription = (): void => listener();
+      listeners.add(subscription);
+      return () => {
+        listeners.delete(subscription);
+      };
+    },
+    listening: () => listeners.size,
+    change() {
+      for (const listener of Array.from(listeners)) listener();
     },
   };
   return reminders;
