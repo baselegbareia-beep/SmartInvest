@@ -8,6 +8,7 @@ import { createGameView } from './game';
 import { createSaveStore } from './meta/save';
 import { createClock, createServices, createStore } from './services';
 import { erasedMarkSet } from './services/analytics/erase';
+import { unlockOnGestures } from './services/gestures';
 import { createUi } from './ui';
 
 /**
@@ -117,14 +118,10 @@ function boot(): void {
   // A challenge link followed while the game is open changes only the fragment: no page load.
   window.addEventListener('hashchange', () => app.linkChanged());
 
-  // Browsers keep audio suspended until the player has done something, and they differ on what
-  // counts: a mouse button going down does, a touch only when the finger lifts. They may also take
-  // audio away again (a phone call, the lock screen). So every gesture asks, for the life of the
-  // page; asking is cheap when audio is already running.
-  const unlock = (): void => services.sfx.unlock();
-  for (const name of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'] as const) {
-    window.addEventListener(name, unlock, { capture: true, passive: true });
-  }
+  // Audio and vibration wait for the player's first gesture (on a touch screen, the first lift):
+  // every gesture asks, for the life of the page. The first stroke's sounds and a refused win's
+  // vibration are played back then (DESIGN 8).
+  unlockOnGestures(window, [services.sfx, services.haptics]);
 
   window.addEventListener('keydown', (event) => {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || typingIn(event.target)) return;

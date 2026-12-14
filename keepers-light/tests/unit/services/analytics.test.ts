@@ -904,6 +904,27 @@ describe('the GameAnalytics mapping', () => {
     }
   });
 
+  it('sends every first-night step, board 4 lit (ftue_step_6) included, as a design event valued in ms (H17)', () => {
+    const steps = ['ftue_step_1', 'ftue_step_2', 'ftue_step_3', 'ftue_step_4', 'ftue_step_5', 'ftue_step_6'] as const;
+    steps.forEach((name, i) => {
+      const t_ms = 4000 + i * 9000;
+      expect(mapToGameAnalytics(logged(name, { t_ms })), name).toEqual({ kind: 'design', id: name, value: t_ms });
+    });
+
+    // Through the sink, as the SDK hears it: the id, the time as its value, and the time among the fields.
+    const designs: unknown[][] = [];
+    const sdk: GameAnalyticsLike = {
+      configureBuild: () => undefined,
+      configureUserId: () => undefined,
+      initialize: () => undefined,
+      addProgressionEvent: () => undefined,
+      addDesignEvent: (...args: unknown[]) => void designs.push(args),
+    };
+    const sink = createGameAnalyticsSink(sdk, { gameKey: 'g', secretKey: 's', playerId: 'p' }, { setEnabledEventSubmission: () => undefined, runQueue: () => undefined });
+    sink.event({ ...logged('ftue_step_6', { t_ms: 41_250 }), session: 2 }, { app_version: '0.1.0' });
+    expect(designs).toEqual([['ftue_step_6', 41_250, { t_ms: 41_250, session: 2, app_version: '0.1.0' }]]);
+  });
+
   it('produces ids GameAnalytics accepts', () => {
     expect(gaPart('challenge-AB/CD:12')).toBe('challenge-AB_CD_12');
     expect(gaPart('')).toBe('_');

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Keeper's Light: every sound</title>
+    <style>
+      body { margin: 0; padding: 16px; background: #0b1420; color: #e1e8ee; font: 14px/1.5 system-ui, sans-serif; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      h2 { font-size: 14px; margin: 16px 0 6px; color: #ffbf5e; font-weight: 600; }
+      p { margin: 0 0 8px; max-width: 60ch; }
+      button { font: inherit; margin: 0 6px 6px 0; padding: 6px 10px; border: 1px solid #27405f; border-radius: 8px; background: #1b2b42; color: inherit; }
+      pre { white-space: pre-wrap; word-break: break-word; background: #101d2e; padding: 12px; border-radius: 8px; }
+    </style>
+  </head>
+  <body>
+    <h1>Every sound, one at a time</h1>
+    <p>Each button plays one voice through the game's own sound service. The first stroke buttons queue a stroke before audio runs, then let it run, as a phone's first lift does.</p>
+    <div id="voices"></div>
+    <pre id="log">Ready</pre>
+    <script type="module" src="./sound.ts"></script>
+  </body>
+</html>
