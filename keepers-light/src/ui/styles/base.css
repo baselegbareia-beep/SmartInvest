@@ -70,18 +70,32 @@ body {
 }
 
 /*
- * One focus ring everywhere: fog white, clear of the control, visible on every surface. It is
- * drawn on :focus and taken away again where the browser says the focus need not be seen (a
- * click, a touch), in that order: a browser that does not know :focus-visible (Safari before
- * 15.4, Firefox before 85) drops only the rule that hides the ring, and still shows it.
+ * One focus ring everywhere: fog white, clear of the control, visible on every surface. It shows
+ * only while the player uses the keyboard. The interface marks its root with the kind of the last
+ * input (data-input, ../lib/inputKind.ts): absent before any, where the browser decides.
+ *
+ * The ring is drawn on :focus and taken away, in that order, where the browser says the focus
+ * need not be seen (a click, a touch): a browser that does not know :focus-visible (Safari before
+ * 15.4, Firefox before 85) drops only the rule that hides it, and still shows it. That rule is
+ * lifted after a key: the browser does not show again a focus that a tap left without its ring
+ * when a key is then pressed, and the player is using the keyboard. After a press no ring shows,
+ * wherever the focus is and however it got there: that rule comes last, names no :focus-visible,
+ * so it holds in every browser, and is important, so no rule outweighs it. Being important also
+ * keeps it apart from the rule before it when the build minifies: rules with the same
+ * declarations side by side are merged into one, and a browser that does not know :focus-visible
+ * would drop the merged rule whole.
  */
 .kl :focus {
   outline: 2px solid var(--fog);
   outline-offset: 2px;
 }
 
-.kl :focus:not(:focus-visible) {
+.kl:not([data-input='keyboard']) :focus:not(:focus-visible) {
   outline: none;
+}
+
+.kl[data-input='pointer'] :focus {
+  outline: none !important;
 }
 
 .sr-only {

@@ -700,13 +700,32 @@ the toast; it closes on any press outside it, the toast included, and the toast 
 once. Each place is measured after every draw that shows a toast and on every resize while one is
 shown (`src/ui/lib/notice.ts`).
 
-**Focus.** One focus ring, 2 px fog white, is drawn on `:focus` and hidden by
-`.kl :focus:not(:focus-visible)` after it, so a browser that does not know `:focus-visible` (Safari
-before 15.4, Firefox before 85) still shows where the focus is, after a click as well; rules under
-`:focus-visible` only round the ring's corners. The stage is drawn over by its canvas, which would
-hide an outline, so its outline is none and its ring is a layer over the canvas (`.kl-stage::after`:
-2 px of fog white inside the stage's edge, its corners rounded with the stage's, taking no pointer
-input), shown on `:focus` and taken away on `:focus:not(:focus-visible)` after it, as every ring is.
+**Focus.** One focus ring, 2 px fog white, shows only while the player uses the keyboard.
+
+- The interface marks its root with the kind of the last input (`data-input` on `.kl`,
+  `src/ui/lib/inputKind.ts`). A press (`pointerdown`) makes it `pointer`. A key makes it
+  `keyboard`, except a modifier on its own (Shift, Control, Alt, Meta, AltGraph, Caps Lock and the
+  other modifier keys) and a key held with Control, Meta or Alt (a browser's shortcut). An event a
+  script makes does not count. Before any input the mark is `pointer` where the main pointer is
+  coarse (a phone, a tablet), so a sheet that takes the focus on a first visit shows no ring there;
+  elsewhere it is absent, and the browser decides.
+- After a tap or a click no focus shows a ring, wherever it is and however it got there, a focus
+  the game moves included. After a key the focus shows its ring wherever it is, one a tap left
+  without it included.
+- Every focus `src/ui` moves goes through the tracker (`moveFocus`), which passes `focusVisible`:
+  true after a key, false after a press, left out before any input.
+- The ring is drawn on `:focus`. After it, `.kl:not([data-input='keyboard'])
+  :focus:not(:focus-visible)` hides it where the browser says the focus need not be seen, unless a
+  key was pressed last: a browser does not show again, on a key, a focus a tap left without its
+  ring. `.kl[data-input='pointer'] :focus` comes last and is important, so that no rule outweighs
+  it and no minifier merges it into a rule that names `:focus-visible`. A browser that does not
+  know `:focus-visible` (Safari before 15.4, Firefox before 85) drops only the middle rule: it
+  shows the ring after a key and none after a press.
+- The stage is drawn over by its canvas, which would hide an outline, so its outline is none and
+  its ring is a layer over the canvas (`.kl-stage::after`: 2 px of fog white inside the stage's
+  edge, its corners rounded with the stage's, taking no pointer input), shown and hidden by the
+  same three rules. Its corners, and those of a tab's and a switch's ring, are rounded only after a
+  key, so a tap never clips the canvas.
 
 **A part that cannot be drawn.** The interface runs each step of its reaction to a state change, and
 each region of a draw, on its own (`src/ui/lib/guard.ts`): a step that throws (a browser call that
@@ -767,17 +786,17 @@ falls during a page's life and is not saved.
   in `tests/unit/game`); the page's two inline scripts are run against a stand-in document
   (`tests/unit/services/page.test.ts`).
 - **End to end (Playwright):** the first night with real pointer drags and the ghost's wait, the
-  daily flow, sharing, Night Watch, persistence across reload, day rollover and the new night
-  within a second of 00:00 UTC (tonight's board lit across it holds the new night back until its
-  sheet is closed; a puzzle finished after it gets the late sheet, alone), when a board that gives
-  way is reported (a skip overtaken by a friend's island included), a resting streak (the offer's
-  words, the line under tonight's board, mended by an island or started fresh), challenge link,
-  storage blocked, keyboard only play, the focus ring (the board's read from its pixels), slips of
-  the finger, restart under 300 ms, where a toast rests, the 2D canvas without WebGL, what a build
-  with statistics keys sends, the PWA offline, the portal build with a stand-in SDK, and the
-  artifact build inside a sandboxed, CSP-restricted iframe. Every test plays a night it chose
-  (night 3 unless it pins another), so the suite gives the same answer on any date; each build sets
-  every build variable itself; and nothing a test does leaves the machine (a dead proxy stands
+  daily flow, sharing, Night Watch, persistence across reload, day rollover and the new night within
+  a second of 00:00 UTC (tonight's board lit across it holds the new night back until its sheet is
+  closed; a puzzle finished after it gets the late sheet, alone), when a board that gives way is
+  reported (a skip overtaken by a friend's island included), a resting streak (the offer's words,
+  the line under tonight's board, mended by an island or started fresh), challenge link, storage
+  blocked, keyboard only play, the focus ring after a tap, a click and a key (the board's read from
+  its pixels), slips of the finger, restart under 300 ms, where a toast rests, the 2D canvas without
+  WebGL, what a build with statistics keys sends, the PWA offline, the portal build with a stand-in
+  SDK, and the artifact build inside a sandboxed, CSP-restricted iframe. Every test plays a night it
+  chose (night 3 unless it pins another), so the suite gives the same answer on any date; each build
+  sets every build variable itself; and nothing a test does leaves the machine (a dead proxy stands
   behind the routes that answer outside requests, and refuses a worker's WebSocket, which no route
   sees). How to run it: README, "End-to-end tests".
 - **Test hook.** In development, debug mode (`#debug`) or with `?e2e=1`, `window.__kl` exposes:

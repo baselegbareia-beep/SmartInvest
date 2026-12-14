@@ -201,10 +201,10 @@
  * over the stage's own outline, which nobody would see: the ring is drawn by a layer over the
  * canvas instead, 2 px of fog white inside the stage's edge, taking no pointer input. The layer is
  * the stage's last box, so it lies over the canvas, and under Night Watch's cover, which follows
- * the stage. As with every ring (base.css), it is shown on :focus and taken away again on
- * :focus:not(:focus-visible), in that order, so a browser that does not know :focus-visible still
- * shows it. The rounded corners stay with :focus-visible: they clip the canvas, which a tap on the
- * board must not do.
+ * the stage. As with every ring (base.css), it is shown on :focus, taken away where the browser
+ * says the focus need not be seen unless a key was pressed last, and taken away after a press
+ * (important, for the same reasons), in that order. The corners are rounded only after a key:
+ * they clip the canvas, which a tap on the board must not do.
  */
 .kl .kl-stage:focus {
   outline: none;
@@ -222,11 +222,15 @@
   box-shadow: inset 0 0 0 2px var(--fog);
 }
 
-.kl .kl-stage:focus:not(:focus-visible)::after {
+.kl:not([data-input='keyboard']) .kl-stage:focus:not(:focus-visible)::after {
   box-shadow: none;
 }
 
-.kl .kl-stage:focus-visible {
+.kl[data-input='pointer'] .kl-stage:focus::after {
+  box-shadow: none !important;
+}
+
+.kl[data-input='keyboard'] .kl-stage:focus {
   border-radius: var(--r-md);
 }
 
@@ -623,12 +627,12 @@ body.hc .season__bar {
   box-sizing: content-box;
 }
 
-/* The ring's place on :focus (see base.css); its rounded corners only where :focus-visible is known. */
+/* The ring's place on :focus (see base.css); its rounded corners only after a key, where it shows. */
 .kl .tab:focus {
   outline-offset: -4px;
 }
 
-.kl .tab:focus-visible {
+.kl[data-input='keyboard'] .tab:focus {
   border-radius: var(--r-md);
 }
 

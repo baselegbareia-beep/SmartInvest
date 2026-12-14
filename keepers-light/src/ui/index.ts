@@ -4,6 +4,7 @@ import { liveStep, spokenIn } from './lib/announce';
 import { fitInPlace, focusableIn, startShows, trapTab, watchHalfVisible } from './lib/dom';
 import { stepHouse } from './lib/format';
 import { createStepRunner, systemReducesMotion } from './lib/guard';
+import { coarseMainPointer, trackInput } from './lib/inputKind';
 import {
   besideBody,
   besideClose,
@@ -123,6 +124,8 @@ function dataOf(event: Event, name: string): string {
  */
 export const createUi: CreateUi = (root, store, dispatch) => {
   const shell = buildShell(root);
+  /** The kind of the player's last input: every focus the interface moves goes through it (./lib/inputKind). */
+  const input = trackInput(window, shell.el, coarseMainPointer(window));
   const local: LocalState = {
     expanded: new Set(),
     streakOpen: false,
@@ -502,18 +505,19 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     journalFocus = null;
     // A page that is not in the journal (yet) still leaves the keyboard in the Journal, at its top.
     const target = heading ?? shell.journal;
-    target.focus({ preventScroll: true });
+    input.moveFocus(target, { preventScroll: true });
     return document.activeElement === target;
   };
 
   /** Where the keyboard goes when a sheet has closed: back to what opened it, or to the screen behind it. */
   const focusBehindSheet = (opener: Element | null): void => {
     if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body && focusableIn(shell.frame).includes(opener)) {
-      opener.focus({ preventScroll: true });
+      input.moveFocus(opener, { preventScroll: true });
     } else if (isStageTab(state.tab)) {
-      shell.stage.focus({ preventScroll: true });
+      input.moveFocus(shell.stage, { preventScroll: true });
     } else {
-      shell.tabs.querySelector<HTMLElement>('.is-current')?.focus({ preventScroll: true });
+      const current = shell.tabs.querySelector<HTMLElement>('.is-current');
+      if (current !== null) input.moveFocus(current, { preventScroll: true });
     }
   };
 
@@ -521,7 +525,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     const dialog = shell.layer.querySelector<HTMLElement>('.sheet');
     if (focusSheet && dialog !== null) {
       const button = (sheetFocus === null ? null : dialog.querySelector<HTMLElement>(sheetFocus)) ?? dialog.querySelector<HTMLElement>('[data-autofocus]');
-      (button ?? dialog).focus({ preventScroll: true });
+      input.moveFocus(button ?? dialog, { preventScroll: true });
       // Focus cannot land while the interface is still hidden (before the first board); try again then.
       if (dialog.contains(document.activeElement)) {
         focusSheet = false;
@@ -537,7 +541,8 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       if (!onPage) focusBehindSheet(opener);
     }
     if (focusAfterRender !== null) {
-      shell.el.querySelector<HTMLElement>(focusAfterRender)?.focus({ preventScroll: true });
+      const target = shell.el.querySelector<HTMLElement>(focusAfterRender);
+      if (target !== null) input.moveFocus(target, { preventScroll: true });
       focusAfterRender = null;
     }
   };
@@ -797,7 +802,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         dispatch({ type: 'sheet', action: 'dismiss' });
-      } else if (event.key === 'Tab' && dialog !== null && trapTab(dialog, event)) {
+      } else if (event.key === 'Tab' && dialog !== null && trapTab(dialog, event, input.moveFocus)) {
         event.preventDefault();
       }
       return;
@@ -864,6 +869,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       if (destroyed) return;
       destroyed = true;
       unsubscribe();
+      input.destroy();
       cancelAnimationFrame(frame);
       cancelAnimationFrame(liveFrame);
       toastTimes.stop();

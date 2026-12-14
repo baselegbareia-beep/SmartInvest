@@ -113,8 +113,9 @@ Chromium.
 - On the oldest of these browsers a few things differ, and none of them stops play:
   - the screen behind an open sheet is not made inert (that needs Chrome 102, Safari 15.5 or
     Firefox 112), but the scrim still takes every tap and the sheet keeps the Tab key to itself;
-  - before Safari 15.4 and Firefox 85 the focus ring also shows after a click or a tap
-    (`:focus-visible`);
+  - before Safari 15.4 and Firefox 85, on a computer, a focus that lands before the first click
+    or key (a sheet that opens by itself) shows its ring (`:focus-visible`); after a click or a tap
+    no ring shows there either;
   - before Safari 16 the page and its scrolling panels do not hold back the browser's own bounce
     and pull-to-refresh (`overscroll-behavior`);
   - before Chrome 105, Safari 15.4 and Firefox 121 the edge of the page keeps its normal colour in

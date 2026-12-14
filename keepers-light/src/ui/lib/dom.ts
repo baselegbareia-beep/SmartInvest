@@ -14,14 +14,17 @@ export function focusableIn(container: HTMLElement): HTMLElement[] {
   return [...container.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.getClientRects().length > 0);
 }
 
+/** Moves the focus, as the interface does (InputTracker.moveFocus in ./inputKind). */
+export type MoveFocus = (target: HTMLElement, options?: FocusOptions) => void;
+
 /**
  * Keeps Tab inside `container`. Returns true when it handled the key (the caller then prevents the
- * default). Focus that has strayed outside is pulled back in.
+ * default). Focus that has strayed outside is pulled back in, with `focus`.
  */
-export function trapTab(container: HTMLElement, event: KeyboardEvent): boolean {
+export function trapTab(container: HTMLElement, event: KeyboardEvent, focus: MoveFocus): boolean {
   const items = focusableIn(container);
   if (items.length === 0) {
-    container.focus({ preventScroll: true });
+    focus(container, { preventScroll: true });
     return true;
   }
   const first = items[0]!;
@@ -30,13 +33,13 @@ export function trapTab(container: HTMLElement, event: KeyboardEvent): boolean {
   const inside = active instanceof HTMLElement && container.contains(active) && active !== container;
   if (event.shiftKey) {
     if (!inside || active === first) {
-      last.focus();
+      focus(last);
       return true;
     }
     return false;
   }
   if (!inside || active === last) {
-    first.focus();
+    focus(first);
     return true;
   }
   return false;
