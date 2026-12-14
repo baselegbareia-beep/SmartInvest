@@ -1,4 +1,4 @@
-import type { BrowserContext, Frame, Page } from '@playwright/test';
+import type { BrowserContext, CDPSession, Frame, Page } from '@playwright/test';
 import type { Sheet, SheetAction, TabId } from '../../../src/app/state';
 import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import type { Mechanic } from '../../../src/config/game';
@@ -121,9 +121,27 @@ export async function advanceClockTo(surface: Surface, at: number): Promise<void
   if (left <= 0) throw new Error(`the page's clock was already ${-left} ms past ${new Date(at).toISOString()}`);
 }
 
+/** Run in the page: the night its clock was pinned to, or null. */
+const clockNight = (): number | null => window.__e2eClock?.night ?? null;
+
 /** The night the page's clock was pinned to; null when it was not pinned. */
 export async function pinnedNight(surface: Surface): Promise<number | null> {
-  return surface.evaluate(() => window.__e2eClock?.night ?? null);
+  return surface.evaluate(clockNight);
+}
+
+/**
+ * `pinnedNight` for a page that must not have had a user gesture yet. Playwright's `evaluate`,
+ * which `pinnedNight` is built on, counts as one; this asks through a DevTools session of the
+ * page (`context.newCDPSession(page)`) with `userGesture: false`, so the page stays untouched.
+ */
+export async function pinnedNightWithoutGesture(cdp: CDPSession): Promise<number | null> {
+  const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', {
+    expression: `(${clockNight.toString()})()`,
+    returnByValue: true,
+    userGesture: false,
+  });
+  if (exceptionDetails !== undefined) throw new Error(`the pinned night could not be read: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+  return typeof result.value === 'number' ? result.value : null;
 }
 
 // --- Opening the game -------------------------------------------------------------------------------
@@ -145,15 +163,22 @@ export function gameUrl(options: OpenOptions = {}): string {
   return url.href;
 }
 
-/** Thrown by `ready`, `boardShown` and `sheetShown` for a game opened on whatever date the machine has. */
+/**
+ * Thrown by `ready`, `boardShown`, `sheetShown` and sound.spec.ts's `openUntouched` for a game
+ * opened on whatever date the machine has.
+ */
 export const UNPINNED =
   'The game was opened without a pinned night, so it plays whatever night today is. Open it in a context the ' +
   'fixtures made (tests/e2e/helpers/fixtures.ts pins the default night) or call pinNight (tests/e2e/helpers/game.ts) first.';
 
 /**
  * Waits until the first board is on screen and takes input, and stops a game opened without a
- * pinned night. `openGame` and `reload` pass here; a test that opens the game with `page.goto`
- * meets the same check in `boardShown` and `sheetShown`, which every test waits on.
+ * pinned night. Every way the suite opens a game it plays meets this check: `openGame`, `reload`
+ * and `openFrame` (helpers/frame.ts) pass here; a test that opens the game with `page.goto` calls
+ * `ready` itself or meets the same check in `boardShown` and `sheetShown`; and sound.spec.ts's
+ * `openUntouched`, which may evaluate nothing in the page before the first touch, asks
+ * `pinnedNightWithoutGesture`. Only boot.spec.ts's tests of a start that fails wait on none of
+ * them: they read the note the page shows, which no night changes.
  */
 export async function ready(surface: Surface): Promise<void> {
   await surface.waitForFunction(() => window.__kl !== undefined);

@@ -18,9 +18,10 @@ import { DEFAULT_NIGHT, UNPINNED, boardShown, gameUrl, nightAt, openGame, pinDef
 const NOWHERE = 'https://example.invalid/';
 
 /**
- * A request to a name that can never resolve, made from a page on this machine, must die at the
- * dead proxy: refused there, not merely failed. A proxy that accepts the connection (one that
- * could pass the request on) fails it otherwise, with net::ERR_TUNNEL_CONNECTION_FAILED.
+ * A request from `page` to a name that can never resolve must die at the dead proxy: refused
+ * there, not merely failed. A proxy that accepts the connection (one that could pass the request
+ * on) fails it otherwise, with net::ERR_TUNNEL_CONNECTION_FAILED. `page` is in a context without
+ * routes: a route would answer the request in the proxy's place.
  */
 async function diesAtTheDeadProxy(page: Page): Promise<void> {
   const failed = page.waitForEvent('requestfailed', (request) => request.url() === NOWHERE);
@@ -101,6 +102,18 @@ plain('a WebSocket to another host is recorded, closed at once, and fails the te
 });
 
 plain("a worker's WebSocket to another host is not seen by the routes, and the dead proxy refuses it", async ({ browser }) => {
+  // The worker cannot tell who refused its socket: any proxy that refuses it closes it with 1006
+  // too. Its context is made with browser.newContext, so its proxy is the one the browser was
+  // launched with. A page in another context made so, left unsealed so that no route answers in
+  // the proxy's place, shows which proxy that is. It is given no address to open: the `.invalid`
+  // host is all it asks for.
+  const unsealed = await browser.newContext();
+  try {
+    await diesAtTheDeadProxy(await unsealed.newPage());
+  } finally {
+    await unsealed.close();
+  }
+
   const context = await browser.newContext();
   try {
     const sealed = await seal(context);

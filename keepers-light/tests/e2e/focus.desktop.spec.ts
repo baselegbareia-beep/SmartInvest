@@ -32,6 +32,12 @@ const PARTS: readonly Part[] = [
 
 const ARROW = ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft'] as const;
 
+/**
+ * The done-for-today sheet's default button (`data-autofocus`), the one it gives the focus when it
+ * opens, as `focusRing` names it.
+ */
+const SHEET_DEFAULT = 'button action=primary autofocus=';
+
 /** The outline of the part and whether it has the focus. */
 async function ring(page: Page, selector: string): Promise<{ focused: boolean; outline: string }> {
   const focused = await hasFocus(page, selector);
@@ -49,9 +55,15 @@ async function tabTo(page: Page, selector: string): Promise<void> {
   throw new Error(`Tab never reached ${selector}`);
 }
 
-/** A mouse click on the part; on the stage, on open water in its top corner, away from the board. */
+/**
+ * A mouse click on the part; on the stage, on open water in its top corner, away from the board.
+ * The part is scrolled into view first: a switch in More lies below the fold of this window, and
+ * a click at its place there would land on nothing.
+ */
 async function clickOn(page: Page, selector: string): Promise<void> {
-  const box = (await page.locator(selector).boundingBox())!;
+  const part = page.locator(selector);
+  await part.scrollIntoViewIfNeeded();
+  const box = (await part.boundingBox())!;
   if (selector === STAGE) await page.mouse.click(box.x + 12, box.y + 12);
   else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 }
@@ -104,7 +116,7 @@ test('Tab shows the ring on a button, a tab and a switch; a mouse click shows no
   for (const part of PARTS) {
     await openTab(page, part.tab);
     await clickOn(page, part.selector);
-    expect((await ring(page, part.selector)).outline, `${part.name}, clicked`).toBe('none');
+    expect(await ring(page, part.selector), `${part.name}, clicked`).toEqual({ focused: true, outline: 'none' });
     await openTab(page, part.tab);
     await tabTo(page, part.selector);
     expect(await ring(page, part.selector), `${part.name}, reached with Tab`).toEqual({ focused: true, outline: wanted });
@@ -151,7 +163,11 @@ for (const key of ['Enter', 'Escape'] as const) {
     const reader = await pixelReader(context);
     await dragSolution(page);
     await sheetShown(page, 'daily_done');
-    expect(await focusRing(page), 'the sheet that opened after the mouse drew the line').toMatchObject({ outline: 'none', focusVisible: false });
+    expect(await focusRing(page), 'the sheet that opened after the mouse drew the line').toEqual({
+      focus: SHEET_DEFAULT,
+      outline: 'none',
+      focusVisible: false,
+    });
     await page.keyboard.press(key);
     await noSheet(page);
     await settled(page);
@@ -167,7 +183,7 @@ test('a sheet that opens after a line drawn with the arrow keys shows the ring o
   for (const arrow of await arrowsAlong(page)) await page.keyboard.press(arrow);
   await sheetShown(page, 'daily_done');
   expect(await focusRing(page), 'the button the sheet gives the focus').toEqual({
-    focus: 'button action=primary autofocus=',
+    focus: SHEET_DEFAULT,
     outline: await fogRing(page),
     focusVisible: true,
   });

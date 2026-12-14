@@ -4,7 +4,7 @@ import type { SaveData } from '../../src/contracts/save';
 import { DEAD_PROXY } from './helpers/addresses';
 import { expect, test } from './helpers/fixtures';
 import type { SealedContext } from './helpers/fixtures';
-import { drag, gameUrl, openGame, openTab, passFirstNight, reload, save, settled } from './helpers/game';
+import { UNPINNED, drag, gameUrl, openGame, openTab, passFirstNight, pinnedNightWithoutGesture, reload, save, settled } from './helpers/game';
 import type { Point } from './helpers/game';
 
 /**
@@ -13,8 +13,9 @@ import type { Point } from './helpers/game';
  * lifts. So this browser holds audio back until a gesture, the fingers are real touch events sent
  * through the DevTools protocol, and the page under test is never evaluated before the touches
  * (Playwright's `evaluate`, and everything built on it, counts as a gesture): the tiles are found
- * on a scout page, an init script records from inside the page, Node timers do the waiting, and
- * the record is read with one `evaluate` at the very end.
+ * on a scout page, an init script records from inside the page, Node timers do the waiting, the
+ * pinned night is read through DevTools without a gesture, and the record is read with one
+ * `evaluate` at the very end.
  */
 test.use({ launchOptions: { args: ['--autoplay-policy=document-user-activation-required'], proxy: DEAD_PROXY } });
 
@@ -102,14 +103,28 @@ async function scoutFirstBoard(sealedContext: (options?: BrowserContextOptions) 
   return { points, data };
 }
 
-/** Opens the game and waits, without evaluating anything in the page, until the first board takes input. */
+/** Whether the page has had a user gesture, asked without giving it one. */
+async function hadGesture(cdp: CDPSession): Promise<unknown> {
+  const { result } = await cdp.send('Runtime.evaluate', { expression: 'navigator.userActivation.hasBeenActive', returnByValue: true, userGesture: false });
+  return result.value;
+}
+
+/**
+ * Opens the game and waits until the first board takes input, without a gesture: nothing is
+ * evaluated in the page with Playwright, and what is asked through the DevTools session is asked
+ * with `userGesture: false`. A game opened without a pinned night is stopped here (UNPINNED), as
+ * `ready` stops one, and the page is shown to be untouched still.
+ */
 async function openUntouched(page: Page): Promise<CDPSession> {
   const said = page.waitForEvent('console', { predicate: (message) => message.text() === 'e2e: ready' });
   await page.goto(gameUrl());
   await said;
+  const cdp = await page.context().newCDPSession(page);
+  if ((await pinnedNightWithoutGesture(cdp)) === null) throw new Error(UNPINNED);
+  expect(await hadGesture(cdp), 'a user gesture before the first touch').toBe(false);
   // The first frames of the board, at a leisurely pace: nothing below may race the game's start.
   await pause(500);
-  return page.context().newCDPSession(page);
+  return cdp;
 }
 
 /** One finger stroke through `points`, several samples per tile, kept down for a moment at the end. */

@@ -17,7 +17,8 @@ import { pinDefaultNight } from './game';
  *    answer them, `routeWebSocket` can); a test fails, with a message of their own, for one to a
  *    host it did not name. The routes do not see a WebSocket a worker opens: it is not recorded
  *    and fails no test. The dead proxy refuses it, so it never opens and nothing leaves
- *    (sealed.spec.ts shows both kinds).
+ *    (sealed.spec.ts shows both kinds, and that the proxy a worker's socket meets is the dead
+ *    one).
  *  - `problems`: every console error and uncaught error of every page of the context. A test
  *    fails if there was one it did not allow by pattern.
  *  - The night: every page of the context plays DEFAULT_NIGHT (helpers/game.ts) unless the test
