@@ -282,7 +282,9 @@ noticed within a moment of 00:00 UTC. A night that rolls over while a line is in
 be finished and counts for its own night; an untouched or finished board is replaced by the new
 night at once, with a short toast. An open sheet, or tonight's board while its celebration runs,
 holds the change back: the new night's board comes the moment the last sheet closes, however it is
-closed, and otherwise as soon as the celebration is over.
+closed, and otherwise as soon as the celebration is over. A celebration the player leaves by
+changing tabs is over only when they come back to Tonight, where the done-for-today sheet opens;
+the new night waits until then, and comes when that sheet is closed.
 A lesson belongs to no night: a new night that begins while one is on screen leaves it there with
 the same short toast, and the puzzle that follows it is the one of the night it then is.
 The night is read from the clock at the moment a daily is completed, so a puzzle finished just
@@ -672,10 +674,13 @@ would reach the result, and the column can hold it above the controls row, does 
 column over the counters after all. It never lies over the controls row.
 
 On the Island tab the toast rests at the top of the map, 6 px under the header as drawn, clear of
-the panel with the steps from house to house and of a house card with its buttons and close mark;
-the top of the map is open sea. On a phone on its side it rests in the right-hand column just under
-the header where it ends 6 px above the panel or the open card, and otherwise at the same top over
-the map alone, 8 px inside its edges. The streak popover, which the player opened to read, lies over
+the panel with the steps from house to house and of a house card with its buttons and close mark.
+On a tall phone the top of the map is open sea; on a small upright phone (320 x 568, and 360 x 640
+or 390 x 844 with large text) the toast lies over the lighthouse and the highest houses, the last
+of the chapter to be lit, which cannot be tapped under it until it leaves (a notice that stays:
+until it is answered or closed); the panel's steps still reach every lit house. On a phone on its
+side it rests in the right-hand column just under the header where it ends 6 px above the panel or
+the open card, and otherwise at the same top over the map alone, 8 px inside its edges. The streak popover, which the player opened to read, lies over
 the toast; it closes on any press outside it, the toast included, and the toast is whole again at
 once. Each place is measured after every draw that shows a toast and on every resize while one is
 shown (`src/ui/lib/notice.ts`).
