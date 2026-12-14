@@ -598,6 +598,13 @@ browser wakes the service worker around that time, late or sometimes not at all)
 elsewhere (a daily calendar entry file the player adds themselves), `none` where neither works
 (the feature is hidden). A native wrapper later provides `exact`. `notif_open` fires when the game
 is opened from a reminder.
+Where the browser has blocked notifications for the game (the capability is `best_effort` and the
+browser's notification permission is `denied`), the offer is not shown and does not count as made:
+the follow-up after **Done for today** goes on as if none were due, and the offer comes after a
+later daily puzzle, once notifications are no longer blocked. More keeps the switch, and its note
+says that notifications are blocked for the game in the browser's settings and that the switch can
+turn a reminder on once they are allowed there; switched on before that, it says the browser did not
+allow notifications and records nothing.
 Where the capability is `calendar`, accepting saves a daily entry into the player's own calendar
 and the game switches nothing on: `settings.reminders.enabled` is not changed, only the decision
 and the chosen time are kept. The entry repeats whether or not tonight's puzzle is lit and is
