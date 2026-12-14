@@ -21,7 +21,7 @@ export interface PackedLevel {
   /** The reference solution as moves from the keeper: a string of N, E, S, W. */
   sol: string;
   seed: number;
-  /** [tier index (0 gentle .. 4 expert), difficulty, casualWins, playouts, solutions, solutionsCapped 0|1, forcedSteps] */
+  /** [tier index (0 gentle .. 4 expert), difficulty, casualWins, playouts, solutions, solutionsCapped 0|1, forcedSteps, carefulWins, thumbWins] */
   grade: number[];
 }
 
@@ -61,7 +61,7 @@ export function packLevel(level: Level): PackedLevel {
     ...(level.fog.length > 0 ? { fog: level.fog.slice().sort((a, b) => a - b) } : {}),
     sol,
     seed: level.seed,
-    grade: [TIERS.indexOf(g.tier), g.difficulty, g.casualWins, g.playouts, g.solutions, g.solutionsCapped ? 1 : 0, g.forcedSteps],
+    grade: [TIERS.indexOf(g.tier), g.difficulty, g.casualWins, g.playouts, g.solutions, g.solutionsCapped ? 1 : 0, g.forcedSteps, g.carefulWins, g.thumbWins],
   };
 }
 
@@ -139,8 +139,8 @@ export function unpackLevel(packed: PackedLevel): Level {
   }
 
   if (!isCount(seed) || seed > 0xffffffff) fail(id, 'seed must be an unsigned 32-bit integer');
-  if (!Array.isArray(grade) || grade.length !== 7 || !grade.every(isCount)) fail(id, 'grade must be seven non-negative integers');
-  const [tierIndex, difficulty, casualWins, playouts, solutions, capped, forcedSteps] = grade as number[];
+  if (!Array.isArray(grade) || grade.length !== 9 || !grade.every(isCount)) fail(id, 'grade must be nine non-negative integers');
+  const [tierIndex, difficulty, casualWins, playouts, solutions, capped, forcedSteps, carefulWins, thumbWins] = grade as number[];
   const tier: DifficultyTier | undefined = TIERS[tierIndex!];
   if (tier === undefined) fail(id, 'grade tier out of range');
   if (capped !== 0 && capped !== 1) fail(id, 'grade solutionsCapped must be 0 or 1');
@@ -164,6 +164,8 @@ export function unpackLevel(packed: PackedLevel): Level {
       difficulty: difficulty!,
       casualWins: casualWins!,
       playouts: playouts!,
+      carefulWins: carefulWins!,
+      thumbWins: thumbWins!,
       solutions: solutions!,
       solutionsCapped: capped === 1,
       forcedSteps: forcedSteps!,

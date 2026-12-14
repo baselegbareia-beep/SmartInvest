@@ -28,7 +28,7 @@ const OLD_SECOND: Level = unpackLevel({
   rows: ['....', 'K~~.', 'o..o', '....'],
   sol: 'NEEESSSWNWSWN',
   seed: 9,
-  grade: [0, 12, 176, 200, 5, 0, 9],
+  grade: [0, 12, 176, 200, 5, 0, 9, 100, 100],
 });
 
 /** A hint that must not be asked for. */

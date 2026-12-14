@@ -978,10 +978,10 @@ describe('a line left over from an earlier night', () => {
 });
 
 describe('discoveries', () => {
-  // The night mirrors first appear: the daily puzzle is itself where a mechanic is met, so its
-  // notes come straight before it. (On a later night a player who has not met a mechanic is given
-  // a small island first: lessons.test.ts.)
-  const DEBUT = GAME.mechanicDebutNight.mirror;
+  // The night fog first appears, before mirrors: the daily puzzle is itself where a mechanic is
+  // met, so its notes come straight before it. (On a later night a player who has not met a
+  // mechanic is given a small island first: lessons.test.ts.)
+  const DEBUT = GAME.mechanicDebutNight.fog;
   const onDebut: Parameters<typeof createWorld>[0] = {
     nowMs: noonOf(DEBUT),
     prepare: (fakes) => (fakes.levels.dailies[DEBUT] = mirrorFogBoard(`daily-${DEBUT}`)),

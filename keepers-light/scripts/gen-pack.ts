@@ -9,7 +9,9 @@ import { solve } from '../src/core/solver';
 import type { Level } from '../src/core/types';
 
 /**
- * The workbench for src/data/first-nights.json, the 20 hand-checked boards.
+ * The workbench for src/data/first-nights.json, the 24 hand-checked boards: the four boards of the
+ * first night, the seventeen boards that open Night Watch, and the three peaks of its laps
+ * (levelSource.ts plays the Night Watch boards in the order PACK_ORDER).
  *
  * The boards are chosen and adjusted by hand; this script only searches, draws and verifies.
  *
@@ -28,7 +30,14 @@ import type { Level } from '../src/core/types';
  */
 
 const FILE = fileURLToPath(new URL('../src/data/first-nights.json', import.meta.url));
-const BOARDS = 20;
+/** The boards of the file, in order. */
+const IDS: readonly string[] = [
+  ...[1, 2, 3, 4].map((n) => `ftue-${n}`),
+  ...Array.from({ length: 17 }, (_, i) => `pack-${i + 4}`),
+  ...[1, 2, 3].map((n) => `peak-${n}`),
+];
+/** A grade that only fills the place: --regrade never reads the stored grade, so a board pasted in by hand may carry any. */
+const NO_GRADE = [0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 function option(name: string): string | undefined {
   const at = process.argv.indexOf(`--${name}`);
@@ -62,7 +71,7 @@ function draw(level: Level): string {
 
 function gradeLine(level: Level): string {
   const g = level.grade;
-  return `${g.tier}, casual wins ${g.casualWins}/${g.playouts}, ${g.solutions}${g.solutionsCapped ? '+' : ''} solutions, ${g.forcedSteps} forced steps, ${g.cells} tiles, ${level.lanterns.length} lanterns`;
+  return `${g.tier}, casual wins ${g.casualWins}/${g.playouts}, two-ahead ${g.carefulWins}/100, corners-first ${g.thumbWins}/100, ${g.solutions}${g.solutionsCapped ? '+' : ''} solutions, ${g.forcedSteps} forced steps, ${g.cells} tiles, ${level.lanterns.length} lanterns`;
 }
 
 function search(): void {
@@ -105,7 +114,7 @@ function list(): void {
 
 function regrade(): void {
   const boards = readPack().map((packed) => {
-    const level = unpackLevel(packed);
+    const level = unpackLevel({ ...packed, grade: NO_GRADE });
     return packLevel({ ...level, grade: gradeLevel(level) });
   });
   writePack(boards);
@@ -135,32 +144,42 @@ function canonicalSilhouette(level: Level): string {
   return variants.sort()[0]!;
 }
 
+/** Every walk from the keeper, followed to its end: whether each one covers the island, and the tiles the complete ones end on. */
+interface Walks {
+  /** True when every walk covers the island, whatever the player does: the board cannot be lost. */
+  allFinish: boolean;
+  /** The last tiles of the complete walks. */
+  ends: Set<number>;
+}
+
 /**
- * True when every walk from the keeper covers the island, whatever the player does: the board
- * cannot be lost. Counted exactly, by walking the whole tree of lines (a few hundred on a board of
- * first-night size); the casual walker's wins would only say that a careful player does not lose.
+ * Walks the whole tree of lines from the keeper (a few hundred on a board of first-night size):
+ * counted exactly, where the casual walker's wins would only say that a careful player does not lose.
  */
-function everyWalkFinishes(level: Level): boolean {
+function everyWalk(level: Level): Walks {
   const line = new Line(new Board(level));
-  const explore = (): boolean => {
-    if (line.isComplete()) return true;
+  const walks: Walks = { allFinish: true, ends: new Set() };
+  const explore = (): void => {
+    if (line.isComplete()) {
+      walks.ends.add(line.head);
+      return;
+    }
     const moves = line.legalMoves();
-    if (moves.length === 0) return false;
+    if (moves.length === 0) walks.allFinish = false;
     for (const to of moves) {
       line.push(to);
-      const finishes = explore();
+      explore();
       line.pop();
-      if (!finishes) return false;
     }
-    return true;
   };
-  return explore();
+  explore();
+  return walks;
 }
 
 function check(): void {
   const faults: string[] = [];
   const boards = readPack();
-  if (boards.length !== BOARDS) faults.push(`expected ${BOARDS} boards, found ${boards.length}`);
+  if (boards.length !== IDS.length) faults.push(`expected ${IDS.length} boards, found ${boards.length}`);
 
   const silhouettes = new Map<string, string>();
   boards.forEach((packed, i) => {
@@ -176,8 +195,8 @@ function check(): void {
       return;
     }
 
-    const wantedId = number <= 3 ? `ftue-${number}` : `pack-${number}`;
-    if (level.id !== wantedId) fault(`id should be ${wantedId}`);
+    const wantedId = IDS[i];
+    if (level.id !== wantedId) fault(`id should be ${wantedId ?? 'absent: there is no such board'}`);
     if (mechanicsOf(level).length > 0) fault('base rules only: no mirrors, bridges or fog');
     if (!isSolution(level, level.solution)) fault('the stored solution is not a legal complete line');
     const solved = solve(level);
@@ -189,20 +208,40 @@ function check(): void {
     if (number === 1) {
       if (level.w !== 3 || level.h !== 3 || g.cells !== 9) fault('must be the full 3x3 box');
       if (level.start !== 4) fault('the keeper must stand in the centre');
-      if (lanterns !== 1 || ![0, 2, 6, 8].includes(level.lanterns[0]!)) fault('must have one lantern, on a corner');
-      if (!everyWalkFinishes(level)) fault('must be impossible to lose: every walk from the keeper has to finish');
+      // The ghost walks the reference line: its first step lights the lantern, long before the win.
+      if (lanterns !== 1 || level.solution[1] !== level.lanterns[0]) fault('must have one lantern, on the first step of the reference line');
+      const walks = everyWalk(level);
+      if (!walks.allFinish) fault('must be impossible to lose: every walk from the keeper has to finish');
+      if (walks.ends.has(level.lanterns[0]!)) fault('no walk may end on the lantern: it lights on the way, never as the last tile');
     } else if (number === 2) {
       if (level.w !== 4 || level.h !== 4 || g.cells < 12) fault('must be 12 to 16 tiles in a 4x4 box');
       if (lanterns !== 2) fault('must have 2 lanterns');
       // It is shown with no button and no caption, before Undo has been taught (board 3 teaches it).
-      if (!everyWalkFinishes(level)) fault('must be impossible to lose: every walk from the keeper has to finish');
+      if (!everyWalk(level).allFinish) fault('must be impossible to lose: every walk from the keeper has to finish');
     } else if (number === 3) {
       if (level.w !== 4 || (level.h !== 4 && level.h !== 5)) fault('must sit in a 4x4 or 4x5 box');
       if (lanterns < 2 || lanterns > 3) fault('must have 2 or 3 lanterns');
       if (g.casualWins < 50 || g.casualWins > 110) fault('casual wins must be between 50 and 110');
+    } else if (number === 4) {
+      // The first real puzzle, played with the daily's controls: it can be lost (one solution is
+      // fine), wandering lights it now and then, and neither two moves of care nor the
+      // corners-first habit is enough on their own.
+      if (level.w * level.h !== 20 || Math.min(level.w, level.h) !== 4) fault('must sit in a 4x5 or 5x4 box');
+      if (lanterns !== 3) fault('must have 3 lanterns');
+      if (g.casualWins < 50 || g.casualWins > 120) fault('casual wins must be between 50 and 120 of 200');
+      if (g.carefulWins > 60) fault('the two-ahead player may win at most 60 of 100');
+      if (g.thumbWins > 50) fault('the corners-first player may win at most 50 of 100');
     } else {
       if (level.w < 4 || level.h < 4 || level.w > 5 || level.h > 5) fault('must sit in a 4x4 to 5x5 box');
       if (lanterns < 2 || lanterns > 4) fault('must have 2 to 4 lanterns');
+      if (level.id.startsWith('peak-')) {
+        // The fourth board of a Night Watch lap: a plan is needed, and there are few ways through.
+        if (g.carefulWins > 45) fault('a peak: the two-ahead player may win at most 45 of 100');
+        if (g.thumbWins > 30) fault('a peak: the corners-first player may win at most 30 of 100');
+        if (g.solutionsCapped || g.solutions > 3) fault('a peak: at most 3 solutions');
+      }
+    }
+    if (number >= 4) {
       const silhouette = canonicalSilhouette(level);
       const twin = silhouettes.get(silhouette);
       if (twin) fault(`same silhouette as ${twin}`);
@@ -214,7 +253,7 @@ function check(): void {
     for (const line of faults) console.error(`FAULT  ${line}`);
     process.exit(1);
   }
-  console.log(`${boards.length} boards verified: unpacked, solution legal, solved independently, grades match.`);
+  console.log(`${boards.length} boards verified: in order, unpacked, solution legal, solved independently, grades match, the rules of the first night and of the peaks hold, no silhouette twice.`);
 }
 
 if (process.argv.includes('--check')) check();

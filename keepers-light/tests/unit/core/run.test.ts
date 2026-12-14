@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import type { RunSnapshot } from '../../../src/contracts/save';
+import { unpackLevel, type PackedLevel } from '../../../src/core/codec';
+import type { DailiesFile } from '../../../src/core/dailiesFile';
+import { isSolution, Line, mechanicsOf } from '../../../src/core/rules';
 import { CLEAN_LINE_MAX_UNDOS_FOR_TWO_STARS, FORGIVEN_SLIPS, LevelRun, SLIP_GRACE_MS } from '../../../src/core/run';
+import type { Level } from '../../../src/core/types';
+import dailiesFile from '../../../src/data/dailies.json';
+import packFile from '../../../src/data/first-nights.json';
 import { drawn } from './helpers';
 
 //  K . .      cells 0 1 2
@@ -348,5 +355,119 @@ describe('LevelRun time, snapshots and review', () => {
     expect(LevelRun.finished(level, [0, 1, 4, 3, 2, 5]).line.path).toEqual(SOLUTION);
     expect(LevelRun.finished(level).line.path).toEqual(SOLUTION);
     expect(LevelRun.finished(level, null).complete).toBe(true);
+  });
+});
+
+/**
+ * A save keeps the line of a board in progress under the board's id (RunSnapshot.levelId). When a
+ * board is made again under the same id (the first night's boards and the stored nights were, in
+ * the first-impression round), the stored line was drawn on another board: it must come back as
+ * far as it is legal on the board of today, with nothing counted lost, and a lit board looked back
+ * at shows a line that is legal there.
+ */
+describe('LevelRun with a line saved on another board of the same id', () => {
+  //  before:  K . . .    now:  K . . ~      cells 0 1 2 3
+  //           . . . .          . . . .            4 5 6 7
+  const before = drawn(['K...', '....'], { sol: 'EEESWWW', id: 'daily-9' });
+  const now = drawn(['K..~', '....'], { sol: 'SENESE', id: 'daily-9' });
+  const saved: RunSnapshot = { levelId: 'daily-9', path: [0, 1, 2, 3, 7], undos: 1, hints: 0, attempts: 2, moves: 6, activeMs: 5000, slips: 1 };
+  const counted = (run: LevelRun): number[] => [run.moves, run.undos, run.hints, run.attempts, run.activeMs, run.slips];
+
+  /** The moves of `from`'s solution drawn again from the keeper of `to`; a step out of `to`'s box is -1. */
+  function sameMoves(from: Level, to: Level): number[] {
+    const out = [to.start];
+    let x = to.start % to.w;
+    let y = (to.start - x) / to.w;
+    for (let i = 1; i < from.solution.length; i++) {
+      const a = from.solution[i - 1]!;
+      const b = from.solution[i]!;
+      x += (b % from.w) - (a % from.w);
+      y += (b - (b % from.w)) / from.w - (a - (a % from.w)) / from.w;
+      out.push(x >= 0 && x < to.w && y >= 0 && y < to.h ? y * to.w + x : -1);
+    }
+    return out;
+  }
+
+  it('replays the saved line up to its first step that is not legal today, and keeps everything counted', () => {
+    expect(new LevelRun(before, saved).line.path).toEqual([0, 1, 2, 3, 7]);
+    const run = new LevelRun(now, saved);
+    expect(run.line.path).toEqual([0, 1, 2]);
+    expect(run.line.check(3)).toMatchObject({ ok: false, reason: 'sea' });
+    expect(counted(run)).toEqual([6, 1, 0, 2, 5000, 1]);
+    expect(run.complete).toBe(false);
+  });
+
+  it('plays on from there: a step back counts as an undo and the board can still be lit', () => {
+    const run = new LevelRun(now, saved);
+    expect(run.step(6).ok).toBe(true);
+    expect(run.rewindTo(1)).toHaveLength(3);
+    expect([run.undos, run.attempts]).toEqual([2, 3]);
+    runThrough(run, [4, 5, 1, 2, 6, 7]);
+    expect(run.complete).toBe(true);
+    expect(run.stars()).toBe(2);
+    expect(run.snapshot()).toMatchObject({ levelId: 'daily-9', path: [0, 4, 5, 1, 2, 6, 7], moves: 13 });
+  });
+
+  it('keeps only the keeper when the saved line starts elsewhere or leaves the board, and counts nothing new', () => {
+    for (const path of [[3, 2, 1, 0], [], [4, 0, 1], [0, -1, 1], [0, 99], [0, 0, 1], [0, 1.5, 2]]) {
+      const run = new LevelRun(now, { ...saved, path });
+      expect(run.line.path, `${path}`).toEqual([0]);
+      expect(counted(run), `${path}`).toEqual([6, 1, 0, 2, 5000, 1]);
+    }
+    expect(new LevelRun(now, { ...saved, path: [0, 4, 5, 9, 6] }).line.path).toEqual([0, 4, 5]);
+  });
+
+  it('a lit board looked back at shows the reference solution when the saved line is not a full line of today', () => {
+    const SOLVED_NOW = [0, 4, 5, 1, 2, 6, 7];
+    expect(isSolution(now, before.solution)).toBe(false);
+    for (const path of [before.solution, [0, 1, 2, 6, 5, 4, 7], [4, 5, 1, 2, 6, 7, 0], [0, 4, 5, 1, 2, 6, 99], [0, 4, 5, 1, 2, 6, 7, 3], [0, 4, 5, 1, 2, 6]]) {
+      const run = LevelRun.finished(now, path);
+      expect(run.line.path, `${path}`).toEqual(SOLVED_NOW);
+      expect(run.complete).toBe(true);
+    }
+    expect(LevelRun.finished(now, SOLVED_NOW).line.path).toEqual(SOLVED_NOW);
+  });
+
+  it('on every pair of shipped boards: the restored line is the longest legal start of the saved one, and finished() is a legal full line', () => {
+    const boards: Level[] = [
+      ...(packFile as { boards: PackedLevel[] }).boards.map(unpackLevel),
+      ...(dailiesFile as DailiesFile).nights.slice(0, 35).map(unpackLevel),
+    ];
+    expect(new Set(boards.flatMap((board) => mechanicsOf(board)))).toEqual(new Set(['fog', 'mirror', 'bridge']));
+    let cut = 0;
+    for (const drawnOn of boards) {
+      for (const today of boards) {
+        if (drawnOn === today) continue;
+        // The line as it was saved, and the same moves drawn from today's keeper (a remade board
+        // keeps its id, not its keeper): the second meets today's sea, mirrors, bridges and fog.
+        for (const savedPath of [drawnOn.solution, sameMoves(drawnOn, today)]) {
+          const name = `${drawnOn.id} on ${today.id}: ${savedPath.join(',')}`;
+          const run = new LevelRun(today, { ...saved, levelId: today.id, path: savedPath });
+          const path = run.line.path;
+          const line = new Line(run.board);
+          expect(path[0], name).toBe(today.start);
+          for (const cell of path.slice(1)) {
+            expect(line.check(cell).ok, name).toBe(true);
+            line.push(cell);
+          }
+          if (savedPath[0] === today.start) {
+            expect(path, name).toEqual(savedPath.slice(0, path.length));
+            if (path.length < savedPath.length) expect(line.check(savedPath[path.length]!).ok, name).toBe(false);
+          } else {
+            expect(path, name).toEqual([today.start]);
+          }
+          if (path.length > 1 && path.length < savedPath.length) cut++;
+          expect(counted(run), name).toEqual([6, 1, 0, 2, 5000, 1]);
+          // Complete only when the saved line starts with a full line of today's board.
+          expect(run.complete, name).toBe(isSolution(today, savedPath.slice(0, run.board.landCount)));
+
+          const looked = LevelRun.finished(today, savedPath);
+          expect(looked.line.path, name).toEqual(isSolution(today, savedPath) ? savedPath : today.solution);
+          expect(looked.complete, name).toBe(true);
+        }
+      }
+    }
+    // Most pairs reach the case that matters: a saved line cut short after some legal steps.
+    expect(cut).toBeGreaterThan(boards.length * (boards.length - 1) * 0.5);
   });
 });

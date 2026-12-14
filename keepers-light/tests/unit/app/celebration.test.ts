@@ -26,8 +26,8 @@ describe('each board is celebrated as its mode asks', () => {
         fakes.levels.dailies[TONIGHT] = threeBoard(`daily-${TONIGHT}`);
       },
     });
-    expect(world.view.loaded()).toEqual([`daily-${GAME.mechanicDebutNight.mirror}`]);
-    expect(world.state().header.subtitle).toBe('A small island first · Mirrors');
+    expect(world.view.loaded()).toEqual([`daily-${GAME.mechanicDebutNight.fog}`]);
+    expect(world.state().header.subtitle).toBe('A small island first · Fog');
     expect(world.view.celebrations()).toEqual(['brief']);
   });
 

@@ -58,7 +58,7 @@ describe('hintStays: what a change of the line does to the hint on show', () => 
   });
 
   it("follows a real hint down a real line: the reviewer's line on the board that used to be the second", () => {
-    const level = unpackLevel({ id: 'old-2', w: 4, h: 4, rows: ['....', 'K~~.', 'o..o', '....'], sol: 'NEEESSSWNWSWN', seed: 9, grade: [0, 12, 176, 200, 5, 0, 9] });
+    const level = unpackLevel({ id: 'old-2', w: 4, h: 4, rows: ['....', 'K~~.', 'o..o', '....'], sol: 'NEEESSSWNWSWN', seed: 9, grade: [0, 12, 176, 200, 5, 0, 9, 100, 100] });
     const run = runOf(level, [4, 8, 9, 10, 11, 15]);
     const hint = computeHint(run, 3);
     expect(hint).toMatchObject({ kind: 'step_back', keepLength: 2 });
@@ -111,7 +111,7 @@ describe('carriedHint: the mark a board opens with when the same run comes back 
   });
 
   it("follows a real line: after an Undo short of the mark it comes back unchanged (the layer draws the shorter tail), after one onto the mark it does not", () => {
-    const level = unpackLevel({ id: 'old-2', w: 4, h: 4, rows: ['....', 'K~~.', 'o..o', '....'], sol: 'NEEESSSWNWSWN', seed: 9, grade: [0, 12, 176, 200, 5, 0, 9] });
+    const level = unpackLevel({ id: 'old-2', w: 4, h: 4, rows: ['....', 'K~~.', 'o..o', '....'], sol: 'NEEESSSWNWSWN', seed: 9, grade: [0, 12, 176, 200, 5, 0, 9, 100, 100] });
     const run = runOf(level, [4, 8, 9, 10, 11, 15]);
     const hint = computeHint(run, 3);
     expect(hint).toMatchObject({ kind: 'step_back', keepLength: 2 });

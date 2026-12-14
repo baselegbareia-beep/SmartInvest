@@ -3,14 +3,14 @@ import type { Mechanic } from '../../../src/config/game';
 import type { WatchKey } from '../../../src/contracts/levels';
 import { packLevel } from '../../../src/core/codec';
 import { gradeLevel, PLAYOUTS, tierOf, TIERS } from '../../../src/core/difficulty';
-import { generateCandidate, generateLevel, generateLevelSteps, mechanicMatters, withoutMechanic } from '../../../src/core/generator';
+import { generateCandidate, generateLevel, generateLevelSteps, mechanicMatters, mechanicMet, withoutMechanic } from '../../../src/core/generator';
 import { dailyRecipe, dailySeed, landTarget, MAX_CASUAL_WINS, mechanicsFromMask, watchRecipe, watchSeed, type Recipe } from '../../../src/core/recipes';
 import { axisOf, isSolution, mechanicsOf, mirrorFor } from '../../../src/core/rules';
 import { solve } from '../../../src/core/solver';
 import type { Dir, Level } from '../../../src/core/types';
 import { generateWatchLevel } from '../../../src/core/watchBoard';
 import { cpuMs } from '../cpuTime';
-import { fingerprint } from './helpers';
+import { drawn, fingerprint } from './helpers';
 
 interface Made {
   label: string;
@@ -26,8 +26,8 @@ function timed(label: string, recipe: Recipe, seed: number): Made {
   return { label, recipe, level, ms: cpuMs() - t0 };
 }
 
-/** Night Watch indexes that cover both 5x5 laps, a 5x6 lap and a 6x6 lap, every position of the saw. */
-const WATCH_INDEXES = [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 42, 43, 44, 45, 46];
+/** Generated Night Watch indexes (the pack holds 0 to 19) that cover both 5x5 laps, a 5x6 lap and a 6x6 lap, every position of the saw. */
+const WATCH_INDEXES = [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 45, 46, 47, 48, 49];
 
 const made: Made[] = [];
 
@@ -197,10 +197,20 @@ describe('generated boards', () => {
     expect(corridors).toEqual([]);
   });
 
-  it('strict recipes (the debut nights) get exactly what they ask for, and the new mechanic matters', () => {
+  it('none is flat: every board keeps the caps of its recipe on the two-ahead and the corners-first player, and the corners-first habit lights none 95 times in 100', () => {
+    const flat = made
+      .filter(({ recipe, level }) => (recipe.maxCareful !== undefined && level.grade.carefulWins > recipe.maxCareful) || (recipe.maxThumb !== undefined && level.grade.thumbWins > recipe.maxThumb))
+      .map(({ label, level }) => `${label}: careful ${level.grade.carefulWins}, thumb ${level.grade.thumbWins}`);
+    expect(flat).toEqual([]);
+    for (const { recipe, level, label } of made) if (recipe.maxThumb !== undefined) expect(level.grade.thumbWins, label).toBeLessThan(95);
+    // Every daily and every saw board but the rest has a cap on the corners-first player.
+    expect(made.filter(({ recipe }) => recipe.maxThumb !== undefined).length).toBeGreaterThan(made.length / 2);
+  });
+
+  it('strict recipes (the debut nights) get exactly what they ask for, and the new mechanic matters and is met by the line', () => {
     const debuts: [number, Mechanic][] = [
-      [8, 'mirror'],
-      [15, 'fog'],
+      [8, 'fog'],
+      [15, 'mirror'],
       [22, 'bridge'],
     ];
     for (const [night, mechanic] of debuts) {
@@ -210,17 +220,19 @@ describe('generated boards', () => {
       expect(level.lanterns.length).toBe(recipe.lanterns);
       expect(mechanicsOf(level)).toEqual([mechanic]);
       expect(mechanicMatters(level, mechanic)).toBe(true);
+      expect(mechanicMet(level, mechanic)).toBe(true);
       expect(['gentle', 'easy']).toContain(level.grade.tier);
     }
   });
 
   /**
    * The product budget for 6x6 recipes is 60 ms at the median and 400 ms at the 95th percentile.
-   * Generation now takes about a sixth of that, so a generator three times slower would still
-   * pass those numbers. The test holds it to about twice the CPU time it takes today (about 9 ms
-   * and 55 ms here): a real slowdown fails it while the product budget is still far off.
+   * Generation takes about a quarter of that at the median and a sixth at the 95th percentile
+   * (about 16 ms and 64 ms here, with the two look-ahead players beside the walker), so a
+   * generator twice as slow would still pass those numbers. The test holds it to about twice the
+   * CPU time it takes today: a real slowdown fails it while the product budget is still far off.
    */
-  it('stay inside the time budget: 6x6 recipes under 20 ms of CPU time at the median and 120 ms at the 95th percentile', () => {
+  it('stay inside the time budget: 6x6 recipes under 35 ms of CPU time at the median and 130 ms at the 95th percentile', () => {
     const times = made
       .filter(({ recipe }) => recipe.w === 6 && recipe.h === 6)
       .map(({ ms }) => ms)
@@ -232,8 +244,8 @@ describe('generated boards', () => {
         `all ${all.length} boards: median ${at(all, 0.5).toFixed(1)} ms, p95 ${at(all, 0.95).toFixed(1)} ms, slowest ${all[all.length - 1]!.toFixed(1)} ms`,
     );
     expect(times.length).toBeGreaterThanOrEqual(80);
-    expect(at(times, 0.5)).toBeLessThan(20);
-    expect(at(times, 0.95)).toBeLessThan(120);
+    expect(at(times, 0.5)).toBeLessThan(35);
+    expect(at(times, 0.95)).toBeLessThan(130);
   });
 });
 
@@ -260,7 +272,7 @@ describe('determinism', () => {
   });
 
   it('does not depend on what was generated before', () => {
-    const picks = ['daily-7', 'daily-98', 'watch-7-saw-46', 'daily-21'].map((label) => made.find((board) => board.label === label)!);
+    const picks = ['daily-7', 'daily-98', 'watch-7-saw-48', 'daily-21'].map((label) => made.find((board) => board.label === label)!);
     for (const { label, recipe, level } of [...picks].reverse()) expect(generateLevel(recipe, level.seed, label), label).toEqual(level);
   });
 
@@ -283,7 +295,7 @@ describe('determinism', () => {
    */
   it('is pinned: daily nights', () => {
     expect(JSON.stringify(packLevel(generateLevel(dailyRecipe(1), dailySeed(1), 'daily-1')))).toBe(
-      '{"id":"daily-1","w":4,"h":5,"rows":[".o.~","....","....","o.o.","~~~K"],"sol":"NNNWNWWSESESWWN","seed":3809687646,"grade":[1,47,105,200,21,0,9]}',
+      '{"id":"daily-1","w":4,"h":5,"rows":["~~~.","..~o",".o..","...K",".o.."],"sol":"SWWWNNNESSENENN","seed":3809687646,"grade":[1,55,89,200,2,0,9,72,68]}',
     );
     for (const [night, pin] of Object.entries(PINNED_DAILIES)) {
       const n = Number(night);
@@ -300,33 +312,33 @@ describe('determinism', () => {
 });
 
 const PINNED_DAILIES: Record<number, number> = {
-  1: 586922843,
-  2: 3276333731,
-  5: 2184983474,
-  8: 3221548627,
-  15: 4073673257,
-  22: 2477310191,
-  35: 4080309346,
-  77: 1620807303,
-  140: 108154808,
-  386: 1236393923,
-  399: 3769046877,
-  400: 2410206980,
-  401: 1342535762,
-  1000: 998709231,
-  36525: 2190312910,
+  1: 493102378,
+  2: 965943310,
+  5: 1391711976,
+  8: 355048093,
+  15: 2868248559,
+  22: 235900601,
+  35: 2212473949,
+  77: 3169524684,
+  140: 4133009310,
+  386: 1325739068,
+  399: 3520837613,
+  400: 714715837,
+  401: 3390066385,
+  1000: 3301630844,
+  36525: 2353622133,
 };
 
 const PINNED_WATCH: [WatchKey, number][] = [
-  [{ seedBase: 1, index: 17, mechanics: [], curve: 'saw' }, 2436430728],
-  [{ seedBase: 0xcafef00d, index: 19, mechanics: ['mirror', 'fog', 'bridge'], curve: 'saw' }, 634437924],
-  [{ seedBase: 20261207, index: 20, mechanics: [], curve: 'saw' }, 930518239],
-  [{ seedBase: 20261207, index: 35, mechanics: ['fog'], curve: 'saw' }, 1263623499],
-  [{ seedBase: 0xcafef00d, index: 41, mechanics: ['mirror', 'bridge'], curve: 'saw' }, 451338402],
-  [{ seedBase: 0xcafef00d, index: 45, mechanics: ['mirror', 'fog', 'bridge'], curve: 'saw' }, 1021582426],
-  [{ seedBase: 20261207, index: 30, mechanics: ['fog'], curve: 'linear' }, 3652392645],
-  [{ seedBase: 0xffffffff, index: 1000, mechanics: ['mirror', 'fog', 'bridge'], curve: 'linear' }, 2023046933],
-  [{ seedBase: 7, index: 123456, mechanics: ['bridge'], curve: 'saw' }, 2102812687],
+  [{ seedBase: 1, index: 21, mechanics: [], curve: 'saw' }, 3051461152],
+  [{ seedBase: 0xcafef00d, index: 23, mechanics: ['mirror', 'fog', 'bridge'], curve: 'saw' }, 68782607],
+  [{ seedBase: 20261207, index: 20, mechanics: [], curve: 'saw' }, 4261712442],
+  [{ seedBase: 20261207, index: 35, mechanics: ['fog'], curve: 'saw' }, 1839111568],
+  [{ seedBase: 0xcafef00d, index: 41, mechanics: ['mirror', 'bridge'], curve: 'saw' }, 3397414627],
+  [{ seedBase: 0xcafef00d, index: 45, mechanics: ['mirror', 'fog', 'bridge'], curve: 'saw' }, 2855106895],
+  [{ seedBase: 20261207, index: 30, mechanics: ['fog'], curve: 'linear' }, 119825440],
+  [{ seedBase: 0xffffffff, index: 1000, mechanics: ['mirror', 'fog', 'bridge'], curve: 'linear' }, 3111088739],
+  [{ seedBase: 7, index: 123456, mechanics: ['bridge'], curve: 'saw' }, 4190399155],
 ];
 
 describe('when a recipe cannot be met', () => {
@@ -382,6 +394,8 @@ interface Judged {
   broken: number;
   /** 1 when the walker wins more often than the recipe's maxWins. */
   corridor: number;
+  /** 1 when the two-ahead player wins more often than the recipe's maxCareful, or the corners-first player more often than its maxThumb. */
+  flat: number;
   /** Steps from the board's tier to the nearest wanted tier. */
   miss: number;
   /** Position of the tier among the wanted tiers; their number when it is not one of them. */
@@ -397,12 +411,14 @@ function judgedAttempt(recipe: Recipe, seed: number, attempt: number, id: string
   const tier = TIERS.indexOf(level.grade.tier);
   const miss = Math.min(...recipe.tiers.map((want) => Math.abs(TIERS.indexOf(want) - tier)));
   const idle = mechanicsOf(level).filter((mechanic) => !mechanicMatters(level, mechanic)).length;
+  const unmet = mechanicsOf(level).filter((mechanic) => !mechanicMet(level, mechanic)).length;
   const exact =
     level.lanterns.length === recipe.lanterns && level.mirrors.length === recipe.mirrors && level.bridges.length === recipe.bridges && level.fog.length === recipe.fog;
   return {
     level,
-    broken: recipe.strict && (!exact || idle > 0) ? 1 : 0,
+    broken: recipe.strict && (!exact || idle > 0 || unmet > 0) ? 1 : 0,
     corridor: recipe.maxWins !== undefined && level.grade.casualWins > recipe.maxWins ? 1 : 0,
+    flat: (recipe.maxCareful !== undefined && level.grade.carefulWins > recipe.maxCareful) || (recipe.maxThumb !== undefined && level.grade.thumbWins > recipe.maxThumb) ? 1 : 0,
     miss,
     rank: miss === 0 ? recipe.tiers.indexOf(level.grade.tier) : recipe.tiers.length,
     idle,
@@ -419,9 +435,9 @@ function judgedAttempts(recipe: Recipe, seed: number, id: string): Judged[] {
   return judged;
 }
 
-/** The documented order when attempts run out: strict recipe met, not a corridor, tier distance, tier preference, idle mechanics, earlier attempt. */
+/** The documented order when attempts run out: strict recipe met, not a corridor, not flat, tier distance, tier preference, idle mechanics, earlier attempt. */
 function bestOf(judged: readonly Judged[]): Judged {
-  const key = (j: Judged): number[] => [j.broken, j.corridor, j.miss, j.rank, j.idle];
+  const key = (j: Judged): number[] => [j.broken, j.corridor, j.flat, j.miss, j.rank, j.idle];
   return judged.reduce((best, next) => {
     const a = key(next);
     const b = key(best);
@@ -432,17 +448,17 @@ function bestOf(judged: readonly Judged[]): Judged {
 
 /**
  * generateLevel written again from its documentation and the public pieces alone: every attempt is
- * graded in full (generateCandidate runs all 200 playouts and counts the solutions), the best is
- * kept in the documented order, and it is returned once its tier is allowed.
+ * graded in full (generateCandidate runs all three players to the end and counts the solutions),
+ * the best is kept in the documented order, and it is returned once its tier is allowed.
  */
 function aimedByTheBook(recipe: Recipe, seed: number, id: string): Level | null {
   const perTier = recipe.tierPatience ?? 2;
-  const key = (j: Judged): number[] => [j.broken, j.corridor, j.miss, j.rank, j.idle];
+  const key = (j: Judged): number[] => [j.broken, j.corridor, j.flat, j.miss, j.rank, j.idle];
   let best: Judged | null = null;
   for (let attempt = 0; attempt < recipe.attempts; attempt++) {
     const next = judgedAttempt(recipe, seed, attempt, id);
     if (next !== null && (best === null || bestOf([best, next]) === next)) best = next;
-    if (best !== null && key(best).slice(0, 3).every((value) => value === 0)) {
+    if (best !== null && key(best).slice(0, 4).every((value) => value === 0)) {
       const allowed = 1 + Math.floor((attempt + 1) / perTier);
       if (best.rank < allowed && (best.idle === 0 || attempt + 1 >= Math.ceil(recipe.attempts / 2))) return best.level;
     }
@@ -503,7 +519,7 @@ describe('holding a tier out (Recipe.tierPatience) and the walker cut short', ()
     expect(medium).toBeGreaterThan(SEEDS.length / 4);
   });
 
-  it('cutting the walker short saves work: a third of the pieces of a peak, a tenth of an easy board in a large box', () => {
+  it('cutting the walker short saves work: about a quarter of the pieces of a peak, some of an easy board in a large box', () => {
     const piecesOf = (recipe: Recipe): number => {
       let pieces = 0;
       for (const seed of SEEDS) {
@@ -513,20 +529,39 @@ describe('holding a tier out (Recipe.tierPatience) and the walker cut short', ()
       }
       return pieces;
     };
-    // Measured for these sixty seeds: 8,770 pieces; 13,249 when every attempt runs all 200 playouts.
-    // The saving is the walker stopping one win past the hard tier.
-    expect(piecesOf(held)).toBeLessThan(10_000);
-    // Measured: 10,684 pieces; 11,751 when the walker only stops for too many wins. Most rejects of
+    // Measured for these sixty seeds: 14,650 pieces; 19,129 when every attempt runs all 200 playouts.
+    // The saving is the walker stopping one win past the hard tier. (A hundred pieces of each board
+    // are the two look-ahead players run once to the end for its grade: these recipes have no caps.)
+    expect(piecesOf(held)).toBeLessThan(16_000);
+    // Measured: 16,564 pieces; 17,631 when the walker only stops for too many wins. Most rejects of
     // an easy recipe win too seldom, and that is certain only once 141 playouts are lost.
     const snug: Recipe = { w: 6, h: 6, coverage: 70, lanterns: 4, mirrors: 0, bridges: 0, fog: 0, tiers: ['easy', 'gentle'], attempts: 64, maxWins: MAX_CASUAL_WINS };
-    expect(piecesOf(snug)).toBeLessThan(11_200);
+    expect(piecesOf(snug)).toBeLessThan(17_000);
   });
 
-  it('cutting the walker short changes no board: every kind of recipe gives what grading every attempt in full gives', () => {
+  it('the look-ahead players run only on an attempt that could still replace the best board, and only as far as the caps', () => {
+    const piecesOf = (makes: (i: number) => Generator<void, Level, void>, from: number, to: number): number => {
+      let pieces = 0;
+      for (let i = from; i <= to; i++) {
+        const steps = makes(i);
+        do pieces++;
+        while (!steps.next().done);
+      }
+      return pieces;
+    };
+    // Measured: 25,798 pieces for these four weeks of dailies and 17,766 for these twenty saw
+    // boards; 42,245 and 26,576 when the players look at every attempt the walker finished;
+    // 26,494 and 18,270 when they always play their hundred playouts to the end.
+    expect(piecesOf((night) => generateLevelSteps(dailyRecipe(night), dailySeed(night), 'd'), 29, 56)).toBeLessThan(26_200);
+    const key = (index: number): WatchKey => ({ seedBase: 77, index, mechanics: mechanicsFromMask(index % 8), curve: 'saw' });
+    expect(piecesOf((index) => generateLevelSteps(watchRecipe(key(index)), watchSeed(key(index)), 'w'), 20, 39)).toBeLessThan(18_000);
+  });
+
+  it('cutting the players short changes no board: every kind of recipe gives what grading every attempt in full gives', () => {
     const cases: [string, Recipe, number][] = [];
     for (const night of [1, 4, 7, 8, 15, 22, 33, 34, 35, 61, 97, 412]) cases.push([`daily-${night}`, dailyRecipe(night), dailySeed(night)]);
     for (let i = 0; i < 40; i++) {
-      const key: WatchKey = { seedBase: 0xa11ce000 + i * 7919, index: 17 + ((i * 7) % 50), mechanics: mechanicsFromMask(i % 8), curve: i % 4 === 3 ? 'linear' : 'saw' };
+      const key: WatchKey = { seedBase: 0xa11ce000 + i * 7919, index: 20 + ((i * 7) % 50), mechanics: mechanicsFromMask(i % 8), curve: i % 4 === 3 ? 'linear' : 'saw' };
       cases.push([`watch-${i}`, watchRecipe(key), watchSeed(key)]);
     }
     for (const seed of SEEDS.slice(0, 12)) cases.push([`held-${seed}`, held, seed]);
@@ -635,6 +670,76 @@ describe('the cap on the walker (Recipe.maxWins)', () => {
   });
 });
 
+describe('the caps on the look-ahead players (Recipe.maxCareful, Recipe.maxThumb)', () => {
+  /**
+   * A small easy island, base rules: about one seed in three has only boards that two moves of
+   * care or the corners-first habit walk through, and on half of the others the first attempt is
+   * such a board.
+   */
+  const open: Recipe = { w: 4, h: 5, coverage: 80, lanterns: 3, mirrors: 0, bridges: 0, fog: 0, tiers: ['easy', 'gentle'], attempts: 6, maxWins: MAX_CASUAL_WINS };
+  const capped: Recipe = { ...open, maxCareful: 90, maxThumb: 85 };
+  const SEEDS = Array.from({ length: 60 }, (_, i) => i + 1);
+
+  it('a flat board is returned only when no attempt gave a board under the caps that is not a corridor, and it is weighed before the tier', () => {
+    let passedOver = 0;
+    let preferredToWantedTier = 0;
+    let lastResort = 0;
+    for (const seed of SEEDS) {
+      const judged = judgedAttempts(capped, seed, 'capped');
+      const level = generateLevel(capped, seed, 'capped');
+      expect(level, `seed ${seed}`).toEqual(aimedByTheBook(capped, seed, 'capped'));
+      const playable = judged.filter((j) => j.corridor === 0 && j.flat === 0);
+      const flat = level.grade.carefulWins > capped.maxCareful! || level.grade.thumbWins > capped.maxThumb!;
+      if (playable.length > 0) {
+        expect(flat, `seed ${seed}`).toBe(false);
+        expect(playable.map((j) => j.level), `seed ${seed}`).toContainEqual(level);
+        if (judged[0]!.flat === 1) passedOver++;
+        // A flat board of a wanted tier loses to a board under the caps in a tier nobody asked for.
+        if (!capped.tiers.includes(level.grade.tier) && judged.some((j) => j.flat === 1 && j.corridor === 0 && j.miss === 0)) preferredToWantedTier++;
+      } else {
+        expect(level, `seed ${seed}`).toEqual(bestOf(judged).level);
+        lastResort++;
+      }
+    }
+    expect(passedOver).toBeGreaterThanOrEqual(10);
+    expect(preferredToWantedTier).toBeGreaterThanOrEqual(3);
+    expect(lastResort).toBeGreaterThanOrEqual(5);
+  });
+
+  it('are inclusive: a board the player wins exactly as often as the cap allows is not flat, one win fewer allowed and it is', () => {
+    let checked = 0;
+    let moved = 0;
+    for (const seed of SEEDS) {
+      const first = judgedAttempts(open, seed, 'edge')[0]!;
+      if (first.corridor === 1 || first.miss !== 0 || first.rank !== 0 || first.level.grade.carefulWins === 0 || first.level.grade.thumbWins === 0) continue;
+      const { carefulWins, thumbWins } = first.level.grade;
+      // At the caps the first board is taken at once, as with no caps at all.
+      expect(generateLevel({ ...open, maxCareful: carefulWins, maxThumb: thumbWins }, seed, 'edge'), `seed ${seed}`).toEqual(first.level);
+      for (const tight of [{ ...open, maxCareful: carefulWins - 1 }, { ...open, maxThumb: thumbWins - 1 }]) {
+        // One win fewer allowed: the first board is flat, so it is only kept when nothing better turns up.
+        const judged = judgedAttempts(tight, seed, 'edge');
+        expect(judged[0]!.flat, `seed ${seed}`).toBe(1);
+        const level = generateLevel(tight, seed, 'edge');
+        if (judged.some((j) => j.flat === 0 && j.corridor === 0)) {
+          expect(level, `seed ${seed}`).not.toEqual(first.level);
+          moved++;
+        } else expect(level, `seed ${seed}`).toEqual(bestOf(judged).level);
+      }
+      checked++;
+    }
+    expect(checked).toBeGreaterThanOrEqual(5);
+    expect(moved).toBeGreaterThanOrEqual(5);
+  });
+
+  it('a recipe without caps never asks the look-ahead players before choosing: the board is the one the walker and the tier choose', () => {
+    for (const seed of SEEDS.slice(0, 20)) {
+      const judged = judgedAttempts(open, seed, 'open');
+      expect(judged.every((j) => j.flat === 0)).toBe(true);
+      expect(generateLevel(open, seed, 'open'), `seed ${seed}`).toEqual(aimedByTheBook(open, seed, 'open'));
+    }
+  });
+});
+
 describe('recipes with a fixed silhouette', () => {
   it('keep the silhouette and decorate it', () => {
     const shape = ['.....', '..~..', '..~..', '.....', '~....'];
@@ -646,6 +751,56 @@ describe('recipes with a fixed silhouette', () => {
     const candidate = generateCandidate(recipe, 11, 0, 'pond');
     expect(candidate).not.toBeNull();
     expect(candidate!.land).toEqual(level.land);
+  });
+});
+
+describe('whether the line meets a mechanic (mechanicMet)', () => {
+  // Night 15 as an earlier generator made it: both mirrors matter, yet each turns the line where
+  // every other way on is covered already, so the reference line never sees a mirror at work.
+  const passedOver = drawn(['~o.~', '.K.o', '././', 'o...', '....'], { sol: 'WSSSEEENWWNEENWNW' });
+  // Night 15 as it is made now: the first mirror turns the line north at its third tile, away from
+  // the free tiles straight ahead and below.
+  const madeNow = drawn(['~~o.', 'K./.', '....', '..\\o', '.o..'], { sol: 'EENESSWWWSSENESEN' });
+
+  it('a mirror that matters may still sit only where the line has no other way on: it is not met', () => {
+    expect(isSolution(passedOver, passedOver.solution)).toBe(true);
+    expect(mechanicMatters(passedOver, 'mirror')).toBe(true);
+    expect(mechanicMet(passedOver, 'mirror')).toBe(false);
+    expect(isSolution(madeNow, madeNow.solution)).toBe(true);
+    expect(mechanicMatters(madeNow, 'mirror')).toBe(true);
+    expect(mechanicMet(madeNow, 'mirror')).toBe(true);
+    expect(dailyRecipe(15).strict).toBe(true);
+    expect(packLevel(generateLevel(dailyRecipe(15), dailySeed(15), 'daily-15')).rows).toEqual(['~~o.', 'K./.', '....', '..\\o', '.o..']);
+  });
+
+  it('fog is met where it refuses a tile beside the line, not where a lantern has cleared it first', () => {
+    const refuses = drawn(['K.o', '...'], { fog: [4], sol: 'EESWW' });
+    expect(isSolution(refuses, refuses.solution)).toBe(true);
+    expect(mechanicMet(refuses, 'fog')).toBe(true);
+    const cleared = drawn(['Ko.', '...'], { fog: [2], sol: 'EESWW' });
+    expect(isSolution(cleared, cleared.solution)).toBe(true);
+    expect(mechanicMet(cleared, 'fog')).toBe(false);
+  });
+
+  it('a bridge is met where it holds the line straight past a free tile, or turns away a line from its side', () => {
+    const straightOn = drawn(['K=.', '...'], { sol: 'EESWW' });
+    const fromTheSide = drawn(['.K.', '.=.'], { sol: 'WSEEN' });
+    const neither = drawn(['K=.', '~~.'], { sol: 'EES' });
+    for (const level of [straightOn, fromTheSide, neither]) expect(isSolution(level, level.solution)).toBe(true);
+    expect(mechanicMet(straightOn, 'bridge')).toBe(true);
+    expect(mechanicMet(fromTheSide, 'bridge')).toBe(true);
+    expect(mechanicMet(neither, 'bridge')).toBe(false);
+  });
+
+  it('only the mechanic\'s own rule counts: sea, covered tiles and the other mechanics do not', () => {
+    // The bridge turns a free tile away, and that meets neither mirrors nor fog.
+    const bridged = drawn(['K=.', '...'], { sol: 'EESWW' });
+    expect(mechanicMet(bridged, 'mirror')).toBe(false);
+    expect(mechanicMet(bridged, 'fog')).toBe(false);
+    // A mirror with only sea, the edge and covered tiles beside it, as each mirror passed over above.
+    const cornered = drawn(['K\\', '~.'], { sol: 'ES' });
+    expect(isSolution(cornered, cornered.solution)).toBe(true);
+    expect(mechanicMet(cornered, 'mirror')).toBe(false);
   });
 });
 

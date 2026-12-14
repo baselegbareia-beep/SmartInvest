@@ -22,8 +22,11 @@ export const GAME = {
   /** The season bar starts this full (endowed progress), then fills with each lit house. */
   seasonBarHeadStart: 0.1,
 
-  /** First daily night (1-based) on which each mechanic may appear. One new mechanic a week. */
-  mechanicDebutNight: { mirror: 8, fog: 15, bridge: 22 } as Record<Mechanic, number>,
+  /**
+   * First daily night (1-based) on which each mechanic may appear, each a Monday. One new mechanic
+   * a week, fog first: it is the one where lanterns matter (light first, then walk).
+   */
+  mechanicDebutNight: { fog: 8, mirror: 15, bridge: 22 } as Record<Mechanic, number>,
 
   /** Bump when generator output changes for the same seed. Part of every challenge code. */
   generatorVersion: 1,

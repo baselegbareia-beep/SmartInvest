@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WatchKey } from '../../../src/contracts/levels';
 import { unpackLevel, type PackedLevel } from '../../../src/core/codec';
 import type { DailiesFile } from '../../../src/core/dailiesFile';
-import { casualWins, casualWinsSteps, gradeFromWins, gradeFromWinsSteps, gradeLevel, PLAYOUTS } from '../../../src/core/difficulty';
+import { carefulWins, carefulWinsSteps, casualWins, casualWinsSteps, gradeFromWins, gradeFromWinsSteps, gradeLevel, LOOKAHEAD_PLAYOUTS, PLAYOUTS, thumbWins, thumbWinsSteps } from '../../../src/core/difficulty';
 import { generateLevel, generateLevelSteps } from '../../../src/core/generator';
 import { dailyRecipe, dailySeed, mechanicsFromMask, type Recipe } from '../../../src/core/recipes';
 import { solve, solveSteps, type SolveOptions, type SolveResult } from '../../../src/core/solver';
@@ -62,7 +62,7 @@ function inTurn<T>(works: Steps<T>[]): T[] {
   return results as T[];
 }
 
-const watchKey = (i: number): WatchKey => ({ seedBase: 0x7e57ab1e + i * 7919, index: 17 + ((i * 5) % 40), mechanics: mechanicsFromMask(i % 8), curve: i % 3 === 0 ? 'linear' : 'saw' });
+const watchKey = (i: number): WatchKey => ({ seedBase: 0x7e57ab1e + i * 7919, index: 20 + ((i * 5) % 40), mechanics: mechanicsFromMask(i % 8), curve: i % 3 === 0 ? 'linear' : 'saw' });
 
 describe('finish', () => {
   it('runs every piece and returns the result', () => {
@@ -149,7 +149,7 @@ describe('the solver in pieces', () => {
   });
 });
 
-describe('the casual walker and the grade in pieces', () => {
+describe('the players and the grade in pieces', () => {
   it('the walker wins the same number of playouts, and pauses after every eight of them', () => {
     for (const level of [...pack, ...dailies.slice(0, 12)]) {
       expect(inPieces(casualWinsSteps(level)), level.id).toEqual({ value: casualWins(level), pieces: PLAYOUTS / 8 });
@@ -160,18 +160,30 @@ describe('the casual walker and the grade in pieces', () => {
     expect(inPieces(casualWinsSteps(level, 0))).toEqual({ value: 0, pieces: 1 });
   });
 
+  it('the two-ahead and the corners-first players win the same number of playouts, and pause after every two of them', () => {
+    for (const level of [...pack, ...dailies.slice(0, 12)]) {
+      expect(inPieces(carefulWinsSteps(level)), level.id).toEqual({ value: carefulWins(level), pieces: LOOKAHEAD_PLAYOUTS / 2 });
+      expect(inPieces(thumbWinsSteps(level)), level.id).toEqual({ value: thumbWins(level), pieces: LOOKAHEAD_PLAYOUTS / 2 });
+    }
+    const level = dailies[9]!;
+    expect(inPieces(carefulWinsSteps(level, 2))).toEqual({ value: carefulWins(level, 2), pieces: 1 });
+    expect(inPieces(thumbWinsSteps(level, 3))).toEqual({ value: thumbWins(level, 3), pieces: 2 });
+    expect(inPieces(carefulWinsSteps(level, 0))).toEqual({ value: 0, pieces: 1 });
+  });
+
   it('the grade is the same grade', () => {
     for (const level of [...pack, ...dailies.slice(0, 30)]) {
-      const wins = casualWins(level);
+      const wins = { casual: casualWins(level), careful: carefulWins(level), thumb: thumbWins(level) };
       const { value } = inPieces(gradeFromWinsSteps(level, wins));
       expect(value, level.id).toEqual(gradeFromWins(level, wins));
       expect(value, level.id).toEqual(gradeLevel(level));
       expect(value, level.id).toEqual(level.grade);
     }
     // A board whose solutions take many positions to count: the grade pauses on the way.
-    const open = inPieces(gradeFromWinsSteps(OPEN, 50));
+    const wins = { casual: 50, careful: 40, thumb: 30 };
+    const open = inPieces(gradeFromWinsSteps(OPEN, wins));
     expect(open.pieces).toBeGreaterThan(10);
-    expect(open.value).toEqual(gradeFromWins(OPEN, 50));
+    expect(open.value).toEqual(gradeFromWins(OPEN, wins));
   });
 });
 

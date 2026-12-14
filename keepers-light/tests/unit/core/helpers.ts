@@ -15,7 +15,7 @@ export function drawn(rows: string[], options: { fog?: number[]; sol?: string; s
     ...(options.fog ? { fog: options.fog } : {}),
     sol: options.sol ?? '',
     seed: options.seed ?? 1,
-    grade: [0, 0, 0, 0, 0, 0, 0],
+    grade: [0, 0, 0, 0, 0, 0, 0, 0, 0],
   });
 }
 

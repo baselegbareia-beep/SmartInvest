@@ -15,6 +15,8 @@ const NO_GRADE: LevelGrade = {
   difficulty: 0,
   casualWins: 0,
   playouts: 0,
+  carefulWins: 0,
+  thumbWins: 0,
   solutions: 1,
   solutionsCapped: false,
   forcedSteps: 0,

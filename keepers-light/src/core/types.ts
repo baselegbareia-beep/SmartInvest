@@ -26,6 +26,10 @@ export interface LevelGrade {
   /** How many of `playouts` seeded runs of the casual walker lit the whole board. */
   casualWins: number;
   playouts: number;
+  /** How many of 100 seeded runs of the two-ahead player lit the whole board (difficulty.ts). */
+  carefulWins: number;
+  /** How many of 100 seeded runs of the corners-first player lit the whole board (difficulty.ts). */
+  thumbWins: number;
   /** Distinct solutions found by the exact solver, counted up to its cap. */
   solutions: number;
   /** True when the real number may be higher: the cap was reached or the solver's node budget ran out. */

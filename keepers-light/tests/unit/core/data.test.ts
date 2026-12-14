@@ -5,7 +5,8 @@ import { GAME, type Mechanic } from '../../../src/config/game';
 import { packLevel, unpackLevel, type PackedLevel } from '../../../src/core/codec';
 import { dailiesFromText, rangesFault, versionOfNight, type DailiesFile, type NightRange } from '../../../src/core/dailiesFile';
 import { casualWins, gradeLevel, TIERS } from '../../../src/core/difficulty';
-import { generateLevel, withoutMechanic } from '../../../src/core/generator';
+import { generateLevel, mechanicMet, withoutMechanic } from '../../../src/core/generator';
+import { PACK_ORDER } from '../../../src/core/levelSource';
 import { dailyMechanics, dailyRecipe, dailySeed, MAX_CASUAL_WINS, weekdayOf } from '../../../src/core/recipes';
 import { Board, isSolution, Line, mechanicsOf } from '../../../src/core/rules';
 import { solve } from '../../../src/core/solver';
@@ -43,7 +44,7 @@ interface Pin extends NightRange {
  * (for the nights --extend appended), never edited. Before the first public release nothing is
  * published: when the generator changes, the nights are made again and this pin is replaced.
  */
-const PINNED: readonly Pin[] = [{ from: 1, to: 400, generatorVersion: 1, sha256: 'e8e508975fd35d0e1ce059ff37f7c19152c054c5091f9a4a652f095d047e1043' }];
+const PINNED: readonly Pin[] = [{ from: 1, to: 400, generatorVersion: 1, sha256: 'cccdef68c16a454f2c515744e7505a77963f7f1ab9a1057d60c41e1aec416390' }];
 
 /**
  * What the pins find wrong with a file: a pinned night that is missing, recorded under another
@@ -188,23 +189,25 @@ describe('src/data/dailies.json', () => {
     });
   });
 
-  it('no mirror before night 8, no fog before night 15, no bridge before night 22', () => {
+  it('no fog before night 8, no mirror before night 15, no bridge before night 22', () => {
     for (const mechanic of ['mirror', 'fog', 'bridge'] as Mechanic[]) {
       const first = dailies.findIndex((level) => mechanicsOf(level).includes(mechanic)) + 1;
       expect(first).toBe(GAME.mechanicDebutNight[mechanic]);
     }
   });
 
-  it('the debut boards are small, gentle or easy, and built around a newcomer that matters', () => {
+  it('the debut boards are small, gentle or easy, held to Monday\'s caps, and built around a newcomer that matters and that the line meets', () => {
     const debuts: [number, Mechanic, (level: Level) => number, number][] = [
-      [8, 'mirror', (level) => level.mirrors.length, 2],
-      [15, 'fog', (level) => level.fog.length, 3],
+      [8, 'fog', (level) => level.fog.length, 3],
+      [15, 'mirror', (level) => level.mirrors.length, 2],
       [22, 'bridge', (level) => level.bridges.length, 1],
     ];
     for (const [night, mechanic, count, minimum] of debuts) {
       const level = dailies[night - 1]!;
       expect([level.w, level.h]).toEqual([4, 5]);
       expect(['gentle', 'easy']).toContain(level.grade.tier);
+      expect(level.grade.carefulWins, level.id).toBeLessThanOrEqual(dailyRecipe(1).maxCareful!);
+      expect(level.grade.thumbWins, level.id).toBeLessThanOrEqual(dailyRecipe(1).maxThumb!);
       expect(mechanicsOf(level)).toEqual([mechanic]);
       expect(count(level)).toBeGreaterThanOrEqual(minimum);
       // "Matters" by the definition: strictly fewer solutions with the mechanic than with it taken off.
@@ -213,6 +216,8 @@ describe('src/data/dailies.json', () => {
       expect(withIt.capped || withIt.exhausted || withoutIt.capped || withoutIt.exhausted).toBe(false);
       expect(withIt.solutions).toBeGreaterThanOrEqual(1);
       expect(withIt.solutions).toBeLessThan(withoutIt.solutions);
+      // "Met": somewhere along the reference line, the mechanic's own rule refuses a free tile beside the head.
+      expect(mechanicMet(level, mechanic), level.id).toBe(true);
     }
   });
 
@@ -246,6 +251,20 @@ describe('src/data/dailies.json', () => {
       if (level.grade.casualWins > MAX_CASUAL_WINS) corridors.push(`${level.id}: ${level.grade.casualWins}`);
     });
     expect(corridors).toEqual([]);
+  });
+
+  it('every night has a moment of thought: the corners-first habit lights none 95 times in 100, and every night of this generator keeps the caps of its recipe', () => {
+    const flat: string[] = [];
+    dailies.forEach((level, i) => {
+      const night = i + 1;
+      expect(level.grade.thumbWins, level.id).toBeLessThan(95);
+      if (!madeByThisGenerator(night)) return;
+      const recipe = dailyRecipe(night);
+      if ((recipe.maxCareful !== undefined && level.grade.carefulWins > recipe.maxCareful) || (recipe.maxThumb !== undefined && level.grade.thumbWins > recipe.maxThumb)) {
+        flat.push(`${level.id}: careful ${level.grade.carefulWins}, thumb ${level.grade.thumbWins}`);
+      }
+    });
+    expect(flat).toEqual([]);
   });
 
   it('the stored grade of a sample of the nights of this generator (every tenth) is what grading gives now', () => {
@@ -292,9 +311,9 @@ function silhouette(level: Level): string {
 }
 
 describe('src/data/first-nights.json', () => {
-  it('holds exactly 20 sound boards under the base rules, in the canonical packed form', () => {
-    expect(pack).toHaveLength(20);
-    expect(pack.map((level) => level.id)).toEqual(['ftue-1', 'ftue-2', 'ftue-3', ...Array.from({ length: 17 }, (_, i) => `pack-${i + 4}`)]);
+  it('holds exactly 24 sound boards under the base rules, in the canonical packed form: the first night, the openers, the peaks', () => {
+    expect(pack).toHaveLength(24);
+    expect(pack.map((level) => level.id)).toEqual(['ftue-1', 'ftue-2', 'ftue-3', 'ftue-4', ...Array.from({ length: 17 }, (_, i) => `pack-${i + 4}`), 'peak-1', 'peak-2', 'peak-3']);
     expect(pack.map(soundness).filter((fault) => fault !== null)).toEqual([]);
     for (const level of pack) expect(mechanicsOf(level), level.id).toEqual([]);
     pack.forEach((level, i) => expect(packLevel(level)).toEqual(PACK[i]));
@@ -304,21 +323,24 @@ describe('src/data/first-nights.json', () => {
     for (const level of pack) expect(gradeLevel(level), level.id).toEqual(level.grade);
   });
 
-  it('board 1 cannot be lost: the whole 3x3 box, the keeper in the centre, one lantern on a corner reached last', () => {
+  it('board 1 cannot be lost: the whole 3x3 box, the keeper in the centre, one lantern on the first step, never the last tile', () => {
     const level = pack[0]!;
     expect([level.w, level.h, tiles(level)]).toEqual([3, 3, 9]);
     expect(level.start).toBe(4);
-    expect(level.lanterns).toHaveLength(1);
-    expect([0, 2, 6, 8]).toContain(level.lanterns[0]);
-    expect(level.solution[level.solution.length - 1]).toBe(level.lanterns[0]);
+    // The lantern beside the cottage, on the ghost's first step: it lights long before the win.
+    expect(level.lanterns).toEqual([1]);
+    expect(level.solution[1]).toBe(1);
     expect(level.grade.casualWins).toBe(200);
 
-    // Every walk from the centre, whatever the player does, ends with the whole island covered.
+    // Every walk from the centre, whatever the player does, ends with the whole island covered, and
+    // on a corner: the lantern (an edge tile) is never the last tile.
     const line = new Line(new Board(level));
     let walks = 0;
+    const ends = new Set<number>();
     const explore = (): void => {
       if (line.isComplete()) {
         walks++;
+        ends.add(line.head);
         return;
       }
       const moves = line.legalMoves();
@@ -331,6 +353,7 @@ describe('src/data/first-nights.json', () => {
     };
     explore();
     expect(walks).toBe(8);
+    expect([...ends].sort((a, b) => a - b)).toEqual([0, 2, 6, 8]);
   });
 
   /**
@@ -403,7 +426,7 @@ describe('src/data/first-nights.json', () => {
   });
 
   it('the measurements see what was wrong with the board that board 2 replaces', () => {
-    const old = unpackLevel({ id: 'ftue-2', w: 4, h: 4, rows: ['....', 'K~~.', 'o..o', '....'], sol: 'NEEESSSWNWSWN', seed: 9, grade: [0, 12, 176, 200, 5, 0, 9] });
+    const old = unpackLevel({ id: 'ftue-2', w: 4, h: 4, rows: ['....', 'K~~.', 'o..o', '....'], sol: 'NEEESSSWNWSWN', seed: 9, grade: [0, 12, 176, 200, 5, 0, 9, 100, 100] });
     const walks = walksOf(old);
     expect([walks.solutions, walks.ends]).toEqual([5, 28]);
     expect(walks.randomSuccess).toBe(0.3125);
@@ -451,46 +474,80 @@ describe('src/data/first-nights.json', () => {
     expect(level.solution[level.solution.length - 1]).toBe(spit);
   });
 
-  it('boards 4 to 20 grow from 4x4 to 5x5 in the saw pattern, with 2 to 4 lanterns each', () => {
-    const openers = pack.slice(3);
-    for (const level of openers) {
+  it('board 4 is the first real puzzle: one way through, ending on a corner, that neither two moves of care nor the corners-first habit finds every time', () => {
+    const level = pack[3]!;
+    expect(level.id).toBe('ftue-4');
+    expect([level.w, level.h, tiles(level)]).toEqual([4, 5, 16]);
+    expect(level.lanterns).toHaveLength(3);
+    const walks = walksOf(level);
+    expect(walks.solutions).toBe(1);
+    expect(level.grade.solutions).toBe(1);
+    expect(level.solution[level.solution.length - 1]).toBe(0);
+    expect(walks.randomSuccess).toBeLessThan(0.5);
+    // Casual 34%, two-ahead 45%, corners-first 0%: the numbers of the design (H17), run again by the grade test above.
+    expect([level.grade.casualWins, level.grade.carefulWins, level.grade.thumbWins]).toEqual([68, 45, 0]);
+  });
+
+  it('the three peaks need a plan: one way through, and the look-ahead players fail most of the time', () => {
+    const peaks = pack.slice(21);
+    expect(peaks.map((level) => level.id)).toEqual(['peak-1', 'peak-2', 'peak-3']);
+    for (const level of peaks) {
+      expect(walksOf(level).solutions, level.id).toBe(1);
+      expect(level.grade.tier, level.id).toBe('medium');
+      expect(level.grade.carefulWins, level.id).toBeLessThanOrEqual(45);
+      expect(level.grade.thumbWins, level.id).toBeLessThanOrEqual(30);
+    }
+    // The numbers of the design (H24): casual 27%, 25.5% and 28%; two-ahead 26, 24 and 28; corners-first 25, 21 and 22.
+    expect(peaks.map((level) => [level.grade.casualWins, level.grade.carefulWins, level.grade.thumbWins])).toEqual([
+      [54, 26, 25],
+      [51, 24, 21],
+      [56, 28, 22],
+    ]);
+  });
+
+  it('Night Watch boards 1 to 20 come in four laps of five: easier boards that ask more and more care, a peak, a rest', () => {
+    const byId = new Map(pack.map((level) => [level.id, level]));
+    const watch = PACK_ORDER.map((id) => byId.get(id)!);
+    for (let lap = 0; lap < 4; lap++) {
+      const [first, second, ramp, peak, rest] = watch.slice(lap * 5, lap * 5 + 5).map((level) => level.grade);
+      const name = `lap ${lap + 1}`;
+      // The careful player's wins fall from the first board to the third (ties broken by the casual walker's).
+      for (const [a, b] of [[first!, second!], [second!, ramp!]] as const) {
+        expect(a.carefulWins, name).toBeGreaterThanOrEqual(b.carefulWins);
+        if (a.carefulWins === b.carefulWins) expect(a.casualWins, name).toBeGreaterThanOrEqual(b.casualWins);
+      }
+      // The peak is the board of the lap that care gets through least often, and never below medium.
+      for (const other of [first!, second!, ramp!, rest!]) expect(peak!.carefulWins, name).toBeLessThan(other.carefulWins);
+      expect(TIERS.indexOf(peak!.tier), name).toBeGreaterThanOrEqual(TIERS.indexOf('medium'));
+      expect(rest!.tier, name).toBe('gentle');
+    }
+    // The lap ends on a rest, so the first generated board (the first of a lap) follows naturally.
+    expect(watch[19]!.grade.tier).toBe('gentle');
+    // Every board of Night Watch's opening is an opener or a peak in a 4x4 to 5x5 box, with 2 to 4 lanterns.
+    for (const level of watch) {
+      expect(level.id.startsWith('pack-') || level.id.startsWith('peak-'), level.id).toBe(true);
+      expect(Math.min(level.w, level.h), level.id).toBeGreaterThanOrEqual(4);
+      expect(Math.max(level.w, level.h), level.id).toBeLessThanOrEqual(5);
       expect(level.lanterns.length, level.id).toBeGreaterThanOrEqual(2);
       expect(level.lanterns.length, level.id).toBeLessThanOrEqual(4);
     }
-    expect([openers[0]!.w, openers[0]!.h]).toEqual([4, 4]);
-    for (const level of openers.slice(0, 7)) expect(level.w * level.h, level.id).toBeLessThanOrEqual(20);
-    for (const level of openers.slice(7)) expect(level.w * level.h, level.id).toBeGreaterThanOrEqual(20);
-    expect(openers.filter((level) => level.w === 5 && level.h === 5).length).toBeGreaterThanOrEqual(8);
-
-    // Two gentle boards to settle in, then three rounds of easy, easy, a little harder, hard, breather.
-    const tiers = openers.map((level) => level.grade.tier);
-    expect(tiers.slice(0, 2)).toEqual(['gentle', 'gentle']);
-    for (let round = 0; round < 3; round++) {
-      const [easyA, easyB, harder, hard, breather] = openers.slice(2 + round * 5, 7 + round * 5).map((level) => level.grade);
-      expect([easyA!.tier, easyB!.tier], `round ${round}`).toEqual(['easy', 'easy']);
-      expect(harder!.tier, `round ${round}`).toBe('medium');
-      expect(['medium', 'hard'], `round ${round}`).toContain(hard!.tier);
-      expect(hard!.difficulty, `round ${round}`).toBeGreaterThan(harder!.difficulty);
-      expect(breather!.tier, `round ${round}`).toBe('gentle');
-    }
-    // The pack ends on a breather, so the first generated board (an easy one) follows naturally.
-    expect(TIERS.indexOf(tiers[tiers.length - 1]!)).toBe(0);
   });
 
-  it('only boards 1 and 2 cannot be lost: the casual walker, run again, loses every other board sometimes, and boards 4 to 20 at least one time in ten', () => {
+  it('only boards 1 and 2 cannot be lost: the casual walker, run again, loses every other board sometimes, and boards 4 to 24 at least one time in ten', () => {
     const wins = pack.map((level) => casualWins(level));
     pack.forEach((level, i) => expect(wins[i], level.id).toBe(level.grade.casualWins));
     expect(wins.slice(0, 2)).toEqual([200, 200]);
     pack.slice(2).forEach((level, i) => expect(wins[i + 2], level.id).toBeLessThan(200));
     pack.slice(3).forEach((level, i) => expect(wins[i + 3], level.id).toBeLessThanOrEqual(MAX_CASUAL_WINS));
-    // The three breathers (boards 10, 15 and 20) are a rest, not a corridor: won six to nine times in ten.
-    for (const board of [10, 15, 20]) {
-      expect(wins[board - 1], `pack-${board}`).toBeGreaterThanOrEqual(120);
-      expect(wins[board - 1], `pack-${board}`).toBeLessThanOrEqual(MAX_CASUAL_WINS);
+    // The rests of the four laps are a rest, not a corridor: won six to nine times in ten.
+    for (const lap of [0, 1, 2, 3]) {
+      const rest = pack.findIndex((level) => level.id === PACK_ORDER[lap * 5 + 4]);
+      expect(wins[rest], PACK_ORDER[lap * 5 + 4]).toBeGreaterThanOrEqual(120);
+      expect(wins[rest], PACK_ORDER[lap * 5 + 4]).toBeLessThanOrEqual(MAX_CASUAL_WINS);
     }
   });
 
-  it('boards 4 to 20 are all different silhouettes, none a plain rectangle', () => {
+  it('boards 4 to 24 are all different silhouettes, none a plain rectangle', () => {
     const openers = pack.slice(3);
     expect(new Set(openers.map(silhouette)).size).toBe(openers.length);
     for (const level of openers) expect(tiles(level), level.id).toBeLessThan(level.w * level.h);

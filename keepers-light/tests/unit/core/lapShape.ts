@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { Mechanic } from '../../../src/config/game';
 import type { DifficultyTier } from '../../../src/contracts/events';
 import { TIERS } from '../../../src/core/difficulty';
-import { MAX_CASUAL_WINS, mechanicsFromMask } from '../../../src/core/recipes';
+import { MAX_CASUAL_WINS, mechanicsFromMask, watchRecipe, type Recipe } from '../../../src/core/recipes';
 import { hash32 } from '../../../src/core/rng';
 import { mechanicsOf } from '../../../src/core/rules';
 import type { Level } from '../../../src/core/types';
@@ -11,15 +11,18 @@ import { generateWatchLevel } from '../../../src/core/watchBoard';
 /**
  * The shape of a Night Watch lap on the saw curve, as the plan has it: three easy boards, one
  * hard, then a breather (review finding plan-8: the third board used to be medium in four laps of
- * five and the peak hard in two of five).
+ * five and the peak hard in two of five). Since the generator aims at a moment of thought (the
+ * caps of recipes.ts), a board that two moves of care or the corners-first habit walk through is
+ * kept only when no attempt gave anything else, even over a board of the wanted tier: so an easier
+ * board is now and then medium, and a peak in the smallest box is medium more often than before.
  *
  * This is the generator's real output, not the recipes: 240 seeded laps for each number of
  * mechanics the player can know (none, one, two, all three), a third of them in each box a lap can
  * have, 4,800 boards in all. Every one of the eight masks is in it: the three single mechanics and
- * the three pairs take turns.
+ * the three pairs take turns. The laps start where the generated boards do, after the pack's four.
  *
- * That is about forty seconds of generation, so each of the four rows has a test file of its own
- * (lap-*.test.ts) and they run side by side: about ten seconds each.
+ * That is about two minutes of generation, so each of the four rows has a test file of its own
+ * (lap-*.test.ts) and they run side by side: about half a minute each on four cores.
  */
 
 const LAPS_PER_BOX = 80;
@@ -45,6 +48,7 @@ interface Lap {
   box: number;
   mask: number;
   boards: Level[];
+  recipes: Recipe[];
 }
 
 function lapsOf(known: number): Lap[] {
@@ -56,13 +60,20 @@ function lapsOf(known: number): Lap[] {
       const lap = numbers[i % numbers.length]!;
       const seedBase = hash32(LAP_SALT, known, box, i);
       const mechanics: Mechanic[] = mechanicsFromMask(mask);
-      laps.push({ box, mask, boards: [0, 1, 2, 3, 4].map((pos) => generateWatchLevel({ seedBase, index: 17 + lap * 5 + pos, mechanics, curve: 'saw' })) });
+      const keys = [0, 1, 2, 3, 4].map((pos) => ({ seedBase, index: 20 + lap * 5 + pos, mechanics, curve: 'saw' as const }));
+      laps.push({ box, mask, boards: keys.map(generateWatchLevel), recipes: keys.map(watchRecipe) });
     }
   });
   return laps;
 }
 
 const tierAt = (lap: Lap, pos: number): DifficultyTier => lap.boards[pos]!.grade.tier;
+/** Two moves of care or the corners-first habit get through the board more often than its slot allows. */
+const flatAt = (lap: Lap, pos: number): boolean => {
+  const { carefulWins, thumbWins } = lap.boards[pos]!.grade;
+  const { maxCareful, maxThumb } = lap.recipes[pos]!;
+  return (maxCareful !== undefined && carefulWins > maxCareful) || (maxThumb !== undefined && thumbWins > maxThumb);
+};
 const above = (tier: DifficultyTier, limit: DifficultyTier): boolean => TIERS.indexOf(tier) > TIERS.indexOf(limit);
 
 /** Declares the tests of one row of KNOWN. */
@@ -76,7 +87,7 @@ export function describeLap(row: number): void {
       laps = lapsOf(row);
       const tally = [0, 1, 2, 3, 4].map((pos) => TIERS.map((tier) => laps.filter((lap) => tierAt(lap, pos) === tier).length).join('/'));
       console.info(`saw, ${name}: ${laps.length} laps in ${Math.round(performance.now() - t0)} ms; gentle/easy/medium/hard/expert per board of the lap: ${tally.join(' | ')}`);
-    }, 120_000);
+    }, 240_000);
 
     it('is 240 laps, a third in each box, every mask of the row in every box', () => {
       expect(laps).toHaveLength(3 * LAPS_PER_BOX);
@@ -88,11 +99,17 @@ export function describeLap(row: number): void {
       });
     });
 
-    it('boards one to three are never above easy', () => {
+    it('boards one to three are never above medium, and medium in at most one lap in ten in any box and one in fifty in all', () => {
+      let over = 0;
       for (const pos of [0, 1, 2]) {
-        const over = laps.filter((lap) => above(tierAt(lap, pos), 'easy')).map((lap) => `${lap.boards[pos]!.id}: ${tierAt(lap, pos)}`);
-        expect(over, `board ${pos + 1} of the lap`).toEqual([]);
+        expect(laps.filter((lap) => above(tierAt(lap, pos), 'medium')).map((lap) => `${lap.boards[pos]!.id}: ${tierAt(lap, pos)}`), `board ${pos + 1} of the lap`).toEqual([]);
+        BOXES.forEach(({ box }, b) => {
+          const medium = laps.filter((lap) => lap.box === b && above(tierAt(lap, pos), 'easy')).length;
+          expect(medium * 10, `${box}, board ${pos + 1}: ${medium} of ${LAPS_PER_BOX} are medium`).toBeLessThanOrEqual(LAPS_PER_BOX);
+          over += medium;
+        });
       }
+      expect(over * 50).toBeLessThanOrEqual(laps.length * 3);
     });
 
     it('boards one to three are easy far more often than gentle: a rest is what the fifth board is for', () => {
@@ -101,13 +118,26 @@ export function describeLap(row: number): void {
       }
     });
 
-    it('board four is hard in at least 85% of laps in every box, never expert and never below medium', () => {
+    it('board four is hard in at least 70% of laps in every box and 85% in all, never below medium, and expert at most once', () => {
+      // Measured: hard in 58 of 80 laps in the smallest box with the base rules (215 of 240 in the row), 73 or more elsewhere.
       const peaks = laps.map((lap) => tierAt(lap, 3));
-      expect(peaks.filter((tier) => tier !== 'hard' && tier !== 'medium')).toEqual([]);
+      expect(peaks.filter((tier) => TIERS.indexOf(tier) < TIERS.indexOf('medium'))).toEqual([]);
+      expect(peaks.filter((tier) => tier === 'expert').length).toBeLessThanOrEqual(1);
       BOXES.forEach(({ box }, b) => {
         const hard = laps.filter((lap) => lap.box === b && tierAt(lap, 3) === 'hard').length;
-        expect(hard * 100, `${box}: ${hard} of ${LAPS_PER_BOX} peaks are hard`).toBeGreaterThanOrEqual(85 * LAPS_PER_BOX);
+        expect(hard * 100, `${box}: ${hard} of ${LAPS_PER_BOX} peaks are hard`).toBeGreaterThanOrEqual(70 * LAPS_PER_BOX);
       });
+      expect(peaks.filter((tier) => tier === 'hard').length * 100).toBeGreaterThanOrEqual(laps.length * 85);
+    });
+
+    it('every board keeps the caps of its slot: no easier board is walked through by care or habit nine times in ten, and the peak asks for a plan', () => {
+      // A board over its caps is kept only when no attempt gave anything else: one in the 4,800 boards of the four rows.
+      const flat = laps.flatMap((lap) => [0, 1, 2, 3, 4].filter((pos) => flatAt(lap, pos)).map((pos) => lap.boards[pos]!.id));
+      expect(flat.length).toBeLessThanOrEqual(1);
+      for (const lap of laps) {
+        expect(lap.recipes[3]!.maxCareful, lap.boards[3]!.id).toBe(40);
+        if (!flatAt(lap, 3)) expect(lap.boards[3]!.grade.carefulWins, lap.boards[3]!.id).toBeLessThanOrEqual(40);
+      }
     });
 
     it('board five, the breather, is never above easy and carries one mechanic at most, like board one', () => {

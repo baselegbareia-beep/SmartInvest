@@ -12,6 +12,7 @@ import {
   mechanicsMask,
   normalizeWatchKey,
   WATCH_PACK_BOARDS,
+  watchLapSlot,
   watchRecipe,
   watchSeed,
   weekdayOf,
@@ -27,23 +28,24 @@ describe('daily mechanics by calendar', () => {
     for (let night = 1; night <= 7; night++) expect(dailyMechanics(night)).toEqual([]);
   });
 
-  it('nights 8-14 have mirrors only', () => {
-    for (let night = 8; night <= 14; night++) expect(dailyMechanics(night)).toEqual(['mirror']);
+  it('fog comes first (night 8), mirrors second (night 15), bridges third (night 22), each on a Monday', () => {
+    expect(GAME.mechanicDebutNight).toEqual({ fog: 8, mirror: 15, bridge: 22 });
   });
 
-  it('nights 15-21 have fog on every board, plus mirrors from Thursday', () => {
-    expect([15, 16, 17].map(dailyMechanics)).toEqual([['fog'], ['fog'], ['fog']]);
-    for (let night = 18; night <= 21; night++) expect(dailyMechanics(night)).toEqual(['mirror', 'fog']);
-  });
-
-  it('nights 22-28 have bridges on every board, plus one earlier mechanic from Thursday', () => {
-    expect([22, 23, 24].map(dailyMechanics)).toEqual([['bridge'], ['bridge'], ['bridge']]);
-    for (let night = 25; night <= 28; night++) {
-      const mechanics = dailyMechanics(night);
-      expect(mechanics).toHaveLength(2);
-      expect(mechanics).toContain('bridge');
-    }
-    expect(new Set([25, 26, 27, 28].map((night) => dailyMechanics(night)[0]))).toEqual(new Set(['mirror', 'fog']));
+  it('nights 1 to 35 are pinned: fog alone, then mirrors with fog from Thursday, then bridges with one of the others from Thursday, then the weekly mixes', () => {
+    const nights: Mechanic[][] = [];
+    for (let night = 1; night <= 35; night++) nights.push(dailyMechanics(night));
+    const expected: Mechanic[][] = [
+      ...Array.from({ length: 7 }, (): Mechanic[] => []),
+      ...Array.from({ length: 7 }, (): Mechanic[] => ['fog']),
+      ['mirror'], ['mirror'], ['mirror'],
+      ['mirror', 'fog'], ['mirror', 'fog'], ['mirror', 'fog'], ['mirror', 'fog'],
+      ['bridge'], ['bridge'], ['bridge'],
+      ['fog', 'bridge'], ['mirror', 'bridge'], ['fog', 'bridge'], ['mirror', 'bridge'],
+      // From night 29 the weekly rule, as before this order was chosen: one mechanic Monday to Wednesday, two Thursday to Saturday, all three on Sunday.
+      ['mirror'], ['fog'], ['bridge'], ['mirror', 'fog'], ['fog', 'bridge'], ['mirror', 'bridge'], ['mirror', 'fog', 'bridge'],
+    ];
+    expect(nights).toEqual(expected);
   });
 
   it('no mechanic appears before its debut night, and each debuts on a Monday', () => {
@@ -109,7 +111,7 @@ describe('daily recipes', () => {
 
   it('want the tiers of the design, most wanted first', () => {
     expect([1, 2, 3, 4, 5, 6, 7].map((night) => dailyRecipe(night).tiers)).toEqual([
-      ['gentle', 'easy'],
+      ['easy', 'gentle'],
       ['easy', 'gentle'],
       ['easy', 'medium'],
       ['medium', 'easy'],
@@ -139,12 +141,35 @@ describe('daily recipes', () => {
     }
   });
 
-  it('make the debut boards small, strict, and built around the newcomer', () => {
-    expect(dailyRecipe(8)).toMatchObject({ w: 4, h: 5, mirrors: 2, fog: 0, bridges: 0, strict: true, tiers: ['gentle', 'easy'] });
-    expect(dailyRecipe(15)).toMatchObject({ w: 4, h: 5, mirrors: 0, fog: 3, bridges: 0, strict: true });
-    expect(dailyRecipe(22)).toMatchObject({ w: 4, h: 5, mirrors: 0, fog: 0, bridges: 1, strict: true });
+  it('make the debut boards small, strict, and built around the newcomer, with Monday\'s caps and four times the attempts', () => {
+    expect(dailyRecipe(8)).toMatchObject({ w: 4, h: 5, mirrors: 0, fog: 3, bridges: 0, strict: true, tiers: ['easy', 'gentle'], maxCareful: 95, maxThumb: 90, attempts: 256 });
+    expect(dailyRecipe(15)).toMatchObject({ w: 4, h: 5, mirrors: 2, fog: 0, bridges: 0, strict: true, maxCareful: 95, maxThumb: 90, attempts: 256 });
+    expect(dailyRecipe(22)).toMatchObject({ w: 4, h: 5, mirrors: 0, fog: 0, bridges: 1, strict: true, maxCareful: 95, maxThumb: 90, attempts: 256 });
     expect(dailyRecipe(29).strict).toBeUndefined();
     expect(dailyRecipe(1).strict).toBeUndefined();
+  });
+
+  it('cap the two-ahead and the corners-first players by weekday, so that care and habit get through less often as the week goes on', () => {
+    // [maxCareful, maxThumb], Monday to Sunday; Sunday leaves the two-ahead player free.
+    const caps = [1, 2, 3, 4, 5, 6, 7].map((night) => [dailyRecipe(night).maxCareful, dailyRecipe(night).maxThumb]);
+    expect(caps).toEqual([
+      [95, 90],
+      [80, 85],
+      [85, 85],
+      [60, 75],
+      [50, 70],
+      [45, 60],
+      [undefined, 55],
+    ]);
+    for (let night = 1; night <= 800; night++) {
+      const recipe = dailyRecipe(night);
+      const debut = night === 8 || night === 15 || night === 22;
+      const [careful, thumb] = debut ? caps[0]! : caps[weekdayOf(night)]!;
+      expect([recipe.maxCareful, recipe.maxThumb], `night ${night}`).toEqual([careful, thumb]);
+      // No cap lets the corners-first habit through 95 times in 100.
+      expect(recipe.maxThumb!, `night ${night}`).toBeLessThan(95);
+      expect(recipe.attempts, `night ${night}`).toBe(debut ? 256 : 64);
+    }
   });
 
   it('never hold a tier out: the second wanted tier of a night becomes acceptable after two attempts, as ever', () => {
@@ -167,8 +192,9 @@ describe('daily recipes', () => {
 describe('Night Watch recipes', () => {
   const key = (index: number, extra: Partial<WatchKey> = {}): WatchKey => ({ seedBase: 123456789, index, mechanics: ALL, curve: 'saw', ...extra });
 
-  it('the pack covers boards 0 to 16', () => {
-    expect(WATCH_PACK_BOARDS).toBe(17);
+  it('the pack covers boards 0 to 19: four whole laps, so the generated boards start a lap', () => {
+    expect(WATCH_PACK_BOARDS).toBe(20);
+    expect(WATCH_PACK_BOARDS % 5).toBe(0);
   });
 
   const boxOf = (r: { w: number; h: number }): string => `${r.w}x${r.h}`;
@@ -177,7 +203,7 @@ describe('Night Watch recipes', () => {
     let low = 100;
     let high = 0;
     for (let seedBase = 1; seedBase <= 600; seedBase++) {
-      const r = watchRecipe(key(17 + lap * 5 + pos, { seedBase, mechanics }));
+      const r = watchRecipe(key(20 + lap * 5 + pos, { seedBase, mechanics }));
       if (!accept(Number(r.mirrors > 0) + Number(r.fog > 0) + Number(r.bridges > 0))) continue;
       low = Math.min(low, r.coverage);
       high = Math.max(high, r.coverage);
@@ -187,7 +213,7 @@ describe('Night Watch recipes', () => {
 
   it('saw: three easy boards, one hard, then a breather one size smaller (plan-8)', () => {
     for (let lap = 0; lap < 12; lap++) {
-      const recipes = [0, 1, 2, 3, 4].map((pos) => watchRecipe(key(17 + lap * 5 + pos)));
+      const recipes = [0, 1, 2, 3, 4].map((pos) => watchRecipe(key(20 + lap * 5 + pos)));
       expect(recipes.map((r) => r.tiers)).toEqual([
         ['easy', 'gentle'],
         ['easy', 'gentle'],
@@ -204,9 +230,24 @@ describe('Night Watch recipes', () => {
   it('saw: the peak holds out for hard as long as there are attempts, and no other board of the lap does', () => {
     for (let lap = 0; lap < 12; lap++) {
       for (const mechanics of [[], ['fog'], ALL] as Mechanic[][]) {
-        const recipes = [0, 1, 2, 3, 4].map((pos) => watchRecipe(key(17 + lap * 5 + pos, { mechanics })));
+        const recipes = [0, 1, 2, 3, 4].map((pos) => watchRecipe(key(20 + lap * 5 + pos, { mechanics })));
         expect(recipes.map((r) => r.attempts)).toEqual([64, 64, 64, 64, 64]);
         expect(recipes.map((r) => r.tierPatience)).toEqual([undefined, undefined, undefined, 64, undefined]);
+      }
+    }
+  });
+
+  it('saw: no easier board may be walked through by care or habit more than nine times in ten, the peak asks for a plan, the breather has no caps', () => {
+    for (let lap = 0; lap < 12; lap++) {
+      for (const mechanics of [[], ['fog'], ALL] as Mechanic[][]) {
+        const recipes = [0, 1, 2, 3, 4].map((pos) => watchRecipe(key(20 + lap * 5 + pos, { mechanics, seedBase: lap * 7 + 1 })));
+        expect(recipes.map((r) => [r.maxCareful, r.maxThumb])).toEqual([
+          [90, 90],
+          [90, 90],
+          [90, 90],
+          [40, 50],
+          [undefined, undefined],
+        ]);
       }
     }
   });
@@ -246,32 +287,32 @@ describe('Night Watch recipes', () => {
 
   it('linear: easy for laps 0-1, medium for laps 2-5, then medium and hard alternating, with no breather', () => {
     const first = (index: number): string => watchRecipe(key(index, { curve: 'linear' })).tiers[0]!;
-    for (let index = 17; index < 27; index++) expect(first(index)).toBe('easy');
-    for (let index = 27; index < 47; index++) expect(first(index)).toBe('medium');
-    expect([47, 48, 49, 50, 51, 52].map(first)).toEqual(['medium', 'hard', 'medium', 'hard', 'medium', 'hard']);
+    for (let index = 20; index < 30; index++) expect(first(index)).toBe('easy');
+    for (let index = 30; index < 50; index++) expect(first(index)).toBe('medium');
+    expect([50, 51, 52, 53, 54, 55].map(first)).toEqual(['medium', 'hard', 'medium', 'hard', 'medium', 'hard']);
     for (let lap = 0; lap < 10; lap++) {
       const sizes = new Set([0, 1, 2, 3, 4].map((pos) => {
-        const r = watchRecipe(key(17 + lap * 5 + pos, { curve: 'linear' }));
+        const r = watchRecipe(key(20 + lap * 5 + pos, { curve: 'linear' }));
         return `${r.w}x${r.h}`;
       }));
       expect(sizes).toEqual(new Set([lap < 2 ? '5x5' : lap < 5 ? '5x6' : '6x6']));
     }
   });
 
-  it('linear: the other arm of the experiment is exactly what it was (pinned recipes, forty attempts, nothing held out)', () => {
+  it('linear: the other arm of the experiment keeps its climb from the first generated board (pinned recipes, forty attempts, nothing held out, no caps)', () => {
     const recipes = [];
     for (let mask = 0; mask < 8; mask++) {
-      for (let index = 17; index < 117; index++) {
+      for (let index = 20; index < 120; index++) {
         recipes.push(watchRecipe({ seedBase: 0x51ed0000 + mask * 977, index, mechanics: mechanicsFromMask(mask), curve: 'linear' }));
       }
     }
-    expect(recipes.every((r) => r.attempts === 40 && r.tierPatience === undefined)).toBe(true);
-    expect(recipes[0]).toEqual({ w: 5, h: 5, coverage: 72, lanterns: 3, mirrors: 0, fog: 0, bridges: 0, tiers: ['easy', 'gentle'], attempts: 40, maxWins: 180 });
-    expect(fingerprint(JSON.stringify(recipes))).toBe(4072317581);
+    expect(recipes.every((r) => r.attempts === 40 && r.tierPatience === undefined && r.maxCareful === undefined && r.maxThumb === undefined)).toBe(true);
+    expect(recipes[0]).toEqual({ w: 5, h: 5, coverage: 71, lanterns: 3, mirrors: 0, fog: 0, bridges: 0, tiers: ['easy', 'gentle'], attempts: 40, maxWins: 180 });
+    expect(fingerprint(JSON.stringify(recipes))).toBe(1520227743);
   });
 
   it('never grow past a 6x6 box', () => {
-    for (const index of [17, 100, 1000, 50_000, 1_000_000, MAX_WATCH_INDEX]) {
+    for (const index of [20, 100, 1000, 50_000, 1_000_000, MAX_WATCH_INDEX]) {
       const r = watchRecipe(key(index));
       expect(r.w).toBeLessThanOrEqual(6);
       expect(r.h).toBeLessThanOrEqual(6);
@@ -285,10 +326,10 @@ describe('Night Watch recipes', () => {
     let two = 0;
     const total = 2000;
     for (let i = 0; i < total; i++) {
-      const index = 17 + i;
+      const index = 20 + i;
       const mechanics = used(watchRecipe(key(index, { seedBase: 1000 + (i % 7) })));
       expect(mechanics.length).toBeLessThanOrEqual(2);
-      const pos = (index - 17) % 5;
+      const pos = (index - 20) % 5;
       if (pos === 0 || pos === 4) expect(mechanics.length).toBeLessThanOrEqual(1);
       if (mechanics.length === 0) none++;
       if (mechanics.length === 2) two++;
@@ -297,7 +338,7 @@ describe('Night Watch recipes', () => {
     expect(none / total).toBeLessThan(0.3);
     expect(two).toBeGreaterThan(total / 10);
 
-    for (let index = 17; index < 217; index++) {
+    for (let index = 20; index < 220; index++) {
       expect(used(watchRecipe(key(index, { mechanics: [] })))).toEqual([]);
       expect(used(watchRecipe(key(index, { mechanics: ['fog'] }))).every((m) => m === 'fog')).toBe(true);
       const pair = used(watchRecipe(key(index, { mechanics: ['mirror', 'bridge'] })));
@@ -307,7 +348,7 @@ describe('Night Watch recipes', () => {
 
   it('use every mechanic of the key over a run', () => {
     const seen = new Set<string>();
-    for (let index = 17; index < 117; index++) {
+    for (let index = 20; index < 120; index++) {
       const r = watchRecipe(key(index));
       if (r.mirrors) seen.add('mirror');
       if (r.fog) seen.add('fog');
@@ -317,7 +358,7 @@ describe('Night Watch recipes', () => {
   });
 
   it('carry 3 to 5 lanterns', () => {
-    for (let index = 17; index < 400; index++) {
+    for (let index = 20; index < 400; index++) {
       const r = watchRecipe(key(index));
       expect(r.lanterns).toBeGreaterThanOrEqual(3);
       expect(r.lanterns).toBeLessThanOrEqual(5);
@@ -340,6 +381,39 @@ describe('Night Watch recipes', () => {
     expect(watchSeed(key(20, { curve: 'linear' }))).not.toBe(base);
     expect(watchSeed(key(20, { mechanics: ['fog'] }))).not.toBe(base);
     expect(watchSeed(key(20, { mechanics: ['bridge', 'fog', 'mirror'] }))).toBe(base);
+  });
+});
+
+describe('the lap marks (watchLapSlot)', () => {
+  it('on the saw, every board has its place in a lap of five from board 1, the pack included, and the fourth is the peak', () => {
+    for (let index = 0; index < 200; index++) {
+      expect(watchLapSlot(index, 'saw'), `board ${index + 1}`).toEqual({ at: (index % 5) + 1, peak: 4 });
+    }
+    expect([0, 1, 2, 3, 4, 5, 19, 20, 23, 24].map((index) => watchLapSlot(index, 'saw')!.at)).toEqual([1, 2, 3, 4, 5, 1, 5, 1, 4, 5]);
+  });
+
+  it('agrees with the generated boards: the fourth board of a lap is the one that holds out for hard, the fifth the smaller breather', () => {
+    for (let index = WATCH_PACK_BOARDS; index < WATCH_PACK_BOARDS + 100; index++) {
+      const slot = watchLapSlot(index, 'saw')!;
+      const recipe = watchRecipe({ seedBase: 9, index, mechanics: ALL, curve: 'saw' });
+      const lapBox = watchRecipe({ seedBase: 9, index: index - (slot.at - 1), mechanics: ALL, curve: 'saw' });
+      expect(recipe.tierPatience !== undefined, `board ${index}`).toBe(slot.at === slot.peak);
+      expect(recipe.w * recipe.h < lapBox.w * lapBox.h, `board ${index}`).toBe(slot.at === 5);
+    }
+  });
+
+  it('on the linear curve, only the pack has laps: no lap marks past board 20', () => {
+    for (let index = 0; index < WATCH_PACK_BOARDS; index++) expect(watchLapSlot(index, 'linear')).toEqual({ at: (index % 5) + 1, peak: 4 });
+    for (const index of [20, 21, 24, 25, 100, MAX_WATCH_INDEX]) expect(watchLapSlot(index, 'linear')).toBeNull();
+  });
+
+  it('reads an untidy index as the key does', () => {
+    expect(watchLapSlot(-3, 'saw')).toEqual({ at: 1, peak: 4 });
+    expect(watchLapSlot(Number.NaN, 'linear')).toEqual({ at: 1, peak: 4 });
+    expect(watchLapSlot(23.9, 'saw')).toEqual({ at: 4, peak: 4 });
+    expect(watchLapSlot(19.5, 'linear')).toEqual({ at: 5, peak: 4 });
+    expect(watchLapSlot(1e12, 'saw')).toEqual(watchLapSlot(MAX_WATCH_INDEX, 'saw'));
+    expect(watchLapSlot(1e12, 'linear')).toBeNull();
   });
 });
 

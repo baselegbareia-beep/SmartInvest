@@ -39,8 +39,21 @@ import { decodeWatchCode, encodeWatchCode } from './watchCode';
 const WORKER_TIMEOUT_MS = 4000;
 /** Boards kept ready by prefetchWatch. */
 const PREFETCH_LIMIT = 2;
-/** First-night boards come first in the pack; the Night Watch openers follow. */
-const FTUE_BOARDS = 3;
+/** The first-night boards are the first boards of the pack, ftue-1 to ftue-4. */
+const FTUE_BOARDS = 4;
+
+/**
+ * Night Watch boards 1 to 20 (indices 0 to 19), by pack id: four laps of five. In each lap the
+ * first three boards are the easier ones, the careful player's wins falling from the first to the
+ * third, the fourth is the lap's peak and the fifth a rest. The generated boards from index 20 go
+ * on in the same laps (recipes.ts), so the shape of a lap is the same from board 1.
+ */
+export const PACK_ORDER: readonly string[] = [
+  'pack-6', 'pack-4', 'pack-7', 'peak-1', 'pack-5',
+  'pack-12', 'pack-11', 'pack-8', 'pack-14', 'pack-10',
+  'pack-17', 'pack-9', 'pack-16', 'peak-2', 'pack-15',
+  'pack-19', 'pack-18', 'pack-13', 'peak-3', 'pack-20',
+];
 /** How long the main thread generates before it gives the event loop back, in milliseconds: a quarter of a frame at 60 frames a second. */
 const SLICE_MS = 4;
 /**
@@ -52,6 +65,13 @@ const BACKGROUND_PAUSE_MS = 12;
 
 const DAILIES = (dailiesFile as DailiesFile).nights;
 const PACK = (packFile as { boards: PackedLevel[] }).boards;
+
+/** PACK_ORDER as positions in the pack, found once. A name the pack does not hold is a programming error. */
+const WATCH_PACK_POSITIONS: readonly number[] = PACK_ORDER.map((id) => {
+  const position = PACK.findIndex((board) => board.id === id);
+  if (position < 0) throw new Error(`PACK_ORDER names ${id}, which first-nights.json does not hold`);
+  return position;
+});
 
 export interface LevelSourceOptions {
   /** False keeps generation on the main thread. Default true: use a worker where one can be started. */
@@ -117,6 +137,9 @@ export function createLevelSource(options: LevelSourceOptions = {}): LevelSource
     return level;
   };
 
+  /** The pack board that is Night Watch board `index` (0 .. WATCH_PACK_BOARDS - 1). */
+  const watchPackBoard = (index: number): Level => packBoard(WATCH_PACK_POSITIONS[index]!);
+
   /**
    * Runs one piece of a board on the main thread. True when the board is finished and handed over.
    * Generating can only fail through a bug; even then watch() must resolve, so a pack board stands in.
@@ -129,7 +152,7 @@ export function createLevelSource(options: LevelSourceOptions = {}): LevelSource
       if (!step.done) return false;
       level = step.value;
     } catch {
-      level = { ...packBoard(FTUE_BOARDS + (job.key.index % WATCH_PACK_BOARDS)), id: watchLevelId(job.key) };
+      level = { ...watchPackBoard(job.key.index % WATCH_PACK_BOARDS), id: watchLevelId(job.key) };
     }
     const at = queue.indexOf(job);
     if (at >= 0) queue.splice(at, 1);
@@ -297,7 +320,7 @@ export function createLevelSource(options: LevelSourceOptions = {}): LevelSource
       if (wanted && ready.job) hurry(ready.job);
       return ready.promise;
     }
-    if (k.index < WATCH_PACK_BOARDS) return Promise.resolve({ ...packBoard(FTUE_BOARDS + k.index), id: watchLevelId(k) });
+    if (k.index < WATCH_PACK_BOARDS) return Promise.resolve({ ...watchPackBoard(k.index), id: watchLevelId(k) });
 
     let deliver!: (level: Level) => void;
     const promise = new Promise<Level>((resolve) => {

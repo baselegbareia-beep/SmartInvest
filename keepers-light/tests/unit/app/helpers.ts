@@ -42,6 +42,8 @@ const GRADE: Level['grade'] = {
   difficulty: 10,
   casualWins: 90,
   playouts: 100,
+  carefulWins: 100,
+  thumbWins: 100,
   solutions: 2,
   solutionsCapped: false,
   forcedSteps: 1,

@@ -37,11 +37,17 @@ interface Row {
   night: number;
   tier: number;
   difficulty: number;
+  /** The wins of the three simulated players (src/core/difficulty.ts): casual of 200, careful and thumb of 100. */
+  casual: number;
+  careful: number;
+  thumb: number;
   cells: number;
   mechanics: string;
   wanted: boolean;
   /** The casual walker wins more often than the recipe allows: kept only because no attempt did better. */
   corridor: boolean;
+  /** The careful or the corners-first player wins more often than the recipe allows: kept only because no attempt did better. */
+  flat: boolean;
   ms: number;
 }
 
@@ -157,6 +163,18 @@ function report(rows: Row[]): void {
   console.log(`  in a wanted tier: ${wanted} of ${rows.length} (${((100 * wanted) / rows.length).toFixed(1)}%)`);
   const corridors = rows.filter((row) => row.corridor).map((row) => row.night);
   console.log(`  corridors kept as a last resort: ${corridors.length}${corridors.length > 0 ? ` (nights ${corridors.join(', ')})` : ''}`);
+  const flat = rows.filter((row) => row.flat).map((row) => row.night);
+  console.log(`  boards over a careful or corners-first cap kept as a last resort: ${flat.length}${flat.length > 0 ? ` (nights ${flat.join(', ')})` : ''}`);
+
+  console.log('\nThe three players by weekday (generated nights): median wins, and the nights the corners-first player wins 95 of 100 or more:');
+  console.log('       casual/200  careful/100  thumb/100  thumb 95+');
+  for (let dow = 0; dow < 7; dow++) {
+    const day = rows.filter((row) => (row.night - 1) % 7 === dow);
+    if (day.length === 0) continue;
+    const median = (wins: (row: Row) => number): string => String(percentile(day.map(wins).sort((a, b) => a - b), 0.5));
+    const habitual = day.filter((row) => row.thumb >= 95).length;
+    console.log(`  ${WEEKDAYS[dow]}  ${median((row) => row.casual).padStart(10)}  ${median((row) => row.careful).padStart(11)}  ${median((row) => row.thumb).padStart(9)}  ${String(habitual).padStart(9)}`);
+  }
 
   console.log('\nMechanics, first six weeks:');
   for (let week = 0; week < 6; week++) {
@@ -196,10 +214,14 @@ function write(mode: Mode): void {
       night,
       tier: TIERS.indexOf(level.grade.tier),
       difficulty: level.grade.difficulty,
+      casual: level.grade.casualWins,
+      careful: level.grade.carefulWins,
+      thumb: level.grade.thumbWins,
       cells: level.grade.cells,
       mechanics: mechanicsOf(level).join('+') || 'base',
       wanted: recipe.tiers.includes(level.grade.tier),
       corridor: recipe.maxWins !== undefined && level.grade.casualWins > recipe.maxWins,
+      flat: (recipe.maxCareful !== undefined && level.grade.carefulWins > recipe.maxCareful) || (recipe.maxThumb !== undefined && level.grade.thumbWins > recipe.maxThumb),
       ms,
     });
   }

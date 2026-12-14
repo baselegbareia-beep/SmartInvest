@@ -12,7 +12,7 @@ import { DAY, seededRandom } from './helpers';
 
 /**
  * The decision is tried on the nights as they are stored, so that what a player is given follows
- * the real calendar: mirrors from night 8, fog from 15, bridges from 22, all three on night 35.
+ * the real calendar: fog from night 8, mirrors from 15, bridges from 22, all three on night 35.
  */
 const levels = createLevelSource();
 afterAll(() => levels.dispose());
@@ -52,14 +52,14 @@ describe('lessonsDue (plan-2: a late joiner meets one mechanic at a time)', () =
     const carried = (night: number): string => mechanicsOf(levels.daily(night)).join('+');
     expect([7, 8, 9, 15, 16, 18, 22, 23, 25, 29, 35].map(carried)).toEqual([
       '',
-      'mirror',
-      'mirror',
       'fog',
       'fog',
+      'mirror',
+      'mirror',
       'mirror+fog',
       'bridge',
       'bridge',
-      'mirror+bridge',
+      'fog+bridge',
       'mirror',
       'mirror+fog+bridge',
     ]);
@@ -82,20 +82,20 @@ describe('lessonsDue (plan-2: a late joiner meets one mechanic at a time)', () =
     expect(due(newcomer(), GAME.mechanicDebutNight.fog)).toEqual([]);
     expect(due(newcomer(), GAME.mechanicDebutNight.bridge)).toEqual([]);
     // Night 22 brings bridges alone; a puzzle that brought an older mechanic with them would ask for that one.
-    const both: Level = { ...levels.daily(22), mirrors: levels.daily(25).mirrors };
+    const both: Level = { ...levels.daily(22), mirrors: levels.daily(26).mirrors };
     expect(mechanicsOf(both)).toEqual(['mirror', 'bridge']);
     expect(lessonsDue(newcomer(), both, 22)).toEqual(['mirror']);
   });
 
   it("a newcomer is given the mechanics of tonight's puzzle, in the order they were introduced", () => {
     expect(due(newcomer(), 7)).toEqual([]);
-    expect(due(newcomer(), 9)).toEqual(['mirror']);
-    expect(due(newcomer(), 16)).toEqual(['fog']);
-    expect(due(newcomer(), 18)).toEqual(['mirror', 'fog']);
+    expect(due(newcomer(), 9)).toEqual(['fog']);
+    expect(due(newcomer(), 16)).toEqual(['mirror']);
+    expect(due(newcomer(), 18)).toEqual(['fog', 'mirror']);
     expect(due(newcomer(), 23)).toEqual(['bridge']);
-    expect(due(newcomer(), 25)).toEqual(['mirror', 'bridge']);
+    expect(due(newcomer(), 25)).toEqual(['fog', 'bridge']);
     expect(due(newcomer(), 29)).toEqual(['mirror']);
-    expect(due(newcomer(), 35)).toEqual(['mirror', 'fog', 'bridge']);
+    expect(due(newcomer(), 35)).toEqual(['fog', 'mirror', 'bridge']);
   });
 
   it("only for what tonight's puzzle carries: a plain night asks for nothing, whatever the player has missed", () => {
@@ -103,16 +103,17 @@ describe('lessonsDue (plan-2: a late joiner meets one mechanic at a time)', () =
       const level = levels.daily(night);
       const asked = lessonsDue(newcomer(), level, night);
       const debutsTonight = (mechanic: Mechanic): boolean => GAME.mechanicDebutNight[mechanic] === night;
-      expect(asked, `night ${night}`).toEqual(mechanicsOf(level).filter((mechanic) => !debutsTonight(mechanic)));
+      const byDebut = (a: Mechanic, b: Mechanic): number => GAME.mechanicDebutNight[a] - GAME.mechanicDebutNight[b];
+      expect(asked, `night ${night}`).toEqual(mechanicsOf(level).filter((mechanic) => !debutsTonight(mechanic)).sort(byDebut));
     }
   });
 
   it('a player who knows mirrors is given the others only', () => {
     const save = knowing('mirror');
-    expect(due(save, 9)).toEqual([]);
+    expect(due(save, 9)).toEqual(['fog']);
     expect(due(save, 29)).toEqual([]);
     expect(due(save, 18)).toEqual(['fog']);
-    expect(due(save, 25)).toEqual(['bridge']);
+    expect(due(save, 25)).toEqual(['fog', 'bridge']);
     expect(due(save, 35)).toEqual(['fog', 'bridge']);
     expect(due(knowing('mirror', 'bridge'), 35)).toEqual(['fog']);
     expect(due(knowing('fog', 'bridge'), 35)).toEqual(['mirror']);
@@ -136,11 +137,11 @@ describe('lessonsDue (plan-2: a late joiner meets one mechanic at a time)', () =
 
     // A hint asked for before the first move is stored with the keeper alone.
     save.daily.progress = { ...line, hints: 1, moves: 0, path: [level.start] };
-    expect(due(save, 35)).toEqual(['mirror', 'fog', 'bridge']);
+    expect(due(save, 35)).toEqual(['fog', 'mirror', 'bridge']);
 
     // A line left over from another night is not tonight's.
     save.daily.progress = { ...line, levelId: levels.daily(34).id, path: [0, 1, 2] };
-    expect(due(save, 35)).toEqual(['mirror', 'fog', 'bridge']);
+    expect(due(save, 35)).toEqual(['fog', 'mirror', 'bridge']);
   });
 
   it('changes nothing in the save', () => {
@@ -153,7 +154,7 @@ describe('lessonsDue (plan-2: a late joiner meets one mechanic at a time)', () =
 
 describe('lessonNight', () => {
   it("is the night the mechanic first appeared, and that night's puzzle is small and carries it", () => {
-    expect([lessonNight('mirror'), lessonNight('fog'), lessonNight('bridge')]).toEqual([8, 15, 22]);
+    expect([lessonNight('mirror'), lessonNight('fog'), lessonNight('bridge')]).toEqual([15, 8, 22]);
     for (const mechanic of ['mirror', 'fog', 'bridge'] as const) {
       const level = levels.daily(lessonNight(mechanic));
       expect(mechanicsOf(level), mechanic).toEqual([mechanic]);

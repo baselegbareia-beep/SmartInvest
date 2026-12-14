@@ -11,7 +11,7 @@ const SAMPLE: PackedLevel = {
   fog: [7, 3 + 4 * 2],
   sol: 'E',
   seed: 4000000000,
-  grade: [2, 77, 46, 200, 12, 1, 9],
+  grade: [2, 77, 46, 200, 12, 1, 9, 63, 41],
 };
 
 function broken(change: (packed: Record<string, unknown>) => void): PackedLevel {
@@ -41,7 +41,7 @@ describe('codec', () => {
       fog: [7, 11],
       solution: [0, 1],
       seed: 4000000000,
-      grade: { tier: 'medium', difficulty: 77, casualWins: 46, playouts: 200, solutions: 12, solutionsCapped: true, forcedSteps: 9, cells: 10 },
+      grade: { tier: 'medium', difficulty: 77, casualWins: 46, playouts: 200, carefulWins: 63, thumbWins: 41, solutions: 12, solutionsCapped: true, forcedSteps: 9, cells: 10 },
     });
   });
 
@@ -92,10 +92,13 @@ describe('codec', () => {
       ['sol off the board', broken((p) => (p.sol = 'N')), /sol leaves the island/],
       ['negative seed', broken((p) => (p.seed = -1)), /seed must be/],
       ['seed too large', broken((p) => (p.seed = 2 ** 32)), /seed must be/],
-      ['short grade', broken((p) => (p.grade = [1, 2, 3])), /grade must be seven/],
-      ['fractional grade', broken((p) => (p.grade = [2, 77.5, 46, 200, 12, 1, 9])), /grade must be seven/],
-      ['tier out of range', broken((p) => (p.grade = [5, 77, 46, 200, 12, 1, 9])), /tier out of range/],
-      ['capped flag out of range', broken((p) => (p.grade = [2, 77, 46, 200, 12, 2, 9])), /solutionsCapped must be 0 or 1/],
+      ['short grade', broken((p) => (p.grade = [1, 2, 3])), /grade must be nine/],
+      ['grade of the old seven numbers', broken((p) => (p.grade = [2, 77, 46, 200, 12, 1, 9])), /grade must be nine/],
+      ['fractional grade', broken((p) => (p.grade = [2, 77.5, 46, 200, 12, 1, 9, 63, 41])), /grade must be nine/],
+      ['negative look-ahead wins', broken((p) => (p.grade = [2, 77, 46, 200, 12, 1, 9, -1, 41])), /grade must be nine/],
+      ['fractional look-ahead wins', broken((p) => (p.grade = [2, 77, 46, 200, 12, 1, 9, 63, 4.5])), /grade must be nine/],
+      ['tier out of range', broken((p) => (p.grade = [5, 77, 46, 200, 12, 1, 9, 63, 41])), /tier out of range/],
+      ['capped flag out of range', broken((p) => (p.grade = [2, 77, 46, 200, 12, 2, 9, 63, 41])), /solutionsCapped must be 0 or 1/],
     ];
     for (const [name, packed, message] of cases) expect(() => unpackLevel(packed), name).toThrow(message);
   });

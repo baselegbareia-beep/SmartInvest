@@ -36,6 +36,8 @@ export function makeLevel(parts: {
       difficulty: 0,
       casualWins: 200,
       playouts: 200,
+      carefulWins: 100,
+      thumbWins: 100,
       solutions: 1,
       solutionsCapped: false,
       forcedSteps: 0,

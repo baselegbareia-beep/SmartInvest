@@ -36,9 +36,19 @@ export interface Recipe {
    */
   maxWins?: number;
   /**
+   * The most playouts the two-ahead player may win (out of LOOKAHEAD_PLAYOUTS in difficulty.ts).
+   * A board above it is flat: two moves of care walk through it everywhere, so it has no moment of
+   * thought, and the generator passes it over while any attempt produces something else. Absent:
+   * no limit.
+   */
+  maxCareful?: number;
+  /** The same for the corners-first player: above it, the habit of taking corners first walks through the board. Absent: no limit. */
+  maxThumb?: number;
+  /**
    * Debut boards: every requested lantern, mirror, bridge and fogged tile must be placed, and each
    * mechanic on the board must matter (the solver finds strictly fewer solutions with it than
-   * with it removed).
+   * with it removed) and be met by the reference line (somewhere along it, the mechanic's own rule
+   * refuses a free tile beside the head: generator.ts, mechanicMet).
    */
   strict?: boolean;
   /**
@@ -48,8 +58,12 @@ export interface Recipe {
   shape?: string[];
 }
 
-/** Night Watch boards 0..16 of every run are the hand-checked boards 3..19 of first-nights.json. */
-export const WATCH_PACK_BOARDS = 17;
+/**
+ * Night Watch boards 0..19 of every run are hand-checked boards of first-nights.json, in the order
+ * PACK_ORDER of levelSource.ts: four whole laps of five, so the generated boards from index 20 on
+ * start a lap at its first board.
+ */
+export const WATCH_PACK_BOARDS = 20;
 
 /** Mechanics in the one order used everywhere: watch keys, codes, analytics. */
 export const MECHANIC_ORDER: readonly Mechanic[] = ['mirror', 'fog', 'bridge'];
@@ -92,25 +106,43 @@ export function weekdayOf(night: number): number {
   return (nightOf(night) - 1) % 7;
 }
 
+/** The given mechanics in MECHANIC_ORDER. */
+function inOrder(mechanics: readonly Mechanic[]): Mechanic[] {
+  return MECHANIC_ORDER.filter((m) => mechanics.includes(m));
+}
+
+/** The mechanics by debut night (GAME.mechanicDebutNight), earliest first; a tie keeps MECHANIC_ORDER. */
+function debutOrder(): Mechanic[] {
+  const debut = GAME.mechanicDebutNight;
+  return MECHANIC_ORDER.slice().sort((a, b) => debut[a] - debut[b] || MECHANIC_ORDER.indexOf(a) - MECHANIC_ORDER.indexOf(b));
+}
+
 /**
- * Mechanics on the daily board of a night, in the order mirror, fog, bridge.
+ * Mechanics on the daily board of a night, in MECHANIC_ORDER (mirror, fog, bridge). That is an
+ * encoding order (watch codes, analytics); the teaching order is the debut order.
  *
- * Nights 1-7 none; 8-14 mirrors; 15-21 fog, with mirrors from Thursday; 22-28 bridges, with one
- * earlier mechanic from Thursday. From night 29 every week deals Monday to Wednesday one mechanic
- * each (all three, in an order chosen by a hash of the week), Thursday to Saturday the three
- * pairs (in a hashed order) and Sunday all three. Every mechanic therefore appears four times a
- * week, and at least twice in ANY seven consecutive nights: a window that straddles two weeks
+ * Call the mechanics first, second and third by their debut night (GAME.mechanicDebutNight: fog on
+ * night 8, mirrors on 15, bridges on 22, each a Monday). Before the first debut, none. In the first
+ * one's week, the first one alone. In the second one's week, Monday to Wednesday the second one
+ * alone, Thursday to Sunday the first and the second. In the third one's week, Monday to Wednesday
+ * the third one alone, Thursday and Saturday the first with it, Friday and Sunday the second with
+ * it. From the week after (night 29) every week deals Monday to Wednesday one mechanic each (all
+ * three, in an order chosen by a hash of the week), Thursday to Saturday the three pairs (in a
+ * hashed order) and Sunday all three. Every mechanic therefore appears four times a week, and at
+ * least twice in ANY seven consecutive nights from night 29: a window that straddles two weeks
  * still holds a whole Sunday or a whole Thursday-to-Saturday run, plus enough of the rest.
  */
 export function dailyMechanics(night: number): Mechanic[] {
   const n = nightOf(night);
   const dow = weekdayOf(n);
-  if (n < GAME.mechanicDebutNight.mirror) return [];
-  if (n < GAME.mechanicDebutNight.fog) return ['mirror'];
-  if (n < GAME.mechanicDebutNight.bridge) return dow >= 3 ? ['mirror', 'fog'] : ['fog'];
-  if (n < GAME.mechanicDebutNight.bridge + 7) {
-    if (dow < 3) return ['bridge'];
-    return dow % 2 === 1 ? ['mirror', 'bridge'] : ['fog', 'bridge'];
+  const [first, second, third] = debutOrder() as [Mechanic, Mechanic, Mechanic];
+  const debut = GAME.mechanicDebutNight;
+  if (n < debut[first]) return [];
+  if (n < debut[second]) return [first];
+  if (n < debut[third]) return dow < 3 ? [second] : inOrder([first, second]);
+  if (n < debut[third] + 7) {
+    if (dow < 3) return [third];
+    return inOrder(dow % 2 === 1 ? [first, third] : [second, third]);
   }
   if (dow === 6) return MECHANIC_ORDER.slice();
   const week = Math.floor((n - 1) / 7);
@@ -126,20 +158,34 @@ interface DailyShape {
   coverageBase: number;
   coverageSpread: number;
   tiers: DifficultyTier[];
+  /** Recipe.maxCareful of the day; absent: none. */
+  maxCareful?: number;
+  /** Recipe.maxThumb of the day. */
+  maxThumb: number;
 }
 
-/** Monday to Sunday. The box grows and the wanted tier rises through the week. */
+/**
+ * Monday to Sunday. The box grows and the wanted tier rises through the week.
+ *
+ * The caps give every night a moment of thought: the corners-first habit never walks through a
+ * board (no cap lets it win 95 times in 100), and two moves of care get through less often as the
+ * week goes on. Measured over nights 1 to 140: Monday's and Wednesday's two-ahead caps sit loose
+ * (95, 85) because tighter ones made Monday harder for a casual player and changed nothing on
+ * Wednesday, where the corners-first cap is the one that holds; Sunday leaves the two-ahead player
+ * free and gives the habit 55, because tighter caps pushed its boards to expert.
+ */
 const DAILY_SHAPES: readonly DailyShape[] = [
-  { w: 4, h: 5, coverageBase: 76, coverageSpread: 16, tiers: ['gentle', 'easy'] },
-  { w: 5, h: 5, coverageBase: 72, coverageSpread: 14, tiers: ['easy', 'gentle'] },
-  { w: 5, h: 5, coverageBase: 74, coverageSpread: 14, tiers: ['easy', 'medium'] },
-  { w: 5, h: 6, coverageBase: 74, coverageSpread: 14, tiers: ['medium', 'easy'] },
-  { w: 6, h: 6, coverageBase: 76, coverageSpread: 13, tiers: ['medium'] },
-  { w: 6, h: 6, coverageBase: 80, coverageSpread: 13, tiers: ['medium', 'hard'] },
-  { w: 6, h: 7, coverageBase: 78, coverageSpread: 13, tiers: ['hard', 'medium', 'expert'] },
+  { w: 4, h: 5, coverageBase: 76, coverageSpread: 16, tiers: ['easy', 'gentle'], maxCareful: 95, maxThumb: 90 },
+  { w: 5, h: 5, coverageBase: 72, coverageSpread: 14, tiers: ['easy', 'gentle'], maxCareful: 80, maxThumb: 85 },
+  { w: 5, h: 5, coverageBase: 74, coverageSpread: 14, tiers: ['easy', 'medium'], maxCareful: 85, maxThumb: 85 },
+  { w: 5, h: 6, coverageBase: 74, coverageSpread: 14, tiers: ['medium', 'easy'], maxCareful: 60, maxThumb: 75 },
+  { w: 6, h: 6, coverageBase: 76, coverageSpread: 13, tiers: ['medium'], maxCareful: 50, maxThumb: 70 },
+  { w: 6, h: 6, coverageBase: 80, coverageSpread: 13, tiers: ['medium', 'hard'], maxCareful: 45, maxThumb: 60 },
+  { w: 6, h: 7, coverageBase: 78, coverageSpread: 13, tiers: ['hard', 'medium', 'expert'], maxThumb: 55 },
 ];
 
-const DAILY_ATTEMPTS = 48;
+/** Attempts per night. Most of them end after the walker; the caps make a few more of them needed. */
+const DAILY_ATTEMPTS = 64;
 
 /** Land tiles a recipe asks for (the generator rounds the same way). */
 export function landTarget(w: number, h: number, coverage: number): number {
@@ -168,6 +214,8 @@ export function dailyRecipe(night: number): Recipe {
   const style = hash32(DAILY_STYLE_SALT, n);
   const mechanics = dailyMechanics(n);
   const debut = n === GAME.mechanicDebutNight.mirror || n === GAME.mechanicDebutNight.fog || n === GAME.mechanicDebutNight.bridge;
+  // A debut night is the newcomer's first board: it is held to Monday's caps whatever its weekday.
+  const caps = debut ? DAILY_SHAPES[0]! : shape;
   const coverage = shape.coverageBase + (style % shape.coverageSpread);
   const land = landTarget(shape.w, shape.h, coverage);
   const recipe: Recipe = {
@@ -179,6 +227,8 @@ export function dailyRecipe(night: number): Recipe {
     tiers: shape.tiers.slice(),
     attempts: DAILY_ATTEMPTS,
     maxWins: MAX_CASUAL_WINS,
+    ...(caps.maxCareful !== undefined ? { maxCareful: caps.maxCareful } : {}),
+    maxThumb: caps.maxThumb,
   };
   if (debut) {
     // A small board built around the newcomer: at least 2 mirrors, 3 fogged tiles or 1 bridge.
@@ -195,12 +245,16 @@ export function dailySeed(night: number): number {
   return hash32(DAILY_SEED_SALT, nightOf(night));
 }
 
+/** A board index in range: a whole number from 0 to MAX_WATCH_INDEX. */
+function watchIndexOf(index: number): number {
+  return Number.isFinite(index) ? Math.min(MAX_WATCH_INDEX, Math.max(0, Math.floor(index))) : 0;
+}
+
 /** The key with its fields in range and its mechanics de-duplicated in the order mirror, fog, bridge. */
 export function normalizeWatchKey(key: WatchKey): WatchKey {
-  const index = Number.isFinite(key.index) ? Math.min(MAX_WATCH_INDEX, Math.max(0, Math.floor(key.index))) : 0;
   return {
     seedBase: key.seedBase >>> 0,
-    index,
+    index: watchIndexOf(key.index),
     mechanics: MECHANIC_ORDER.filter((m) => key.mechanics.includes(m)),
     curve: key.curve === 'linear' ? 'linear' : 'saw',
   };
@@ -232,6 +286,9 @@ interface WatchSlot {
   fuller: number;
   /** The one hard board of the lap: `hard` is held out for; `medium` is what is kept when no attempt gave it. */
   peak: boolean;
+  /** Recipe.maxCareful and Recipe.maxThumb of the slot; absent on the rest board, which has none. */
+  maxCareful?: number;
+  maxThumb?: number;
 }
 
 /**
@@ -239,16 +296,38 @@ interface WatchSlot {
  *
  * The three easy boards are not the same board three times: the first is the lightest (the
  * smallest island of the three, one mechanic at most), the second and third may carry two
- * mechanics and each has a slightly fuller island than the one before. All three want `easy`.
- * The fourth is the peak. The fifth is one size smaller, light, and wants `gentle`.
+ * mechanics and each has a slightly fuller island than the one before. All three want `easy`,
+ * and none may be walked through by care or habit nine times in ten (the caps), so that even
+ * an easy board is not a plain corridor. The fourth is the peak: it asks for a plan, so the
+ * two-ahead player may win it at most two times in five and the corners-first player half the
+ * time. The fifth is one size smaller, light, wants `gentle`, and has no caps: it is the rest.
  */
 const SAW: readonly WatchSlot[] = [
-  { tiers: ['easy', 'gentle'], smaller: false, light: true, fuller: 0, peak: false },
-  { tiers: ['easy', 'gentle'], smaller: false, light: false, fuller: 1, peak: false },
-  { tiers: ['easy', 'gentle'], smaller: false, light: false, fuller: 2, peak: false },
-  { tiers: ['hard', 'medium'], smaller: false, light: false, fuller: 0, peak: true },
+  { tiers: ['easy', 'gentle'], smaller: false, light: true, fuller: 0, peak: false, maxCareful: 90, maxThumb: 90 },
+  { tiers: ['easy', 'gentle'], smaller: false, light: false, fuller: 1, peak: false, maxCareful: 90, maxThumb: 90 },
+  { tiers: ['easy', 'gentle'], smaller: false, light: false, fuller: 2, peak: false, maxCareful: 90, maxThumb: 90 },
+  { tiers: ['hard', 'medium'], smaller: false, light: false, fuller: 0, peak: true, maxCareful: 40, maxThumb: 50 },
   { tiers: ['gentle', 'easy'], smaller: true, light: true, fuller: 0, peak: false },
 ];
+
+/** Where a board stands in its lap of five: `at` 1..5, and `peak`, the lap's harder board (4). */
+export interface LapSlot {
+  at: number;
+  peak: number;
+}
+
+/**
+ * Where the Night Watch board at `index` stands in its lap, for the lap marks. On the saw every
+ * board has one, from board 1: the pack's twenty boards are four laps of the same shape
+ * (PACK_ORDER in levelSource.ts) and the generated boards carry on from there. The linear curve
+ * has laps only while it plays the pack; past it, null. (A friend's island is not part of a run
+ * and has no lap: the caller does not ask.)
+ */
+export function watchLapSlot(index: number, curve: WatchKey['curve']): LapSlot | null {
+  const i = watchIndexOf(index);
+  if (curve === 'linear' && i >= WATCH_PACK_BOARDS) return null;
+  return { at: (i % SAW.length) + 1, peak: SAW.findIndex((slot) => slot.peak) + 1 };
+}
 
 /** Boxes from small to large; a lap's box is capped at 6x6 so a board stays 30 to 90 seconds long. */
 const WATCH_BOXES: readonly (readonly [number, number])[] = [
@@ -332,8 +411,8 @@ const WATCH_ATTEMPTS = 40;
 const SAW_ATTEMPTS = 64;
 
 /**
- * The recipe of a generated Night Watch board (index 17 and later; earlier indices come from the
- * pack and are treated here as the first generated board).
+ * The recipe of a generated Night Watch board (index WATCH_PACK_BOARDS and later; earlier indices
+ * come from the pack and are treated here as the first generated board).
  */
 export function watchRecipe(key: WatchKey): Recipe {
   const k = normalizeWatchKey(key);
@@ -368,6 +447,8 @@ export function watchRecipe(key: WatchKey): Recipe {
     attempts: slot ? SAW_ATTEMPTS : WATCH_ATTEMPTS,
     maxWins: MAX_CASUAL_WINS,
   };
+  if (slot?.maxCareful !== undefined) recipe.maxCareful = slot.maxCareful;
+  if (slot?.maxThumb !== undefined) recipe.maxThumb = slot.maxThumb;
   if (slot?.peak) recipe.tierPatience = recipe.attempts;
   return recipe;
 }

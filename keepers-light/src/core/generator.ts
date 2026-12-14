@@ -1,10 +1,24 @@
 import type { Mechanic } from '../config/game';
 import type { DifficultyTier } from '../contracts/events';
 import { ChainCheck, neighbourTable } from './chain';
-import { asLevel, casualWinsSteps, gradeFromWinsSteps, gradeLevel, PLAYOUTS, SOLUTION_CAP, SOLUTION_COUNT_NODE_BUDGET, tierOf, TIERS } from './difficulty';
+import {
+  asLevel,
+  carefulWinsSteps,
+  casualWinsSteps,
+  gradeFromWinsSteps,
+  gradeLevel,
+  gradeLevelSteps,
+  LOOKAHEAD_PLAYOUTS,
+  PLAYOUTS,
+  SOLUTION_CAP,
+  SOLUTION_COUNT_NODE_BUDGET,
+  thumbWinsSteps,
+  tierOf,
+  TIERS,
+} from './difficulty';
 import { landTarget, type Recipe } from './recipes';
 import { hash32, mulberry32, pickWeighted, randInt, shuffle, type Rng } from './rng';
-import { axisOf, Board, isSolution, Line, mechanicsOf, mirrorFor } from './rules';
+import { axisOf, Board, isSolution, Line, mechanicsOf, mirrorFor, type Refusal } from './rules';
 import { solveSteps } from './solver';
 import { finish, type Steps } from './steps';
 import type { BridgeAxis, Dir, Level, MirrorKind } from './types';
@@ -610,6 +624,37 @@ function* mechanicMattersSteps(level: Level, mechanic: Mechanic): Steps<boolean>
   return matters;
 }
 
+/** The refusals that are a mechanic's own rule at work (rules.ts, Refusal). */
+const OWN_REFUSALS: Record<Mechanic, readonly Refusal[]> = {
+  mirror: ['mirror'],
+  fog: ['fog'],
+  bridge: ['bridge_exit', 'bridge_side'],
+};
+
+/**
+ * True when the reference line meets the mechanic: somewhere along `level.solution`, a tile beside
+ * the head, on the island and not yet covered, is refused by the mechanic's own rule (a mirror's
+ * turn, a bridge's axis, fog). A mechanic can matter (it removes solutions) and still sit only
+ * where the line has no other way on, so that whoever draws the line passes it without seeing it
+ * do anything. A debut board is a newcomer's first sight of its mechanic, so it must not be like
+ * that.
+ */
+export function mechanicMet(level: Level, mechanic: Mechanic): boolean {
+  const board = new Board(level);
+  const line = new Line(board);
+  const own = OWN_REFUSALS[mechanic];
+  for (let i = 0; i < level.solution.length; i++) {
+    if (i > 0) line.push(level.solution[i]!);
+    for (let dir = 0; dir < 4; dir++) {
+      const to = board.neighbour(line.head, dir as Dir);
+      if (to < 0) continue;
+      const verdict = line.check(to);
+      if (verdict.reason !== null && own.includes(verdict.reason)) return true;
+    }
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------------------------------------
 // 4. Aim
 // ---------------------------------------------------------------------------------------------
@@ -628,6 +673,12 @@ interface Standing {
   broken: number;
   /** 1 when the walker wins more often than the recipe's `maxWins`: a board with no wrong move to make. */
   corridor: number;
+  /**
+   * 1 when the two-ahead player wins more often than the recipe's `maxCareful` or the
+   * corners-first player more often than its `maxThumb`: a board that care or habit walks through,
+   * with no moment of thought.
+   */
+  flat: number;
   /** Steps from the board's tier to the nearest wanted tier. */
   miss: number;
   /** Position of the tier among the wanted tiers (0 = most wanted). */
@@ -637,24 +688,33 @@ interface Standing {
 }
 
 interface Scored extends Standing {
+  /** The board, graded. Its two look-ahead counts are final only where `careful` and `thumb` are not null. */
   level: Level;
+  /** The look-ahead players' exact wins, or null where a run was cut short at a cap or not needed (see LookAt). */
+  careful: number | null;
+  thumb: number | null;
 }
 
 function beats(a: Standing, b: Standing): boolean {
   if (a.broken !== b.broken) return a.broken < b.broken;
   if (a.corridor !== b.corridor) return a.corridor < b.corridor;
+  if (a.flat !== b.flat) return a.flat < b.flat;
   if (a.miss !== b.miss) return a.miss < b.miss;
   if (a.rank !== b.rank) return a.rank < b.rank;
   return a.idle < b.idle;
 }
 
-/** Where a board with this many walker wins stands before it is proved: as if it met a strict recipe and none of its mechanics were idle. */
+/**
+ * Where a board with this many walker wins stands before it is proved: as if it met a strict
+ * recipe and the recipe's caps, and none of its mechanics were idle.
+ */
 function standingOf(recipe: Recipe, wanted: readonly DifficultyTier[], wins: number): Standing {
   const tier = tierOf(wins, PLAYOUTS);
   const miss = tierMiss(tier, wanted);
   return {
     broken: 0,
     corridor: recipe.maxWins !== undefined && wins > recipe.maxWins ? 1 : 0,
+    flat: 0,
     miss,
     rank: miss === 0 ? wanted.indexOf(tier) : wanted.length,
     idle: 0,
@@ -678,19 +738,62 @@ function winsWindow(recipe: Recipe, wanted: readonly DifficultyTier[], best: Sta
   return { least, most };
 }
 
-/** Proves the board with the independent solver, counts its solutions and checks that its mechanics matter. */
-function* scoreSteps(recipe: Recipe, built: Built, wins: number, corridor: number, miss: number, rank: number): Steps<Scored | null> {
-  const grade = yield* gradeFromWinsSteps(built.draft, wins);
+/** What the look-ahead players said about a board, against the recipe's caps. */
+interface LookAt {
+  flat: number;
+  /** Exact wins, or null: not run (no cap), or stopped once past the cap (`flat` is then 1). */
+  careful: number | null;
+  thumb: number | null;
+}
+
+/**
+ * Runs the two-ahead player against `maxCareful` and the corners-first player against `maxThumb`,
+ * each only as far as it takes to know whether the board stays under its cap: a count under the
+ * cap is exact, one past it stops at once. The corners-first player is not asked once the
+ * two-ahead player has made the board flat. A recipe without caps runs neither.
+ */
+function* lookSteps(recipe: Recipe, draft: Draft): Steps<LookAt> {
+  let careful: number | null = null;
+  if (recipe.maxCareful !== undefined) {
+    yield;
+    const wins = yield* carefulWinsSteps(draft, LOOKAHEAD_PLAYOUTS, 0, recipe.maxCareful);
+    if (wins > recipe.maxCareful) return { flat: 1, careful: null, thumb: null };
+    careful = wins;
+  }
+  let thumb: number | null = null;
+  if (recipe.maxThumb !== undefined) {
+    yield;
+    const wins = yield* thumbWinsSteps(draft, LOOKAHEAD_PLAYOUTS, 0, recipe.maxThumb);
+    if (wins > recipe.maxThumb) return { flat: 1, careful, thumb: null };
+    thumb = wins;
+  }
+  return { flat: 0, careful, thumb };
+}
+
+/** Proves the board with the independent solver, counts its solutions and checks that its mechanics matter (and, for a strict recipe, that the line meets them). */
+function* scoreSteps(recipe: Recipe, built: Built, wins: number, standing: Standing, look: LookAt): Steps<Scored | null> {
+  // A look-ahead count still missing goes into the grade as 0 for now; countedSteps puts the real one in before the board leaves.
+  const grade = yield* gradeFromWinsSteps(built.draft, { casual: wins, careful: look.careful ?? 0, thumb: look.thumb ?? 0 });
   // The solver must find a line of its own, whatever the reference path says.
   if (grade.solutions === 0) return null;
   const level: Level = { ...built.draft, grade };
   let idle = 0;
+  let unmet = 0;
   for (const mechanic of mechanicsOf(level)) {
     yield;
     if (!(yield* mechanicMattersSteps(level, mechanic))) idle++;
+    if (recipe.strict && !mechanicMet(level, mechanic)) unmet++;
   }
-  const broken = recipe.strict && (!built.exact || idle > 0) ? 1 : 0;
-  return { level, broken, corridor, miss, rank, idle };
+  const broken = recipe.strict && (!built.exact || idle > 0 || unmet > 0) ? 1 : 0;
+  return { level, broken, corridor: standing.corridor, flat: look.flat, miss: standing.miss, rank: standing.rank, idle, careful: look.careful, thumb: look.thumb };
+}
+
+/** The chosen board with both look-ahead counts in its grade run to the end, so that the grade is what gradeLevel gives. */
+function* countedSteps(chosen: Scored): Steps<Level> {
+  const draft = chosen.level;
+  const carefulWins = chosen.careful ?? (yield* carefulWinsSteps(draft));
+  const thumbWins = chosen.thumb ?? (yield* thumbWinsSteps(draft));
+  return { ...draft, grade: { ...draft.grade, carefulWins, thumbWins } };
 }
 
 /** Attempts that pass before the next wanted tier of a recipe becomes acceptable, unless the recipe says otherwise (`tierPatience`). */
@@ -703,20 +806,24 @@ const ATTEMPTS_PER_TIER = 2;
  *
  * Attempts are tried in order and the best board so far is kept: one that meets a strict recipe
  * first, then one that is not a corridor (the walker wins it at most `recipe.maxWins` times), then
- * the nearest to a wanted tier, then the more wanted tier, then the one whose mechanics all
- * matter; among equals the earlier attempt. It is returned as soon as its tier is allowed: the
- * most wanted tier from the start, the second after ATTEMPTS_PER_TIER attempts (or the recipe's
- * `tierPatience`), the third after twice as many, and so on, so "most wanted first" shapes the mix
- * of tiers without throwing good boards away. For the first half of the attempts a board with an
- * idle mechanic is held back in the hope of the same tier with none. A corridor is never returned
- * early, whatever its tier. When the attempts run out, the best wins, so a corridor is returned
- * only when no attempt produced anything else (or, for a strict recipe, anything else that meets
- * it).
+ * one that is not flat (the two-ahead player wins it at most `recipe.maxCareful` times and the
+ * corners-first player at most `recipe.maxThumb` times), then the nearest to a wanted tier, then
+ * the more wanted tier, then the one whose mechanics all matter; among equals the earlier attempt.
+ * It is returned as soon as its tier is allowed: the most wanted tier from the start, the second
+ * after ATTEMPTS_PER_TIER attempts (or the recipe's `tierPatience`), the third after twice as
+ * many, and so on, so "most wanted first" shapes the mix of tiers without throwing good boards
+ * away. For the first half of the attempts a board with an idle mechanic is held back in the hope
+ * of the same tier with none. A corridor or a flat board is never returned early, whatever its
+ * tier. When the attempts run out, the best wins, so a corridor or a flat board is returned only
+ * when no attempt produced anything else (or, for a strict recipe, anything else that meets it).
  *
- * The walker is the costly part of an attempt, and most attempts are thrown away. So it is told
- * which counts could still replace the best board (winsWindow) and stops as soon as an attempt
- * cannot reach one. That saves work and nothing else: an attempt it cuts short is one that the
- * full count would have discarded too.
+ * The players are the costly part of an attempt, and most attempts are thrown away. So the walker
+ * is told which counts could still replace the best board (winsWindow) and stops as soon as an
+ * attempt cannot reach one; the look-ahead players run only on an attempt that could still replace
+ * the best board, and only as far as their caps; the solver runs only on an attempt that could
+ * still replace it once the caps are known. That saves work and nothing else: an attempt cut short
+ * is one that the full counts would have discarded too, and the board returned carries the full
+ * counts (countedSteps).
  */
 export function generateLevel(recipe: Recipe, seed: number, id: string): Level {
   return finish(generateLevelSteps(recipe, seed, id));
@@ -725,7 +832,7 @@ export function generateLevel(recipe: Recipe, seed: number, id: string): Level {
 /**
  * generateLevel(), a piece at a time (see steps.ts). This is the one implementation: it pauses
  * between attempts, between the islands and keepers one attempt tries, every few playouts of the
- * walker and every few hundred positions of a search, so that no piece is long enough to hold up
+ * players and every few hundred positions of a search, so that no piece is long enough to hold up
  * a frame even on a slow phone.
  */
 export function* generateLevelSteps(recipe: Recipe, seed: number, id: string): Steps<Level> {
@@ -742,27 +849,30 @@ export function* generateLevelSteps(recipe: Recipe, seed: number, id: string): S
       yield;
       const wins = yield* casualWinsSteps(built.draft, PLAYOUTS, open.least, open.most);
       const standing = standingOf(recipe, wanted, wins);
-      // Counting solutions is the expensive part: only for boards that could still replace the
-      // best, that is, boards that would beat it if they met a strict recipe with no idle mechanic.
-      // A count the walker cut short lies outside the window, so it never passes here.
-      const mayWin = best === null || beats(standing, best);
-      if (mayWin) {
-        yield;
-        const scored = yield* scoreSteps(recipe, built, wins, standing.corridor, standing.miss, standing.rank);
-        if (scored && (best === null || beats(scored, best))) {
-          best = scored;
-          open = winsWindow(recipe, wanted, best);
+      // The look-ahead players and the solver are the expensive part: only for boards that could
+      // still replace the best, that is, boards that would beat it if they met a strict recipe and
+      // the caps, with no idle mechanic. A count the walker cut short lies outside the window, so
+      // it never passes here.
+      if (best === null || beats(standing, best)) {
+        const look = yield* lookSteps(recipe, built.draft);
+        const capped: Standing = { ...standing, flat: look.flat };
+        if (best === null || beats(capped, best)) {
+          yield;
+          const scored = yield* scoreSteps(recipe, built, wins, capped, look);
+          if (scored && (best === null || beats(scored, best))) {
+            best = scored;
+            open = winsWindow(recipe, wanted, best);
+          }
         }
       }
     }
-    if (best !== null && best.broken === 0 && best.corridor === 0 && best.miss === 0) {
+    if (best !== null && best.broken === 0 && best.corridor === 0 && best.flat === 0 && best.miss === 0) {
       const allowed = 1 + Math.floor((attempt + 1) / perTier);
-      if (best.rank < allowed && (best.idle === 0 || attempt + 1 >= patience)) return best.level;
+      if (best.rank < allowed && (best.idle === 0 || attempt + 1 >= patience)) return yield* countedSteps(best);
     }
   }
-  if (best !== null) return best.level;
+  if (best !== null) return yield* countedSteps(best);
 
   const draft = fallbackDraft(recipe, seed, id);
-  const wins = yield* casualWinsSteps(draft);
-  return { ...draft, grade: yield* gradeFromWinsSteps(draft, wins) };
+  return { ...draft, grade: yield* gradeLevelSteps(draft) };
 }

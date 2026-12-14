@@ -27,7 +27,11 @@ import {
 const MIRROR_NIGHT = GAME.mechanicDebutNight.mirror;
 const FOG_NIGHT = GAME.mechanicDebutNight.fog;
 const BRIDGE_NIGHT = GAME.mechanicDebutNight.bridge;
-const LESSONS = [`daily-${MIRROR_NIGHT}`, `daily-${FOG_NIGHT}`, `daily-${BRIDGE_NIGHT}`];
+const MIRROR_LESSON = `daily-${MIRROR_NIGHT}`;
+const FOG_LESSON = `daily-${FOG_NIGHT}`;
+const BRIDGE_LESSON = `daily-${BRIDGE_NIGHT}`;
+/** The small islands in the order a newcomer meets them: by the night each mechanic first appeared. */
+const LESSONS = [FOG_LESSON, MIRROR_LESSON, BRIDGE_LESSON];
 const PUZZLE = `daily-${TONIGHT}`;
 
 /** Tonight's puzzle carries a bridge, a mirror and fog, and is one of the hard ones. */
@@ -58,22 +62,22 @@ describe('a small island first', () => {
   it('a newcomer whose puzzle carries all three plays three lessons in order, then tonight\'s puzzle', () => {
     const world = late();
 
-    // Mirrors: the note first, then the island they first appeared on.
+    // Fog: the note first, then the island it first appeared on.
     expect(world.view.loaded()).toEqual([LESSONS[0]]);
-    expect(world.view.board).toMatchObject({ entrance: 'first', review: false, spotlight: ['mirror'] });
-    expect(world.sheet('discovery').discovery.id).toBe('mirror');
+    expect(world.view.board).toMatchObject({ entrance: 'first', review: false, spotlight: ['fog'] });
+    expect(world.sheet('discovery').discovery.id).toBe('fog');
     expect(world.view.inputEnabled).toBe(false);
-    expect(subtitle(world)).toBe('A small island first · Mirrors');
+    expect(subtitle(world)).toBe('A small island first · Fog');
     world.answer('primary');
     expect(world.state().sheet).toBeNull();
     expect(world.view.inputEnabled).toBe(true);
     world.view.light();
 
-    // Fog: no sheet in between but its own note.
+    // Mirrors: no sheet in between but their own note.
     expect(world.view.loaded()).toEqual(LESSONS.slice(0, 2));
-    expect(world.view.board).toMatchObject({ entrance: 'next', spotlight: ['fog'] });
-    expect(world.sheet('discovery').discovery.id).toBe('fog');
-    expect(subtitle(world)).toBe('A small island first · Fog');
+    expect(world.view.board).toMatchObject({ entrance: 'next', spotlight: ['mirror'] });
+    expect(world.sheet('discovery').discovery.id).toBe('mirror');
+    expect(subtitle(world)).toBe('A small island first · Mirrors');
     world.answer('primary');
     world.view.light();
 
@@ -95,8 +99,8 @@ describe('a small island first', () => {
     expect(controls(world)).toEqual(['undo', 'restart', 'hint']);
     expect(Object.keys(world.save.discoveries).sort()).toEqual(['bridge', 'fog', 'mirror']);
     expect(world.analytics.of('discovery')).toEqual([
-      { id: 'mirror', mode: 'lesson' },
       { id: 'fog', mode: 'lesson' },
+      { id: 'mirror', mode: 'lesson' },
       { id: 'bridge', mode: 'lesson' },
     ]);
 
@@ -113,10 +117,10 @@ describe('a small island first', () => {
     const state = world.state();
     expect(state.bare).toBe(false);
     expect(state.tab).toBe('tonight');
-    expect(state.header.subtitle).toBe(HEADER.lesson('Mirrors'));
+    expect(state.header.subtitle).toBe(HEADER.lesson('Fog'));
     expect(state.header.streak).toMatchObject({ nights: 0 });
-    expect(state.play.hud).toEqual({ lit: 0, lanterns: 1, covered: 1, total: 4 });
-    expect(state.play.caption).toEqual({ text: "This small island is for trying mirrors. Tonight's puzzle follows.", tone: 'calm', spoken: false, said: 0 });
+    expect(state.play.hud).toEqual({ lit: 0, lanterns: 1, covered: 1, total: 3 });
+    expect(state.play.caption).toEqual({ text: "This small island is for trying fog. Tonight's puzzle follows.", tone: 'calm', spoken: false, said: 0 });
     expect(state.play.controls).toEqual([
       { id: 'undo', label: 'Undo', style: 'plain', glow: false, disabled: true },
       { id: 'restart', label: 'Restart', style: 'plain', glow: false, disabled: true },
@@ -132,7 +136,7 @@ describe('a small island first', () => {
     expect(world.state().play.caption.text).toBe('');
     expect(world.state().play.controls.map((control) => control.disabled)).toEqual([false, false, false, false]);
     world.press('undo');
-    expect(world.state().play.caption.text).toBe(CAPTIONS.lesson('mirrors'));
+    expect(world.state().play.caption.text).toBe(CAPTIONS.lesson('fog'));
 
     // While it is being lit and until the next board is there, nothing is offered.
     world.view.playSolution();
@@ -140,9 +144,9 @@ describe('a small island first', () => {
     expect(world.state().play.caption.text).toBe('');
     expect(world.state().play.result).toBeNull();
     world.view.celebrate();
-    expect(subtitle(world)).toBe(HEADER.lesson('Fog'));
+    expect(subtitle(world)).toBe(HEADER.lesson('Mirrors'));
     world.answer('primary');
-    expect(world.state().play.caption.text).toBe(CAPTIONS.lesson('fog'));
+    expect(world.state().play.caption.text).toBe(CAPTIONS.lesson('mirrors'));
     world.view.light();
     world.answer('primary');
     expect(world.state().play.caption.text).toBe(CAPTIONS.lesson('bridges'));
@@ -156,13 +160,13 @@ describe('a small island first', () => {
         save.discoveries.mirror = 1;
       },
     });
-    expect(world.view.loaded()).toEqual([LESSONS[1]]);
+    expect(world.view.loaded()).toEqual([FOG_LESSON]);
     world.answer('primary');
     world.view.light();
-    expect(world.view.loaded()).toEqual([LESSONS[1], LESSONS[2]]);
+    expect(world.view.loaded()).toEqual([FOG_LESSON, BRIDGE_LESSON]);
     world.answer('primary');
     world.view.light();
-    expect(world.view.loaded()).toEqual([LESSONS[1], LESSONS[2], PUZZLE]);
+    expect(world.view.loaded()).toEqual([FOG_LESSON, BRIDGE_LESSON, PUZZLE]);
     expect(world.analytics.of('discovery').map((props) => props.id)).toEqual(['fog', 'bridge']);
   });
 
@@ -172,16 +176,16 @@ describe('a small island first', () => {
     expect(plain.state().sheet).toBeNull();
 
     const mirrors = createWorld({ seed: veteran, prepare: (fakes) => (fakes.levels.dailies[TONIGHT] = mirrorBoard(PUZZLE)) });
-    expect(mirrors.view.loaded()).toEqual([LESSONS[0]]);
+    expect(mirrors.view.loaded()).toEqual([MIRROR_LESSON]);
     mirrors.answer('primary');
     mirrors.view.light();
-    expect(mirrors.view.loaded()).toEqual([LESSONS[0], PUZZLE]);
+    expect(mirrors.view.loaded()).toEqual([MIRROR_LESSON, PUZZLE]);
     expect(mirrors.state().sheet).toBeNull();
   });
 
   it('not on the night a mechanic first appears: that night\'s puzzle is its own lesson', () => {
     const world = createWorld({ seed: veteran, nowMs: GAME.launchEpochUtcMs + (MIRROR_NIGHT - 1) * MS_PER_DAY + MS_PER_DAY / 2 });
-    expect(world.view.loaded()).toEqual([LESSONS[0]]);
+    expect(world.view.loaded()).toEqual([MIRROR_LESSON]);
     expect(subtitle(world)).toContain(`Night ${MIRROR_NIGHT}`);
     expect(world.sheet('discovery').discovery.id).toBe('mirror');
     world.answer('primary');
@@ -243,7 +247,7 @@ describe('a small island first', () => {
     world.answer('primary');
     // "On to tonight": tonight's puzzle carries what the player has not met.
     expect(world.view.loaded()).toEqual([`daily-${TONIGHT - 1}`, LESSONS[0]]);
-    expect(world.sheet('discovery').discovery.id).toBe('mirror');
+    expect(world.sheet('discovery').discovery.id).toBe('fog');
   });
 
   it('a small island that does not carry the mechanic would teach nothing: tonight\'s puzzle explains it itself', () => {
@@ -330,13 +334,13 @@ describe('"Skip to tonight\'s puzzle"', () => {
     const taps = world.sfx.sounds.filter((sound) => sound === 'tap').length;
     world.press('skip_lesson');
 
-    expect(world.analytics.last('level_abandon')).toMatchObject({ mode: 'lesson', id: 'lesson-mirror', reason: 'skipped', progress_pct: 0 });
+    expect(world.analytics.last('level_abandon')).toMatchObject({ mode: 'lesson', id: 'lesson-fog', reason: 'skipped', progress_pct: 0 });
     expect(world.sfx.sounds.filter((sound) => sound === 'tap')).toHaveLength(taps + 1);
     expect(world.view.loaded()).toEqual([LESSONS[0], PUZZLE]);
-    expect(world.view.board).toMatchObject({ entrance: 'next', spotlight: ['fog', 'bridge'] });
+    expect(world.view.board).toMatchObject({ entrance: 'next', spotlight: ['mirror', 'bridge'] });
     expect(subtitle(world)).toBe(`Night ${TONIGHT} · Friday`);
     expect(world.view.inputEnabled).toBe(false);
-    expect(world.sheet('discovery').discovery.id).toBe('fog');
+    expect(world.sheet('discovery').discovery.id).toBe('mirror');
     world.answer('primary');
     expect(world.sheet('discovery').discovery.id).toBe('bridge');
     world.answer('primary');
@@ -344,8 +348,8 @@ describe('"Skip to tonight\'s puzzle"', () => {
     expect(world.view.inputEnabled).toBe(true);
     expect(controls(world)).toEqual(['undo', 'restart', 'hint']);
     expect(world.analytics.of('discovery')).toEqual([
-      { id: 'mirror', mode: 'lesson' },
-      { id: 'fog', mode: 'daily' },
+      { id: 'fog', mode: 'lesson' },
+      { id: 'mirror', mode: 'daily' },
       { id: 'bridge', mode: 'daily' },
     ]);
     expect(world.state().play.caption.text).toBe(CAPTIONS.hardNight);
@@ -354,11 +358,11 @@ describe('"Skip to tonight\'s puzzle"', () => {
   it('is told with how far the island had been walked', () => {
     const world = late();
     world.answer('primary');
-    world.view.play([1, 3]);
+    world.view.play([1]);
     world.advance(4000);
     world.press('skip_lesson');
     expect(world.analytics.of('level_abandon')).toEqual([
-      expect.objectContaining({ mode: 'lesson', id: 'lesson-mirror', reason: 'skipped', progress_pct: 67, time_s: 4 }),
+      expect.objectContaining({ mode: 'lesson', id: 'lesson-fog', reason: 'skipped', progress_pct: 50, time_s: 4 }),
     ]);
     expect(world.analytics.count('level_complete')).toBe(0);
   });
@@ -390,18 +394,18 @@ describe('"Skip to tonight\'s puzzle"', () => {
     const world = createWorld({ seed: veteran, prepare });
     world.answer('primary');
     world.press('skip_lesson');
-    expect(world.view.loaded()).toEqual([LESSONS[0], PUZZLE]);
+    expect(world.view.loaded()).toEqual([MIRROR_LESSON, PUZZLE]);
     expect(world.state().sheet).toBeNull();
 
     // The next night begins while the page is still open: no small island, the note comes with the puzzle.
     world.clock.jump(MS_PER_DAY);
     world.advance(60_000);
-    expect(world.view.loaded()).toEqual([LESSONS[0], PUZZLE, `daily-${TONIGHT + 1}`]);
+    expect(world.view.loaded()).toEqual([MIRROR_LESSON, PUZZLE, `daily-${TONIGHT + 1}`]);
     expect(world.sheet('discovery').discovery.id).toBe('fog');
 
     // Left unanswered, and the page opened again: a new visit, and the small island for fog first.
     const again = world.reload({ prepare });
-    expect(again.view.loaded()).toEqual([LESSONS[1]]);
+    expect(again.view.loaded()).toEqual([FOG_LESSON]);
     expect(again.sheet('discovery').discovery.id).toBe('fog');
     expect(subtitle(again)).toBe(HEADER.lesson('Fog'));
     expect(CONTROLS.skipLesson).toBe("Skip to tonight's puzzle");
@@ -411,23 +415,23 @@ describe('"Skip to tonight\'s puzzle"', () => {
 describe('a reload during the lessons', () => {
   it('asks the question afresh: a mechanic whose note was confirmed counts as met, and no line is kept', () => {
     const first = late();
-    // The note for mirrors was never answered: the same island, the same note.
+    // The note for fog was never answered: the same island, the same note.
     const second = first.reload({ prepare: allTonight });
     expect(second.view.loaded()).toEqual([LESSONS[0]]);
     expect(second.view.board.entrance).toBe('first');
-    expect(second.sheet('discovery').discovery.id).toBe('mirror');
+    expect(second.sheet('discovery').discovery.id).toBe('fog');
     expect(second.analytics.count('discovery')).toBe(0);
 
-    // Confirmed, and a few steps walked: mirrors are met, so the next visit goes on to fog.
+    // Confirmed, and a few steps walked: fog is met, so the next visit goes on to mirrors.
     second.answer('primary');
     second.view.step(1);
     const third = second.reload({ prepare: allTonight });
     expect(third.view.loaded()).toEqual([LESSONS[1]]);
     expect(third.view.run.line.length).toBe(1);
-    expect(third.sheet('discovery').discovery.id).toBe('fog');
+    expect(third.sheet('discovery').discovery.id).toBe('mirror');
     expect(third.save.daily.progress).toBeNull();
 
-    // Between two lessons (fog lit, the note for bridges on screen): bridges are still to come.
+    // Between two lessons (mirrors lit, the note for bridges on screen): bridges are still to come.
     third.answer('primary');
     third.view.light();
     expect(third.sheet('discovery').discovery.id).toBe('bridge');
@@ -453,40 +457,40 @@ describe('what a lesson reports', () => {
     world.view.step(1);
     expect(world.analytics.last('level_start')).toEqual({
       mode: 'lesson',
-      id: 'lesson-mirror',
+      id: 'lesson-fog',
       tier: 'easy',
       difficulty: 10,
       seed: 7,
-      mechanics: 'mirror',
-      cells: 4,
+      mechanics: 'fog',
+      cells: 3,
     });
     world.press('hint');
     expect(world.analytics.last('hint_used')).toEqual({
       mode: 'lesson',
-      id: 'lesson-mirror',
+      id: 'lesson-fog',
       tier: 'easy',
       difficulty: 10,
       seed: 7,
-      mechanics: 'mirror',
-      cells: 4,
-      progress_pct: 33,
+      mechanics: 'fog',
+      cells: 3,
+      progress_pct: 50,
       hint_n: 1,
       kind: 'forward',
     });
     world.press('restart');
-    expect(world.analytics.last('restart')).toMatchObject({ mode: 'lesson', id: 'lesson-mirror', progress_pct: 33 });
+    expect(world.analytics.last('restart')).toMatchObject({ mode: 'lesson', id: 'lesson-fog', progress_pct: 50 });
     world.advance(5000);
     world.view.light();
     expect(world.analytics.last('level_complete')).toEqual({
       mode: 'lesson',
-      id: 'lesson-mirror',
+      id: 'lesson-fog',
       tier: 'easy',
       difficulty: 10,
       seed: 7,
-      mechanics: 'mirror',
-      cells: 4,
+      mechanics: 'fog',
+      cells: 3,
       time_s: 5,
-      moves: 4,
+      moves: 3,
       undos: 1,
       hints: 1,
       stars: 1,
@@ -495,17 +499,17 @@ describe('what a lesson reports', () => {
 
     world.answer('primary');
     world.view.light();
-    expect(world.analytics.last('level_complete')).toMatchObject({ mode: 'lesson', id: 'lesson-fog', mechanics: 'fog', stars: 3 });
-    expect(world.analytics.of('level_start').map((props) => `${props.mode}:${props.id}`)).toEqual(['lesson:lesson-mirror', 'lesson:lesson-fog']);
+    expect(world.analytics.last('level_complete')).toMatchObject({ mode: 'lesson', id: 'lesson-mirror', mechanics: 'mirror', stars: 3 });
+    expect(world.analytics.of('level_start').map((props) => `${props.mode}:${props.id}`)).toEqual(['lesson:lesson-fog', 'lesson:lesson-mirror']);
   });
 
   it('one discovery per mechanic per player, under the lesson mode', () => {
     const world = late();
     world.answer('primary');
-    expect(world.analytics.of('discovery')).toEqual([{ id: 'mirror', mode: 'lesson' }]);
+    expect(world.analytics.of('discovery')).toEqual([{ id: 'fog', mode: 'lesson' }]);
     const again = world.reload({ prepare: allTonight });
     again.answer('primary');
-    expect(again.analytics.of('discovery')).toEqual([{ id: 'fog', mode: 'lesson' }]);
+    expect(again.analytics.of('discovery')).toEqual([{ id: 'mirror', mode: 'lesson' }]);
     expect(again.state().journal.discoveries.map((note) => note.id)).toEqual(['mirror', 'fog']);
   });
 
@@ -521,7 +525,7 @@ describe('what a lesson reports', () => {
     begun.advance(3000);
     begun.app.pageHidden();
     expect(begun.analytics.names().slice(-2)).toEqual(['level_abandon', 'session_end']);
-    expect(begun.analytics.last('level_abandon')).toMatchObject({ mode: 'lesson', id: 'lesson-mirror', reason: 'session_end', progress_pct: 33, time_s: 3 });
+    expect(begun.analytics.last('level_abandon')).toMatchObject({ mode: 'lesson', id: 'lesson-fog', reason: 'session_end', progress_pct: 50, time_s: 3 });
   });
 
   it('tells the portal that play begins with the first move and stops when the island is lit, skipped or under a note', () => {
@@ -531,11 +535,11 @@ describe('what a lesson reports', () => {
     expect(hooks(world)).toEqual([]);
     world.view.step(1);
     expect(hooks(world)).toEqual(['gameplayStart']);
-    world.view.play([3, 2]);
+    world.view.play([2]);
     expect(hooks(world)).toEqual(['gameplayStart', 'gameplayStop']);
     world.view.celebrate();
 
-    // Fog: begun, then skipped.
+    // Mirrors: begun, then skipped.
     world.answer('primary');
     world.view.step(1);
     expect(hooks(world)).toEqual(['gameplayStart', 'gameplayStop', 'gameplayStart']);
@@ -559,8 +563,8 @@ describe('where the lessons begin', () => {
     expect(world.state().bare).toBe(false);
     expect(world.view.board.run.level.id).toBe(LESSONS[0]);
     expect(world.view.board.entrance).toBe('next');
-    expect(world.sheet('discovery').discovery.id).toBe('mirror');
-    expect(subtitle(world)).toBe(HEADER.lesson('Mirrors'));
+    expect(world.sheet('discovery').discovery.id).toBe('fog');
+    expect(subtitle(world)).toBe(HEADER.lesson('Fog'));
     expect(world.save.ftue.done).toBe(true);
   });
 
@@ -572,7 +576,7 @@ describe('where the lessons begin', () => {
     expect(world.view.loaded()).not.toContain(LESSONS[0]);
     world.dispatch({ type: 'tab', tab: 'tonight' });
     expect(world.view.board.run.level.id).toBe(LESSONS[0]);
-    expect(world.sheet('discovery').discovery.id).toBe('mirror');
+    expect(world.sheet('discovery').discovery.id).toBe('fog');
   });
 
   it('with the first night switched off, the very first board is the small island', () => {
@@ -581,7 +585,7 @@ describe('where the lessons begin', () => {
     expect(world.save.ftue).toMatchObject({ done: true, skipped: true });
     expect(world.view.loaded()).toEqual([LESSONS[0]]);
     expect(world.view.board.entrance).toBe('first');
-    expect(world.sheet('discovery').discovery.id).toBe('mirror');
+    expect(world.sheet('discovery').discovery.id).toBe('fog');
     world.answer('primary');
     expect(controls(world)).toEqual(['undo', 'restart', 'hint', 'skip_lesson']);
     world.view.light();
@@ -600,7 +604,7 @@ describe('where the lessons begin', () => {
     });
     world.dispatch({ type: 'tab', tab: 'watch' });
     await world.settle();
-    expect(world.view.loaded().some((id) => id === LESSONS[0])).toBe(false);
+    expect(world.view.loaded().some((id) => id === MIRROR_LESSON)).toBe(false);
     expect(world.sheet('discovery').discovery.id).toBe('mirror');
     world.answer('primary');
     expect(world.analytics.last('discovery')).toEqual({ id: 'mirror', mode: 'watch' });
@@ -625,7 +629,7 @@ describe('a lesson and the rest of the game', () => {
     expect(world.view.run.line.path).toEqual([0, 1]);
     expect(world.view.board.entrance).toBe('restore');
     expect(world.state().sheet).toBeNull();
-    expect(subtitle(world)).toBe(HEADER.lesson('Mirrors'));
+    expect(subtitle(world)).toBe(HEADER.lesson('Fog'));
     expect(controls(world)).toEqual(['undo', 'restart', 'hint', 'skip_lesson']);
     expect(world.analytics.count('discovery')).toBe(1);
     expect(world.analytics.of('level_start').filter((props) => props.mode === 'lesson')).toHaveLength(1);
@@ -636,7 +640,7 @@ describe('a lesson and the rest of the game', () => {
     world.dispatch({ type: 'tab', tab: 'island' });
     world.dispatch({ type: 'tab', tab: 'tonight' });
     expect(world.view.run).toBe(run);
-    world.view.play([3, 2]);
+    world.view.play([2]);
     world.view.celebrate();
     expect(world.view.board.run.level.id).toBe(LESSONS[1]);
   });
@@ -656,11 +660,11 @@ describe('a lesson and the rest of the game', () => {
     world.advance(60_000);
     expect(world.view.loaded()).toEqual([LESSONS[0]]);
     expect(world.view.run).toBe(run);
-    expect(subtitle(world)).toBe(HEADER.lesson('Mirrors'));
+    expect(subtitle(world)).toBe(HEADER.lesson('Fog'));
     expect(world.state().toast?.text).toBe(TOASTS.newNight);
     expect(world.analytics.count('level_abandon')).toBe(0);
 
-    world.view.play([3, 2]);
+    world.view.play([2]);
     world.view.celebrate();
     world.answer('primary');
     world.view.light();
@@ -684,9 +688,9 @@ describe('a lesson and the rest of the game', () => {
     world.view.playSolution();
     world.clock.jump(MS_PER_DAY);
     world.advance(60_000);
-    expect(world.view.loaded()).toEqual([LESSONS[0]]);
+    expect(world.view.loaded()).toEqual([MIRROR_LESSON]);
     world.view.celebrate();
-    expect(world.view.loaded()).toEqual([LESSONS[0], `daily-${TONIGHT + 1}`]);
+    expect(world.view.loaded()).toEqual([MIRROR_LESSON, `daily-${TONIGHT + 1}`]);
     expect(subtitle(world)).toBe(`Night ${TONIGHT + 1} · Saturday`);
     expect(world.state().toast?.text).toBe(TOASTS.newNight);
   });
@@ -703,11 +707,11 @@ describe('a lesson and the rest of the game', () => {
     world.clock.jump(MS_PER_DAY);
     world.advance(60_000);
     world.view.light();
-    expect(world.view.loaded()).toEqual([LESSONS[0], LESSONS[1]]);
+    expect(world.view.loaded()).toEqual([MIRROR_LESSON, FOG_LESSON]);
     expect(world.sheet('discovery').discovery.id).toBe('fog');
     world.answer('primary');
     world.view.light();
-    expect(world.view.loaded()).toEqual([LESSONS[0], LESSONS[1], `daily-${TONIGHT + 1}`]);
+    expect(world.view.loaded()).toEqual([MIRROR_LESSON, FOG_LESSON, `daily-${TONIGHT + 1}`]);
   });
 
   it('the keyboard does on a lesson what it does on any board', () => {
@@ -715,7 +719,7 @@ describe('a lesson and the rest of the game', () => {
     world.answer('primary');
     world.view.step(1);
     world.app.shortcut('hint');
-    expect(world.analytics.last('hint_used')).toMatchObject({ mode: 'lesson', id: 'lesson-mirror' });
+    expect(world.analytics.last('hint_used')).toMatchObject({ mode: 'lesson', id: 'lesson-fog' });
     world.app.shortcut('undo');
     expect(world.view.run.line.length).toBe(1);
     world.view.step(1);
