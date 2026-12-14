@@ -147,7 +147,9 @@ Undo that stops short of the marked tile leaves the mark in place with a shorter
 return to the board's tab is not a replacement: while the run is still being played and the line
 is still past the marked tile, the app hands the mark back with the board (`BoardOptions.hint`),
 the board draws it again from the line as it is now (a tail an Undo had shortened comes back
-short), and its caption stays; nothing is counted or said again. A way on never comes back.
+short), and its caption stays. Nothing is counted again; as with any caption of a board tab, its
+words come back to the live region with the board, so a screen reader reads them once more. A way
+on never comes back.
 
 **Night Watch curve.** `saw`: laps of five boards: three easy, one hard, then a breather. The
 three easy boards all want `easy`: the first is the lightest (the smallest island of the three,
