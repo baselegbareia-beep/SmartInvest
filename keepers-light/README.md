@@ -57,10 +57,13 @@ failed build is printed with its file and message, and the run stops.
   unless it pins another), and every build sets each build variable itself, so a filled
   `.env.local` or variables exported in the shell change nothing under test. Nothing leaves the
   machine during a run: each request to another host is answered in the test or refused, and a
-  WebSocket a worker opens, which the tests' routes do not see, is refused by the dead proxy.
-- **Four projects:** `sealed` (the isolation checks, run first; if one fails, the phone and
-  desktop tests do not run), `phone` (390 x 844), `desktop` (keyboard) and `alone` (timing, run
-  last, one test at a time, whatever the others gave: it is the teardown of `sealed`).
+  WebSocket a worker opens, which the tests' routes do not see, is refused by the dead proxy that
+  every browser context, and the browser itself, has.
+- **Four projects:** `sealed` (the isolation checks, run first; if one fails, the phone and desktop
+  tests do not run), `phone` (390 x 844), `desktop` (keyboard) and `alone` (timing, run last, one
+  test at a time, whatever the others gave: it is the teardown of `sealed`). The time limits of
+  `alone` want a machine not busy with other work: on four cores they hold beside two busy
+  processes, not beside three or more, and a limit missed says the load average in its message.
 - **A new machine** needs the browser once: `npx playwright install chromium` (the one that
   matches the Playwright in `node_modules`).
 - **Switches:** `KL_E2E_REUSE=1` uses servers already running on those ports instead of building;

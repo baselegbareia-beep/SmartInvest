@@ -815,9 +815,10 @@ falls during a page's life and is not saved.
   WebGL, what a build with statistics keys sends, the PWA offline, the portal build with a stand-in
   SDK, and the artifact build inside a sandboxed, CSP-restricted iframe. Every test plays a night it
   chose (night 3 unless it pins another), so the suite gives the same answer on any date; each build
-  sets every build variable itself; and nothing a test does leaves the machine (a dead proxy stands
-  behind the routes that answer outside requests, and refuses a worker's WebSocket, which no route
-  sees). How to run it: README, "End-to-end tests".
+  sets every build variable itself; and nothing a test does leaves the machine (a dead proxy, on
+  every browser context and on the browser itself, stands behind the routes that answer outside
+  requests, and refuses a worker's WebSocket, which no route sees). How to run it: README,
+  "End-to-end tests".
 - **Test hook.** In development, debug mode (`#debug`) or with `?e2e=1`, `window.__kl` exposes:
   `ready` (promise), `state()`, `level()`, `path()`, `cellCenter(cell)` (client coordinates),
   `events()`, `setDayOffset(days)`, `solve()` and `save()`. It is not present in normal play.
