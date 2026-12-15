@@ -19,6 +19,8 @@ import {
   haloScale,
   lampAlpha,
   lightPlan,
+  restingBeam,
+  winLight,
 } from '../../../src/game/board/lamp';
 import type { LightStage } from '../../../src/game/board/lamp';
 import { Lighthouse } from '../../../src/game/board/lighthouse';
@@ -30,7 +32,8 @@ import type { LightLook } from '../../../src/game/board/lighthouse';
  * and lampLook's (lighthouse.test.ts); these check that the class keeps them: the dimming timer
  * dropped by the first play, the beam waited for, nothing moving with reduced motion, the haze and
  * the path only for a lit board, the six textures painted once per tower (the win's three only
- * once the night is shown, or at the first win), and the win's light on its one clock (H14).
+ * once the night is shown, or at the first win), and the win's light on its one clock (H14),
+ * which finishes in the sky over a next board played at once.
  */
 
 vi.mock('phaser', () => {
@@ -188,6 +191,8 @@ const WIN = ['light:beam', 'light:haze', 'light:path'];
 
 const STILL: LightLook = { highContrast: false, reduceMotion: false, motion: false };
 const MOVING: LightLook = { highContrast: false, reduceMotion: false, motion: true };
+const REDUCED: LightLook = { highContrast: false, reduceMotion: true, motion: false };
+const CONTRAST: LightLook = { highContrast: true, reduceMotion: false, motion: true };
 
 type WinShown = { beams: [Shown, Shown]; haze: Shown; path: Shown };
 
@@ -623,14 +628,181 @@ describe('the win lights the lamp (H14, design Appendix C)', () => {
     expect(back.visible).toBe(false);
   });
 
-  it('puts a beam still in the sky away at once when the next board is played', () => {
-    const { light, win, at, time } = lighthouse(MOVING);
-    light.ignite();
-    at(600);
-    time.now = 600;
-    light.newBoard(0, 3);
-    light.setLevel(1, 3, true);
-    expect(win().beams.map((beam) => beam.visible)).toEqual([false, false]);
+  describe('and it finishes over the next board, played at once (hook3-feel-1)', () => {
+    /** The win's light at R + `t` as the sprites show it: the beams' alphas and the front beam's length, the haze and the path. */
+    const sky = (shown: WinShown): number[] => [shown.beams[0].alpha, shown.beams[1].alpha, shown.beams[0].scaleX, shown.haze.alpha, shown.path.alpha];
+    const expected = (t: number, highContrast = false): number[] => {
+      const now = winLight(t, highContrast);
+      return [now.front, now.back, beamScale * now.turn, now.haze, now.path];
+    };
+
+    it("keeps the beam in the sky through the next board's first step, which takes the lamp and the halo at once", () => {
+      // The reviewer's frames: R at 0, the next board at R + 500, its first step at R + 700.
+      const { light, parts, win, on, at, time, timers } = lighthouse(MOVING);
+      light.ignite();
+      at(500);
+      time.now = 500;
+      light.newBoard(0, 3);
+      at(700);
+      const before = sky(win());
+      time.now = 700;
+      light.setLevel(1, 3, true);
+      // Nothing of the win's light changes with the step: the beams, the haze and the path are as they were, and no tween takes them.
+      expect(sky(win())).toEqual(before);
+      expect(win().beams.map((beam) => beam.visible)).toEqual([true, true]);
+      expect([...on(win().haze), ...on(win().path), ...on(win().beams[0]), ...on(win().beams[1])]).toEqual([]);
+      // The lamp and the halo are the new board's now, and the dimming that waited for the beam is dropped.
+      const { lamp, halo } = parts();
+      expect(timers[0]?.removed).toBe(true);
+      expect(on(lamp).map((tween) => [tween.config.alpha, tween.config.duration])).toEqual([[lampAlpha(1 / 3), LAMP_UP_MS]]);
+      expect(on(halo).find((tween) => 'scale' in tween.config)?.config.scale).toBeCloseTo(haloScale(towerOf(PHONE), PHONE.dpr, 1 / 3), 9);
+    });
+
+    it('plays the beam out on its own clock to BEAM_UNTIL, then fades the haze and the path over DIM_MS', () => {
+      const { light, parts, win, on, at, clock, time } = lighthouse(MOVING);
+      light.ignite();
+      time.now = 500;
+      light.newBoard(0, 3);
+      time.now = 700;
+      light.setLevel(1, 3, true);
+      const { lamp, halo } = parts();
+      const lampAt = lamp.alpha;
+      const haloAt = [halo.scale, halo.alpha];
+      for (const t of [700, 725, 900, 1100, 1300]) {
+        at(t);
+        expect(sky(win())).toEqual(expected(t));
+        expect(win().beams.map((beam) => beam.visible)).toEqual([true, true]);
+      }
+      // Not the lamp's light any more: no flare as the beam faces the player (R + 725), no white lamp room.
+      expect([lamp.alpha, halo.scale, halo.alpha, parts().hot.alpha]).toEqual([lampAt, ...haloAt, 0]);
+      at(BEAM_UNTIL);
+      complete(clock());
+      const { haze, path, beams } = win();
+      expect(beams.map((beam) => beam.visible)).toEqual([false, false]);
+      for (const sprite of [haze, path]) {
+        expect(on(sprite).map((tween) => [tween.config.alpha, tween.config.duration])).toEqual([[0, DIM_MS]]);
+        expect(sprite.visible).toBe(true);
+      }
+      // A step while they fade leaves them to it; then they are gone, and nothing breathes for a lamp that is not burning.
+      light.setLevel(2, 3, true);
+      for (const sprite of [haze, path]) {
+        expect(on(sprite)).toHaveLength(1);
+        complete(on(sprite)[0]);
+        expect(sprite.visible).toBe(false);
+      }
+      expect(on(halo).some((tween) => tween.config.repeat === -1)).toBe(false);
+    });
+
+    it('leaves the beam to its clock through every later step, an undo too', () => {
+      const { light, win, at, time } = lighthouse(MOVING);
+      light.ignite();
+      time.now = 500;
+      light.newBoard(0, 3);
+      for (const [t, lit] of [
+        [700, 1],
+        [800, 2],
+        [900, 1],
+        [1000, 0],
+      ] as const) {
+        time.now = t;
+        at(t);
+        light.setLevel(lit, 3, true);
+        expect(sky(win())).toEqual(expected(t));
+      }
+    });
+
+    it('lets the beam finish when the dimming begins before its clock has run out (a long frame)', () => {
+      const { light, parts, win, on, at, clock, time, timers } = lighthouse(MOVING);
+      light.ignite();
+      time.now = 500;
+      light.newBoard(0, 3);
+      at(1100);
+      time.now = BEAM_UNTIL;
+      timers[0]?.run();
+      expect(on(parts().lamp).map((tween) => [tween.config.alpha, tween.config.duration])).toEqual([[lampAlpha(0), DIM_MS]]);
+      expect(win().beams.map((beam) => beam.visible)).toEqual([true, true]);
+      expect([...on(win().haze), ...on(win().path)]).toEqual([]);
+      at(1300);
+      expect(sky(win())).toEqual(expected(1300));
+      at(BEAM_UNTIL);
+      complete(clock());
+      for (const sprite of [win().haze, win().path]) expect(on(sprite).map((tween) => [tween.config.alpha, tween.config.duration])).toEqual([[0, DIM_MS]]);
+    });
+
+    it('in high contrast plays out the brighter beams and path, with no haze', () => {
+      const { light, win, on, at, clock, time } = lighthouse(CONTRAST);
+      light.ignite();
+      time.now = 500;
+      light.newBoard(0, 3);
+      time.now = 700;
+      light.setLevel(1, 3, true);
+      at(900);
+      expect(sky(win())).toEqual(expected(900, true));
+      expect([win().beams[0].alpha, win().haze.visible]).toEqual([0.7, false]);
+      at(BEAM_UNTIL);
+      complete(clock());
+      expect(on(win().haze)).toEqual([]);
+      expect(on(win().path).map((tween) => [tween.config.alpha, tween.config.duration])).toEqual([[0, DIM_MS]]);
+    });
+
+    it("plays a quiet win's resting beam out to QUIET_BEAM_UNTIL in the same way", () => {
+      const { light, parts, win, on, at, clock, time, timers } = lighthouse(MOVING);
+      light.settle();
+      const [front] = win().beams;
+      const { haze, path } = win();
+      time.now = 500;
+      light.newBoard(0, 3);
+      time.now = 700;
+      at(700);
+      light.setLevel(1, 3, true);
+      expect(timers[0]?.removed).toBe(true);
+      expect(on(parts().lamp).map((tween) => [tween.config.alpha, tween.config.duration])).toEqual([[lampAlpha(1 / 3), LAMP_UP_MS]]);
+      expect([front.visible, front.alpha]).toEqual([true, restingBeam(700, false)]);
+      expect([haze.visible, path.visible]).toEqual([true, true]);
+      expect([...on(haze), ...on(path)]).toEqual([]);
+      for (const t of [900, 1100, 1300]) {
+        at(t);
+        expect([front.visible, front.alpha]).toEqual([true, restingBeam(t, false)]);
+      }
+      at(QUIET_BEAM_UNTIL);
+      complete(clock());
+      expect(front.visible).toBe(false);
+      for (const sprite of [haze, path]) {
+        expect(on(sprite).map((tween) => [tween.config.alpha, tween.config.duration])).toEqual([[0, DIM_MS]]);
+        complete(on(sprite)[0]);
+        expect(sprite.visible).toBe(false);
+      }
+    });
+
+    it('with reduced motion sets the lamp at once, and the haze and the path go at once when the resting beam is over', () => {
+      const { light, parts, win, on, at, clock, time } = lighthouse(REDUCED);
+      light.settle();
+      const [front] = win().beams;
+      const { haze, path } = win();
+      time.now = 500;
+      light.newBoard(0, 3);
+      time.now = 700;
+      at(700);
+      light.setLevel(1, 3, true);
+      expect(parts().lamp.alpha).toBeCloseTo(lampAlpha(1 / 3), 9);
+      expect([front.visible, front.alpha]).toEqual([true, restingBeam(700, false)]);
+      expect([haze.visible, path.visible]).toEqual([true, true]);
+      at(QUIET_BEAM_UNTIL);
+      complete(clock());
+      expect([front.visible, haze.visible, path.visible]).toEqual([false, false, false]);
+      expect([...on(haze), ...on(path)]).toEqual([]);
+    });
+
+    it('is taken away at once only by a board shown as it is: burning at rest, or a board with its own lanterns', () => {
+      for (const show of [(light: Lighthouse) => light.burn(), (light: Lighthouse) => light.jumpTo(1, 3)]) {
+        const { light, win, at, tweens } = lighthouse(MOVING);
+        light.ignite();
+        at(600);
+        show(light);
+        expect(tweens.filter((tween) => 't' in tween.config).map((tween) => tween.stopped)).toEqual([true]);
+        expect(win().beams.map((beam) => beam.visible)).toEqual([false, false]);
+      }
+    });
   });
 });
 

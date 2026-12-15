@@ -8,6 +8,7 @@ import { IslandScene } from './island/IslandScene';
 import { addLightAsIs } from './shared/blend';
 import { Emitter } from './shared/emitter';
 import { guard } from './shared/guard';
+import { loopTiming } from './shared/loop';
 import { withoutVainCancel } from './shared/touch';
 
 /**
@@ -110,6 +111,8 @@ export const createGameView: CreateGameView = (parent, deps) => {
     // The engine would call window.focus() at boot: a framed page may not take focus before the
     // player has touched it, and the browser logs the refusal as an error. A tap focuses the frame anyway.
     autoFocus: false,
+    // The scenes' clock follows the frames' real time, also just after a return (shared/loop.ts).
+    fps: loopTiming(),
     disableContextMenu: true,
     audio: { noAudio: true },
     input: { keyboard: false, gamepad: false },

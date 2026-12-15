@@ -60,6 +60,11 @@ import {
  * comes up and the beam rests toward the island for a moment (settle). Then the lamp burns on with
  * the haze and the path at rest, until the next board's dimming, which waits for the beam.
  *
+ * The win's light lives in the sky: a next board played before the beam is over takes the lamp
+ * and the halo at once, and the beams, the haze and the path play on to the beam's end on the
+ * win's own clock; then the haze and the path fade out over DIM_MS. Only a new win, a board shown
+ * as it is (burn, jumpTo) or new sprites (a new stage or look) take the win's light away at once.
+ *
  * Over the night's brightest stars seven twinkles breathe and three glints drift on the moon path,
  * with WebGL and motion on only, and only once the night is painted under them.
  */
@@ -147,7 +152,14 @@ export class Lighthouse {
   private twinkles: Image[] = [];
   private glints: Image[] = [];
   private skyTweens: Tween[] = [];
+  /** The lamp's and the halo's tweens, and the haze's and the path's while no win's light is in the sky: show() stops them all. */
   private tweens: Tween[] = [];
+  /**
+   * The win's light in the sky: its clock, and then, if the lamp has gone to the next board
+   * meanwhile, the haze and the path fading out. While any is running the beams, the haze and the
+   * path are the win's, and show() leaves them alone.
+   */
+  private winTweens: Tween[] = [];
   private dimTimer: Phaser.Time.TimerEvent | null = null;
   /** The lamp is burning for a lit board: haze and path at rest, the halo breathing. */
   private burning = false;
@@ -211,7 +223,8 @@ export class Lighthouse {
   /**
    * The board was played: a lantern lit or went out, a tile was stepped on or taken off. A new
    * board's dimming that has not finished is dropped, and the lamp follows the board. `animate`
-   * fills it over LAMP_UP_MS with a pulse of the halo, or dims it over LAMP_DOWN_MS.
+   * fills it over LAMP_UP_MS with a pulse of the halo, or dims it over LAMP_DOWN_MS. A win's light
+   * still in the sky is not the lamp's: it plays on.
    */
   setLevel(lit: number, total: number, animate: boolean): void {
     const before = this.state.share;
@@ -242,14 +255,16 @@ export class Lighthouse {
   /** A board appears as it is (the first board, a restored one): the lamp shows its lanterns at once. */
   jumpTo(lit: number, total: number): void {
     this.stopDimming();
+    this.endWin();
     this.state.jump(litShare(lit, total));
     this.burning = false;
     this.show(this.state.share, 0, false);
   }
 
-  /** A lit board looked back on: the lamp full and burning, haze and path at rest, at once. */
+  /** A lit board looked back on, or left before its light was over: the lamp full and burning, haze and path at rest, at once. */
   burn(): void {
     this.stopDimming();
+    this.endWin();
     this.state.jump(1);
     this.burning = true;
     this.show(1, 0, false);
@@ -260,7 +275,8 @@ export class Lighthouse {
    * full size; the beam sweeps the sky once from right to left, the halo flaring as it faces the
    * player; the horizon warms and the light path rolls down the sea. All of it runs on one clock
    * (winLight, lamp.ts) and settles where a burning lamp keeps it; the halo breathes once the
-   * beam is over (motion on).
+   * beam is over (motion on). Once the lamp has gone to the next board the clock moves only the
+   * beams, the haze and the path.
    */
   ignite(): void {
     this.lightUp(BEAM_UNTIL);
@@ -274,22 +290,15 @@ export class Lighthouse {
     const clock = { t: 0 };
     const frame = (): void => {
       const now = winLight(clock.t, hc);
-      parts.hot.setAlpha(now.hot);
-      parts.halo.setAlpha(from.alpha + (look.halo - from.alpha) * now.grown).setScale((from.scale + (full - from.scale) * now.grown) * now.flare);
+      // Burning: the lamp is still the won board's. Once it has gone to the next board, it and the halo are that board's.
+      if (this.burning) {
+        parts.hot.setAlpha(now.hot);
+        parts.halo.setAlpha(from.alpha + (look.halo - from.alpha) * now.grown).setScale((from.scale + (full - from.scale) * now.grown) * now.flare);
+      }
       if (parts.win) this.placeWin(parts.win, now);
     };
     frame();
-    this.tween({
-      targets: clock,
-      t: BEAM_UNTIL,
-      duration: BEAM_UNTIL,
-      ease: 'Linear',
-      onUpdate: frame,
-      onComplete: () => {
-        frame();
-        this.breathe(full, look.halo, 0);
-      },
-    });
+    this.runWin(BEAM_UNTIL, clock, frame, () => this.breathe(full, look.halo, 0));
   }
 
   /**
@@ -311,7 +320,7 @@ export class Lighthouse {
       front.setAlpha(alpha).setVisible(alpha > 0);
     };
     rest();
-    this.tween({ targets: clock, t: QUIET_BEAM_UNTIL, duration: QUIET_BEAM_UNTIL, ease: 'Linear', onUpdate: rest, onComplete: rest });
+    this.runWin(QUIET_BEAM_UNTIL, clock, rest);
   }
 
   destroy(): void {
@@ -330,10 +339,69 @@ export class Lighthouse {
       this.build();
     }
     this.stopDimming();
+    this.endWin();
     this.state.jump(1);
     this.burning = true;
     this.beamEnds = this.scene.time.now + until;
     this.stopTweens();
+  }
+
+  /**
+   * Runs the win's light on its clock (`t` from 0 to `until` ms), `frame` drawing each moment.
+   * When it is over, a lamp that still burns for the won board comes to rest (`atRest`); a lamp
+   * that has gone to the next board meanwhile leaves the haze and the path to fade out (fadeWin).
+   */
+  private runWin(until: number, clock: { t: number }, frame: () => void, atRest?: () => void): void {
+    this.winTweens.push(
+      this.scene.tweens.add({
+        targets: clock,
+        t: until,
+        duration: until,
+        ease: 'Linear',
+        onUpdate: frame,
+        onComplete: () => {
+          frame();
+          this.winTweens = [];
+          if (this.burning) atRest?.();
+          else this.fadeWin();
+        },
+      }),
+    );
+  }
+
+  /**
+   * The win's beam is over and the lamp is the next board's: the haze and the path fade out over
+   * DIM_MS, as they would have with the dimming, and hide. With reduced motion they go at once.
+   */
+  private fadeWin(): void {
+    const win = this.parts_?.win;
+    if (!win) return;
+    this.rest(win);
+    const ms = this.look.reduceMotion ? 0 : DIM_MS;
+    for (const sprite of [win.haze, win.path]) {
+      if (ms === 0 || !sprite.visible) {
+        sprite.setAlpha(0).setVisible(false);
+        continue;
+      }
+      const fading = this.scene.tweens.add({
+        targets: sprite,
+        alpha: 0,
+        duration: ms,
+        ease: 'Sine.easeOut',
+        onComplete: () => {
+          sprite.setVisible(false);
+          this.winTweens = this.winTweens.filter((tween) => tween !== fading);
+        },
+      });
+      this.winTweens.push(fading);
+    }
+  }
+
+  /** The win's light leaves the sky at once, whatever is left of it: show() has the beams, the haze and the path again, and no dimming waits for a beam. */
+  private endWin(): void {
+    for (const tween of this.winTweens) tween.stop();
+    this.winTweens = [];
+    this.beamEnds = 0;
   }
 
   /** The win's sprites as winLight has them at one moment. */
@@ -459,8 +527,9 @@ export class Lighthouse {
 
   /**
    * Brings every sprite to the lamp at `share`: at once (ms 0) or over `ms`, with the halo's pulse
-   * when it fills. A win's beam still in the sky is put away; the haze and the path fade out
-   * before they hide.
+   * when it fills. The beams are put away; the haze and the path fade out before they hide. A win's
+   * light still in the sky keeps its beams, haze and path (winTweens): only the lamp and the halo
+   * follow the board.
    */
   private show(share: number, ms: number, pulse: boolean): void {
     const parts = this.parts_;
@@ -468,7 +537,7 @@ export class Lighthouse {
     this.stopTweens();
     const look = lampLook(share, this.look.highContrast, this.burning);
     const scale = this.haloScale(share);
-    const win = parts.win;
+    const win = this.winTweens.length > 0 ? null : parts.win;
     parts.hot.setAlpha(0);
     if (win) this.rest(win);
     if (ms === 0) {
@@ -529,6 +598,7 @@ export class Lighthouse {
 
   private clearSprites(): void {
     this.stopTweens();
+    this.endWin();
     for (const tween of this.skyTweens) tween.stop();
     this.skyTweens = [];
     const parts = this.parts_;

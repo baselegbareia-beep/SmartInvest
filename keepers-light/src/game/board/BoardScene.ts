@@ -174,10 +174,12 @@ export class BoardScene extends Phaser.Scene {
     return this.layer !== null && this.placed && this.shown;
   }
 
-  /** The scene is the one on show (true) or asleep (false). */
+  /** The scene is the one on show (true) or asleep (false). A won board put away is put at its burning rest (leaveWin). */
   setShown(shown: boolean): void {
     this.shown = shown;
-    if (!shown) this.letGo();
+    if (shown) return;
+    this.letGo();
+    if (this.options?.run.complete) this.leaveWin();
   }
 
   loadBoard(options: BoardOptions): void {
@@ -704,6 +706,20 @@ export class BoardScene extends Phaser.Scene {
       if (generation === this.generation) run();
     }, ms);
     this.wall.push(timer);
+  }
+
+  /**
+   * A won board leaves the screen: a win the player leaves before its light is over is not played
+   * on when they come back (DESIGN 9). The scene's clock stops while the scene sleeps, so the
+   * moments of the win still to come on it are dropped, and the board and the far light are put
+   * at their burning rest now. The wall clock's moments still come (`celebrated`, a quiet win's
+   * chord): they never waited for the canvas.
+   */
+  private leaveWin(): void {
+    for (const beat of this.beats) beat.remove();
+    this.beats = [];
+    this.layer?.settleWin();
+    this.lighthouse?.burn();
   }
 
   /** Stops the moments of a win still to come, on either clock (the `celebrated` that would follow it too), and sounds still waiting. */

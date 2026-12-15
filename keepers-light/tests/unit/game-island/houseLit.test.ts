@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IslandModel } from '../../../src/game/contract';
 import { IslandScene } from '../../../src/game/island/IslandScene';
-import { recordingContext } from './recordingContext';
+import { computeIslandLayout } from '../../../src/game/island/layout';
+import { recordingContext, type Op } from './recordingContext';
 
 /**
  * When the island scene reports tonight's house lit (onHouseLit, forwarded by the game view as
  * `house_lit`): the done sheet of the daily rises 1.6 s after it (DESIGN-HOOK H16), so it must
- * come once, when the window is lit, and never be lost. The scene runs here on a stand-in for the
- * few parts of Phaser it uses (textures, images, tweens, the stage size and the step counter),
- * painting into recording contexts; its clock is performance.now(), which the tests set.
+ * come once, when the window is lit, and never be lost. And what the island points at while it
+ * lights the house (STR3-1). The scene runs here on a stand-in for the few parts of Phaser it uses
+ * (textures, images, tweens, the stage size and the step counter), painting into recording
+ * contexts; its clock is performance.now(), which the tests set.
  */
 
 vi.mock('phaser', () => {
@@ -66,17 +68,53 @@ class FakeImage {
 
 class FakeCanvasTexture {
   readonly context: CanvasRenderingContext2D;
+  /** Everything painted into the texture, oldest first. */
+  readonly ops: Op[];
+  /** Where in `ops` each painting of the whole texture begins, and its size: a stage-sized one is sized first. */
+  readonly paints: { start: number; width: number; height: number }[] = [];
   constructor(
     public width: number,
     public height: number,
   ) {
-    this.context = recordingContext(width, height).ctx;
+    const recording = recordingContext(width, height);
+    this.context = recording.ctx;
+    this.ops = recording.ops;
   }
   setSize(width: number, height: number): void {
     this.width = width;
     this.height = height;
+    this.paints.push({ start: this.ops.length, width, height });
   }
   refresh(): void {}
+}
+
+/**
+ * The houses marked "next" in each painting of a stage-sized picture of `total` houses, oldest
+ * first. The mark is a circle drawn with a dotted line round a house, a little above its centre
+ * (paint.ts, paintNextMark); the path's dotted stretch is a line, not a circle.
+ */
+function marksIn(texture: FakeCanvasTexture, total: number): number[][] {
+  const near = (a: unknown, b: number): boolean => typeof a === 'number' && Math.abs(a - b) < 1e-6;
+  return texture.paints.map(({ start, width, height }, i) => {
+    const { houses } = computeIslandLayout(width, height, total);
+    const marked: number[] = [];
+    // The line dash belongs to the context's state: save() and restore() keep and bring it back.
+    const dotted = [false];
+    for (const op of texture.ops.slice(start, texture.paints[i + 1]?.start ?? texture.ops.length)) {
+      if (op.op !== 'call') continue;
+      if (op.name === 'save') dotted.push(dotted[dotted.length - 1]!);
+      if (op.name === 'restore' && dotted.length > 1) dotted.pop();
+      if (op.name === 'setLineDash') {
+        const dash = op.args[0] as number[];
+        dotted[dotted.length - 1] = dash.length === 2 && dash[0] === 0;
+      }
+      if (op.name !== 'arc' || !dotted[dotted.length - 1]) continue;
+      const [x, y, radius] = op.args;
+      const house = houses.findIndex((spot) => near(x, spot.x) && near(y, spot.y - spot.size * 0.03) && near(radius, spot.size * 0.98));
+      if (house >= 0) marked.push(house + 1);
+    }
+    return marked;
+  });
 }
 
 const MODEL: IslandModel = {
@@ -153,6 +191,8 @@ function stage(model: IslandModel) {
     },
     /** Images on the stage now: the lighting's own (its lit house, halo and sparks) go when it ends. */
     live: (): number => images.filter((image) => !image.destroyed).length,
+    /** The houses marked "next" in each painting of the island's picture so far, oldest first. */
+    marks: (): number[][] => marksIn(textures.get('island:picture')!, model.total),
   };
 }
 
@@ -259,5 +299,66 @@ describe("the island reports tonight's house lit (onHouseLit, H16)", () => {
     island.scene.setModel({ ...MODEL, lit: 4, justLit: 4 });
     island.frames(10_516, 12_000);
     expect(island.told.map((entry) => entry.house)).toEqual([4]);
+  });
+
+  it('for the same house lit again after a model with none, even when the next model comes before a repaint', () => {
+    const island = stage({ ...MODEL, lit: 1, justLit: 1 });
+    island.at(10_000);
+    island.scene.create();
+    island.frames(10_000, 11_000);
+    expect(island.told).toEqual([{ house: 1, at: 10_656 }]);
+
+    // Progress erased where no reload follows: the cleared island is sent, and the new player's
+    // first daily lights house 1 again before the scene has painted the cleared one.
+    island.scene.setModel({ ...MODEL, lit: 0, justLit: null });
+    island.scene.setModel({ ...MODEL, lit: 1, justLit: 1 });
+    // The lighting is played again: begun at 11,016, its clock starts on the next step.
+    island.frames(11_016, 13_000);
+    expect(island.told).toEqual([
+      { house: 1, at: 10_656 },
+      { house: 1, at: 11_672 },
+    ]);
+  });
+});
+
+describe("during the interlude the island points at tonight's house only (STR3-1)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("marks no house next while tonight's window lights, and tomorrow's house once it is lit", () => {
+    const island = stage(MODEL);
+    island.at(10_000);
+    island.scene.create();
+    // The picture under the lighting of house 3 marks no house.
+    expect(island.marks()).toEqual([[]]);
+    island.frames(10_000, 10_848);
+    expect(island.marks()).toEqual([[]]);
+    // The lighting ends 840 ms after its clock started (10,016): the picture is painted again.
+    island.frame(10_864);
+    expect(island.marks()).toEqual([[], [4]]);
+    island.frames(10_880, 12_000);
+    expect(island.marks()).toEqual([[], [4]]);
+  });
+
+  it('marks the next house at once when no lighting plays, and none when every house is lit', () => {
+    const still = stage({ ...MODEL, reduceMotion: true });
+    still.at(10_000);
+    still.scene.create();
+    expect(still.marks()).toEqual([[4]]);
+
+    // A lighting cut short (a new stage size) leaves the house lit, and the mark on the next one.
+    const cut = stage(MODEL);
+    cut.at(10_000);
+    cut.scene.create();
+    cut.frames(10_000, 10_300);
+    cut.size.width = 420;
+    cut.frame(10_316);
+    expect(cut.marks()).toEqual([[], [4]]);
+
+    const done = stage({ ...MODEL, lit: 28, justLit: null, towerLit: true });
+    done.at(10_000);
+    done.scene.create();
+    expect(done.marks()).toEqual([[]]);
   });
 });

@@ -173,6 +173,9 @@ export class IslandScene extends Phaser.Scene {
   setModel(model: IslandModel): void {
     // A model that differs only in the picked house (every tap on a house sends one) moves the ring and paints nothing.
     if (needsRepaint(this.modelGiven ? this.model : null, model)) this.stale = true;
+    // No house just lit: the house played is forgotten now, even if the next model comes before a
+    // repaint, so that house lit again (progress erased in this page) plays again.
+    if (model.justLit === null) this.animated = null;
     this.model = { ...model };
     this.modelGiven = true;
     // The interface owns the selection when it says so: closing a house's details there must
@@ -345,7 +348,9 @@ export class IslandScene extends Phaser.Scene {
     this.paintFullSize(TEX.picture, this.picture!, (ctx) =>
       paintIsland(ctx, layout, look, {
         lit,
-        next: lit < layout.houses.length ? lit + 1 : null,
+        // While a house lights the island points at it alone: tomorrow's house is marked once
+        // tonight's window is lit (endLighting repaints).
+        next: this.lighting || lit >= layout.houses.length ? null : lit + 1,
         towerLit,
         pathLit: growth ? growth.from : litPathLength(layout, lit, towerLit),
         held: this.lighting?.house ?? null,

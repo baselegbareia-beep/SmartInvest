@@ -92,6 +92,11 @@ const COMET_GAP = 0.3;
 /** The pictures of the lanterns' glows sit in rows of this many in their sheet, this many clear pixels apart. */
 const LIGHTS_PER_ROW = 8;
 const LIGHT_GAP = 2;
+/**
+ * The tweens of the layer that are not the board's light: a hint's marks, the spotlight and the
+ * chevron's bob. A won board put at rest (settleWin) stops every other tween and keeps these.
+ */
+const NOT_THE_WIN = /^(bob|backRing|hint\d+|spot\d+)$/;
 /** A cut-off tile keeps this share of its own colour; the rest is the groove colour under it. */
 const STRANDED_FACE = 0.58;
 /** A mirror on a cut-off tile dims with it, less, so that it stays plain to read. */
@@ -738,6 +743,40 @@ export class BoardLayer {
       else warm.setAlpha(target);
     }
     this.restHead(fade, 120);
+  }
+
+  /**
+   * The board was won and leaves the screen before its win is over (DESIGN 9): it is put now where
+   * the win would have left it, still and without a sound, so that nothing of the win plays on
+   * when it comes back. The line is whole, every tile wears the lit warmth, the head has faded and
+   * the board is at its size; the comet, the embers, the ripples and the flares are gone and fog
+   * has finished moving; each lit lantern stands lit, its pool breathing (at rest with reduced
+   * motion). Marks that are not the board's light (a hint, the spotlight) keep their own rules.
+   */
+  settleWin(): void {
+    if (this.tip !== this.goal) this.moveTip(this.goal);
+    for (const key of [...this.slots.keys()]) if (!NOT_THE_WIN.test(key)) this.drop(key);
+    for (const emitter of [this.sparks, this.glints]) emitter?.killAll();
+    for (const sprite of [...this.comet, ...this.ripples, ...this.flares, this.flash]) sprite.setVisible(false);
+    this.nudge.v = 0;
+    this.breath.s = 1;
+    this.placeRoot();
+    this.fading.clear();
+    this.relit.clear();
+    this.applyDim();
+    this.drawSegments(1, this.seg.length - 1, false);
+    for (let i = 0; i <= this.shown && i < this.warm.length; i++) this.warm[i].setScale(1);
+    const size = this.glowSize();
+    this.litNow.forEach((on, lantern) => {
+      if (!on) return;
+      this.lit[lantern].setVisible(true).setAlpha(1).setScale(1);
+      this.glow[lantern].setVisible(true).setScale(size).setAlpha(1);
+      this.breathe(lantern);
+    });
+    for (const cell of this.fog.keys()) this.moveFog(cell, this.lightNow[cell] === 0, false);
+    this.head.setScale(1);
+    this.placeHead();
+    this.setAllLit(false);
   }
 
   /** The winning line has arrived and holds for a breath (HOLD_MS): the head swells and the last tile warms. */
