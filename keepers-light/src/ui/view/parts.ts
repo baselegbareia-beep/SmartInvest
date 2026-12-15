@@ -10,18 +10,29 @@ import type { CardScope, Handlers, LocalState } from './context';
 import { starIcon } from './icons';
 import { cssProps } from './style';
 
-export function stars(count: Stars, className = ''): TemplateResult {
-  return html`<span class="stars ${className}" role="img" aria-label="${count} of 3 stars">
+/**
+ * A board's stars. `staged`: they come one by one, 180 ms apart, each as its bell rings (the app
+ * rings them, design H15); the three marks are always all there, so nothing moves around them.
+ */
+export function stars(count: Stars, className = '', staged = false): TemplateResult {
+  return html`<span class="stars ${className}${staged ? ' stars--staged' : ''}" role="img" aria-label="${count} of 3 stars">
     ${starIcon(count >= 1)}${starIcon(count >= 2)}${starIcon(count >= 3)}
   </span>`;
 }
 
-/** Chapter progress: a bar and its label. */
-export function seasonBar(season: SeasonVM): TemplateResult {
+/**
+ * Chapter progress: a bar and its label. The fill is moved, not resized, so that its change is
+ * drawn without laying the page out again. `rise`: the bar fills from `fillFrom` to `fill` as it is
+ * shown (the done sheet, design H20); without a `fillFrom` it is simply full to `fill`.
+ */
+export function seasonBar(season: SeasonVM, rise = false): TemplateResult {
+  const from = rise && season.fillFrom !== null && season.fillFrom < season.fill ? season.fillFrom : null;
+  const props: Record<string, string> = { '--fill': fillPercent(season.fill) };
+  if (from !== null) props['--fill-from'] = fillPercent(from);
   return html`<div class="season">
     <div class="season__bar" role="progressbar" aria-label=${season.label} aria-valuemin="0" aria-valuemax=${season.total}
       aria-valuenow=${season.lit}>
-      <div class="season__fill" ${cssProps({ width: fillPercent(season.fill) })}></div>
+      <div class="season__fill${from === null ? '' : ' season__fill--rise'}" ${cssProps(props)}></div>
     </div>
     <p class="season__label">${season.label}</p>
   </div>`;
@@ -67,17 +78,14 @@ export function pageCard(page: PageVM, scope: CardScope, local: LocalState, on: 
 }
 
 /**
- * A keeper's note about a mechanic: a small picture of the rule, the rule in plain words, and the
- * keeper's telling of it. On the sheet that introduces a mechanic the picture and the rule come
- * first, because that is what the player needs before the board; in the journal the story leads.
+ * A keeper's note about a mechanic in the journal: the keeper's telling of it, then a small
+ * picture of the rule and the rule in plain words.
  */
-export function discoveryCard(discovery: DiscoveryVM, scope: CardScope, showTitle: boolean): TemplateResult {
+export function discoveryCard(discovery: DiscoveryVM): TemplateResult {
   const readId = discoveryReadId(discovery.id);
-  const story = paragraphs(discovery.text, 'page__text');
-  const picture = discoveryDiagram(discovery.id);
-  const rule = html`<p class="rule">${discovery.rule}</p>`;
-  return html`<article class="page page--note" id="kl-${scope}-${readId}" data-read-id=${readId} data-read-source="discovery">
-    ${showTitle ? html`<h3 class="page__label">${discovery.title}</h3>` : nothing}
-    ${scope === 'sheet' ? html`${picture}${rule}${story}` : html`${story}${picture}${rule}`}
+  return html`<article class="page page--note" id="kl-journal-${readId}" data-read-id=${readId} data-read-source="discovery">
+    <h3 class="page__label">${discovery.title}</h3>
+    ${paragraphs(discovery.text, 'page__text')}${discoveryDiagram(discovery.id)}
+    <p class="rule">${discovery.rule}</p>
   </article>`;
 }

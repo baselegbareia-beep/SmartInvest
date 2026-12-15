@@ -10,7 +10,6 @@ import type { Sheet } from '../../app/state';
 export function sheetKey(sheet: Sheet | null): string | null {
   if (sheet === null) return null;
   if (sheet.kind === 'daily_done') return `daily_done:${sheet.page?.n ?? 'none'}`;
-  if (sheet.kind === 'discovery') return `discovery:${sheet.discovery.id}`;
   return sheet.kind;
 }
 

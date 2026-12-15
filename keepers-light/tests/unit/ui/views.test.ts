@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AppState, Sheet } from '../../../src/app/state';
+import { DISCOVERIES } from '../../../src/content/discoveries';
 import { MORE, SHARE } from '../../../src/content/strings';
 import { FIXTURES } from '../../../src/ui/dev/fixtures';
 import { pageReadId } from '../../../src/ui/lib/reading';
@@ -31,7 +32,7 @@ describe('board counters (ui-5: the counters are spoken)', () => {
   });
 
   it('gives each counter a role that may carry its name, and no live region', () => {
-    const html = markup(hudView({ ...state('tonight'), play: { ...state('tonight').play, hud: { lit: 2, lanterns: 5, covered: 12, total: 34 } } }));
+    const html = markup(hudView({ ...state('tonight'), play: { ...state('tonight').play, hud: { lit: 2, lanterns: 5, covered: 12, total: 34 } } }, localState()));
     expect(html).toContain('<div class="hud__item" role="img" aria-label=2 of 5 lanterns lit>');
     expect(html).toContain('<div class="hud__item" role="img" aria-label=12 of 34 tiles covered>');
     expect(html).not.toMatch(/<p[ >]/);
@@ -39,7 +40,7 @@ describe('board counters (ui-5: the counters are spoken)', () => {
   });
 
   it('draws nothing when the board shows no counters', () => {
-    expect(markup(hudView(state('first')))).toBe('');
+    expect(markup(hudView(state('first'), localState()))).toBe('');
   });
 });
 
@@ -57,12 +58,12 @@ describe('the row of a lesson island (plan-2: four controls in the thumb zone)',
     expect(html).toMatch(/btn__phrase">[^<]+<\/span><svg[^>]*aria-hidden="true"/);
   });
 
-  it('follows the app: a control that is switched off is, and the caption is the lesson\'s', () => {
+  it('follows the app: a control that is switched off is, and the caption is the mechanic\'s teach line', () => {
     const lesson = state('lesson');
     const off: AppState = { ...lesson, play: { ...lesson.play, controls: lesson.play.controls.map((control) => ({ ...control, disabled: true })) } };
     const html = markup(playBelowView(off, localState(), noHandlers));
     expect(html).toContain('data-control=skip_lesson ?disabled=true');
-    expect(below('lesson')).toContain('<p class="caption__text">This small island is for trying mirrors. Tonight’s puzzle follows.</p>');
+    expect(below('lesson')).toContain(`<p class="caption__text">${DISCOVERIES.mirror.teach}</p>`);
   });
 
   it('leaves every other row as it was: no phrase class, no mark', () => {

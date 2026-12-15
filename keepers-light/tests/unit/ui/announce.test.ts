@@ -38,7 +38,7 @@ describe('announcement (ui-11: what the board says is heard)', () => {
 
   it('keeps every other caption silent, by the mark and not by its words', () => {
     expect(announcement(play({ caption: shown(CAPTIONS.hardNight) }))).toBe('');
-    expect(announcement(play({ caption: shown(CAPTIONS.lesson('mirrors')) }))).toBe('');
+    expect(announcement(play({ caption: shown(CAPTIONS.boardFour) }))).toBe('');
     expect(announcement(play({ caption: shown('') }))).toBe('');
     expect(announcement(play({ caption: shown(CAPTIONS.hintForward) }))).toBe('');
     expect(announcement(play({ caption: { text: MIRROR, tone: 'notice', spoken: false, said: 4 } }))).toBe('');

@@ -472,13 +472,13 @@ describe('lighting the daily puzzle', () => {
     // (src/ui/view/play.ts); this world's clock has no debug offset.
     const said = (): { sheet: string; tab: string } => ({
       sheet: world.sheet('daily_done').closing,
-      tab: nextPuzzleText(nightStartMs(TONIGHT + 1), world.clock.now()),
+      tab: nextPuzzleText(nightStartMs(TONIGHT + 1), world.clock.now(), nextAt()),
     });
-    expect(said()).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 12 h.`, tab: 'Next puzzle in 12 h' });
+    expect(said()).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 12 h.`, tab: `The next island arrives at ${nextAt()}, in 12 h` });
 
     // Just over a minute later the tab's note has moved on; the sheet's line moves with it.
     world.advance(61_000);
-    expect(said()).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 11 h 59 min.`, tab: 'Next puzzle in 11 h 59 min' });
+    expect(said()).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 11 h 59 min.`, tab: `The next island arrives at ${nextAt()}, in 11 h 59 min` });
     // Once per change, not on every tick.
     const published = world.states.length;
     world.advance(10_000);
@@ -505,14 +505,14 @@ describe('lighting the daily puzzle', () => {
      */
     function said(world: World): { sheet: string; tab: string } {
       const realNow = world.clock.now() - world.clock.dayOffset() * MS_PER_DAY;
-      return { sheet: world.sheet('daily_done').closing, tab: nextPuzzleText(nightStartMs(TONIGHT + 1), realNow) };
+      return { sheet: world.sheet('daily_done').closing, tab: nextPuzzleText(nightStartMs(TONIGHT + 1), realNow, nextAt()) };
     }
 
     /** The sheet says what the tab says: the same time left, or both that the next puzzle is ready. */
     function agree(world: World, night: number): void {
       const { sheet, tab } = said(world);
-      if (tab === 'The next puzzle is ready') expect(sheet).toBe(DAILY_DONE.closingReady(night));
-      else expect(sheet).toBe(DAILY_DONE.closing(nextAt(), tab.replace(/^Next puzzle /, '')));
+      if (tab === 'The next island is ready') expect(sheet).toBe(DAILY_DONE.closingReady(night));
+      else expect(sheet).toBe(DAILY_DONE.closing(nextAt(), tab.replace(/^The next island arrives at [^,]+, /, '')));
       expect(`${sheet} ${tab}`).not.toContain('24 h');
     }
 
@@ -522,13 +522,13 @@ describe('lighting the daily puzzle', () => {
       const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 5 * MINUTE + 20_000, dayOffset });
       lightTonight(world);
       // The next night's start on the real clock: the debug days are not added to it.
-      expect(said(world)).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 5 min.`, tab: 'Next puzzle in 5 min' });
+      expect(said(world)).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 5 min.`, tab: `The next island arrives at ${nextAt()}, in 5 min` });
       // Every quarter minute up to midnight and two minutes past it.
       for (let step = 0; step < 4 * 7; step++) {
         world.advance(MINUTE / 4);
         agree(world, night);
       }
-      expect(said(world)).toEqual({ sheet: `That was the whole of night ${night}'s puzzle. The next one is ready.`, tab: 'The next puzzle is ready' });
+      expect(said(world)).toEqual({ sheet: `That was the whole of night ${night}'s puzzle. The next one is ready.`, tab: 'The next island is ready' });
 
       // Closed, the night that has begun brings its own board.
       world.answer('primary');
@@ -549,9 +549,9 @@ describe('lighting the daily puzzle', () => {
       const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 30_000 });
       lightTonight(world);
       world.advance(30_000 - 250);
-      expect(said(world)).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 1 min.`, tab: 'Next puzzle in 1 min' });
+      expect(said(world)).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 1 min.`, tab: `The next island arrives at ${nextAt()}, in 1 min` });
       world.advance(250);
-      expect(said(world)).toEqual({ sheet: DAILY_DONE.closingReady(TONIGHT), tab: 'The next puzzle is ready' });
+      expect(said(world)).toEqual({ sheet: DAILY_DONE.closingReady(TONIGHT), tab: 'The next island is ready' });
     });
   });
 

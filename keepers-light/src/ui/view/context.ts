@@ -19,7 +19,18 @@ export interface LocalState {
   stageTab: Exclude<TabId, 'journal' | 'more'>;
   /** The sheet is fading out: it is still drawn but no longer takes input. */
   sheetLeaving: boolean;
-  /** Wall-clock time of this render, for "Next puzzle in ...". */
+  /**
+   * The sheet on top has just come in (it opened, or took the place of another): its stars come one
+   * by one and its season bar fills. False once it is on top again after the share sheet that lay
+   * over it closed: it comes back as it was left.
+   */
+  sheetEntrance: boolean;
+  /**
+   * The lit lanterns counter rose to the number it shows (a lantern lit), so the number pops. False
+   * when it fell to it (a step back, a restart, another board).
+   */
+  litRose: boolean;
+  /** Wall-clock time of this render, for "The next island arrives at ...". */
   nowMs: number;
 }
 
@@ -53,4 +64,6 @@ export interface Handlers {
   readonly eraseCancel: (event: Event) => void;
   readonly debugToggle: (event: Event) => void;
   readonly debugAction: (event: Event) => void;
+  /** Any tap on the layer over the island after tonight's win: go on to the done sheet at once. */
+  readonly interludeSkip: (event: Event) => void;
 }

@@ -5,6 +5,7 @@ import { fitInPlace, focusableIn, startShows, trapTab, watchHalfVisible } from '
 import { stepHouse } from './lib/format';
 import { createStepRunner, systemReducesMotion } from './lib/guard';
 import { coarseMainPointer, trackInput } from './lib/inputKind';
+import { interludeKey } from './lib/interlude';
 import {
   besideBody,
   besideClose,
@@ -30,7 +31,7 @@ import {
 } from './lib/notice';
 import type { Box, ToastSpot } from './lib/notice';
 import { popoverAfterState, popoverAfterTap } from './lib/popover';
-import { discoveryReadId, pageReadId, Stopwatch, VisitLog } from './lib/reading';
+import { pageReadId, Stopwatch, VisitLog } from './lib/reading';
 import type { ReadReport } from './lib/reading';
 import { gainedItsNote, lostItsFocus, sheetKey, sheetStep } from './lib/sheets';
 import { isClockTime, msUntilNextPuzzleTextChanges } from './lib/time';
@@ -86,7 +87,7 @@ const BODY_CLASSES = { highContrast: 'hc', largeText: 'large-text', reduceMotion
 /** The reading of the page a sheet shows, timed while the sheet is on top and the page in front. */
 interface SheetRead {
   id: string;
-  source: 'reward' | 'discovery';
+  source: 'reward';
   watch: Stopwatch;
   expanded: boolean;
 }
@@ -104,11 +105,9 @@ interface CoveredSheet {
   scrollTop: number;
 }
 
-/** The page a sheet shows, if any: what to report as read when the sheet closes. */
-function sheetReading(sheet: Sheet): { id: string; source: 'reward' | 'discovery' } | null {
-  if (sheet.kind === 'prologue') return { id: pageReadId(sheet.page.n), source: 'reward' };
+/** The page a sheet shows, if any: what to report as read when the sheet closes. Only tonight's done sheet carries one. */
+function sheetReading(sheet: Sheet): { id: string; source: 'reward' } | null {
   if (sheet.kind === 'daily_done' && sheet.page !== null) return { id: pageReadId(sheet.page.n), source: 'reward' };
-  if (sheet.kind === 'discovery') return { id: discoveryReadId(sheet.discovery.id), source: 'discovery' };
   return null;
 }
 
@@ -136,6 +135,8 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     promptTime: '',
     stageTab: 'tonight',
     sheetLeaving: false,
+    sheetEntrance: false,
+    litRose: false,
     nowMs: Date.now(),
   };
 
@@ -173,6 +174,14 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   /** Where to scroll the sheet's body once it is drawn again, CSS px (past the end: to its end). */
   let sheetScroll: number | null = null;
   let restoreFocus = false;
+  /** The island after tonight's win has just begun: its skip layer takes the focus once drawn. */
+  let focusSkip = false;
+  /** The island has just given way: if no sheet took the focus from its skip layer, the stage does. */
+  let skipLeft = false;
+  /** The key that skipped the island, while it is held: its repeats must not press what comes next. */
+  let skipKey: string | null = null;
+  /** The lit lanterns count last drawn; null between boards. */
+  let shownLit: number | null = null;
   /** A selector inside the interface to focus after the next render, when the focused control was replaced. */
   let focusAfterRender: string | null = null;
 
@@ -374,6 +383,9 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       schedule();
     },
     debugAction: (event) => dispatch({ type: 'debug', action: dataOf(event, 'debug') as Extract<Intent, { type: 'debug' }>['action'] }),
+    interludeSkip: () => {
+      if (state.interlude !== null) dispatch({ type: 'interlude_skip' });
+    },
   };
 
   // --- Reacting to state ----------------------------------------------------------------------------
@@ -418,6 +430,8 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       };
       sheetRead = null;
     } else if (step === 'uncover' && beneath !== null) {
+      // As it was left: its stars and its season bar have had their entrance.
+      local.sheetEntrance = false;
       sheetRead = beneath.read;
       if (document.visibilityState !== 'hidden') sheetRead?.watch.start(t);
       if (beneath.opener !== null) sheetFocus = `[data-action="${beneath.opener}"]`;
@@ -428,6 +442,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       reportSheetReading(beneath?.read ?? null);
       sheetRead = null;
       beneath = null;
+      local.sheetEntrance = next.sheet !== null;
       for (const item of [...local.expanded]) if (item.startsWith('sheet:')) local.expanded.delete(item);
       const reading = next.sheet === null ? null : sheetReading(next.sheet);
       if (reading !== null) {
@@ -497,6 +512,14 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       });
     });
     if (previous !== null) step('house card', () => followHouseCard(next, previous));
+    step('interlude', () => {
+      const was = previous?.interlude ?? null;
+      if (was === null && next.interlude !== null) focusSkip = true;
+      if (was !== null && next.interlude === null) {
+        focusSkip = false;
+        skipLeft = true;
+      }
+    });
     // Whatever a step above did, the interface is drawn again.
     schedule();
   };
@@ -564,7 +587,23 @@ export const createUi: CreateUi = (root, store, dispatch) => {
     }
   };
 
+  /** The island after tonight's win: its skip layer holds the keyboard until it gives way to the sheet. */
+  const focusInterlude = (): void => {
+    if (focusSkip) {
+      const skip = shell.layer.querySelector<HTMLElement>('[data-interlude-skip]');
+      if (skip !== null) input.moveFocus(skip, { preventScroll: true });
+      // Focus cannot land while the interface is still hidden; try again at the next draw.
+      if (skip !== null && document.activeElement === skip) focusSkip = false;
+    }
+    if (skipLeft) {
+      skipLeft = false;
+      const active = document.activeElement;
+      if (state.sheet === null && (active === null || active === document.body || !active.isConnected)) focusBehindSheet(null);
+    }
+  };
+
   const moveFocus = (): void => {
+    focusInterlude();
     const dialog = shell.layer.querySelector<HTMLElement>('.sheet');
     if (focusSheet && dialog !== null) {
       const button = (sheetFocus === null ? null : dialog.querySelector<HTMLElement>(sheetFocus)) ?? dialog.querySelector<HTMLElement>('[data-autofocus]');
@@ -799,9 +838,16 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       else shell.stage.removeAttribute('aria-hidden');
     }
 
+    // The lit count pops when it rises, and only then (the counter is drawn anew for each count).
+    const lit = s.play.hud?.lit ?? null;
+    if (lit !== shownLit) {
+      local.litRose = shownLit !== null && lit !== null && lit > shownLit;
+      shownLit = lit;
+    }
+
     // Each region on its own: a part that cannot be drawn leaves the others, and the tabs, working.
     step('header', () => render(headerView(s, local, on), shell.header));
-    step('hud', () => render(panel === 'board' ? hudView(s) : null, shell.hud));
+    step('hud', () => render(panel === 'board' ? hudView(s, local) : null, shell.hud));
     step('cover', () => render(coverView(s, on), shell.cover));
     step('below', () => render(panel === 'board' ? playBelowView(s, local, on) : islandBelowView(s, on), shell.below));
     if (s.tab === 'journal') step('journal', () => render(journalView(s, local, on), shell.journal));
@@ -839,7 +885,32 @@ export const createUi: CreateUi = (root, store, dispatch) => {
 
   // --- Page-level listeners -------------------------------------------------------------------------
 
+  /**
+   * While the island after tonight's win is shown, Enter, Space and Escape go on to the done sheet,
+   * and Tab stays on the layer that skips (./lib/interlude). A key held down to skip sends its
+   * repeats nowhere until it is let go. True when the key was used here.
+   */
+  const onInterludeKey = (event: KeyboardEvent): boolean => {
+    const step = interludeKey(event.key, event.repeat, skipKey, state.interlude !== null && state.sheet === null);
+    if (step !== 'swallow') skipKey = null;
+    if (step === 'pass') return false;
+    event.preventDefault();
+    if (step === 'skip') {
+      skipKey = event.key;
+      dispatch({ type: 'interlude_skip' });
+    } else if (step === 'stay') {
+      const skip = shell.layer.querySelector<HTMLElement>('[data-interlude-skip]');
+      if (skip !== null) input.moveFocus(skip, { preventScroll: true });
+    }
+    return true;
+  };
+
+  const onKeyup = (event: KeyboardEvent): void => {
+    if (event.key === skipKey) skipKey = null;
+  };
+
   const onKeydown = (event: KeyboardEvent): void => {
+    if (onInterludeKey(event)) return;
     if (state.sheet !== null) {
       const dialog = shell.layer.querySelector<HTMLElement>('.sheet');
       if (event.key === 'Escape') {
@@ -907,6 +978,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
   };
 
   document.addEventListener('keydown', onKeydown, true);
+  document.addEventListener('keyup', onKeyup, true);
   document.addEventListener('pointerdown', onPointerDown, true);
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pagehide', onPageHide);
@@ -937,6 +1009,7 @@ export const createUi: CreateUi = (root, store, dispatch) => {
       window.clearTimeout(timeQuiet);
       watcher.disconnect();
       document.removeEventListener('keydown', onKeydown, true);
+      document.removeEventListener('keyup', onKeyup, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);

@@ -65,8 +65,20 @@ function debugView(debug: DebugVM | null, local: LocalState, on: Handlers): Temp
 }
 
 /**
- * Everything that floats over the column: the streak popover, the toast, the sheet and the debug
- * panel. The toast region is always present so that screen readers announce what appears in it;
+ * While tonight's house lights on the island, before the done sheet: one transparent button over
+ * the whole page, so that any tap goes on at once. It is named for a screen reader; the house line
+ * itself is said by the caption. The keys that press it (Enter, Space, Escape) are heard in
+ * ../index.ts, which also gives it the focus.
+ */
+function interludeView(state: AppState, on: Handlers): TemplateResult | typeof nothing {
+  const interlude = state.interlude;
+  if (interlude === null) return nothing;
+  return html`<button class="interlude-skip" type="button" aria-label=${interlude.skipLabel} data-interlude-skip @click=${on.interludeSkip}></button>`;
+}
+
+/**
+ * Everything that floats over the column: the streak popover, the toast, the sheet, the layer that
+ * skips the island after tonight's win and the debug panel. The toast region is always present so that screen readers announce what appears in it;
  * while a sheet is open the toast moves to the top, clear of the sheet's buttons, while a lit
  * board shows its result (or Night Watch's cover fills the stage) it rests at the top of the stage,
  * and on the Island tab at the top of the map (toastPlace). The exact place is measured as drawn:
@@ -78,5 +90,6 @@ export function layerView(state: AppState, sheet: AppState['sheet'], local: Loca
     <div class="toasts ${toastPlace(state, sheet !== null && !local.sheetLeaving)}" aria-live="polite">
       ${keyed(state.toast?.id ?? 0, toastView(state.toast, on))}
     </div>
+    ${interludeView(state, on)}
     ${debugView(state.debug, local, on)}`;
 }

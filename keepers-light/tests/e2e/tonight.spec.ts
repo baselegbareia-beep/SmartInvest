@@ -128,7 +128,7 @@ async function countdowns(page: Page): Promise<Countdowns> {
     closing: read.closing,
     note: read.note,
     closingNow: DAILY_DONE.closing(clockTimeText(read.nextAt, 'en-GB', 'UTC'), formatCountdown(read.nextAt - read.now)),
-    noteNow: nextPuzzleText(read.nextAt, read.now),
+    noteNow: nextPuzzleText(read.nextAt, read.now, clockTimeText(read.nextAt, 'en-GB', 'UTC')),
     minutesLeft: Math.ceil((read.nextAt - read.now) / 60_000),
   };
 }

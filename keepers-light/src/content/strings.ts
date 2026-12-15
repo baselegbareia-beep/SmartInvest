@@ -145,12 +145,6 @@ export const CAPTIONS = {
    * enough for two lines at 320 px wide with large text, so the board keeps its size when it goes.
    */
   restingStreak: 'Your streak rests. Light a Night Watch island first to carry it on.',
-  /**
-   * Not shown any more: a lesson island opens with its mechanic's teach line (H19). It stays only
-   * because tests/unit/ui/announce.test.ts quotes it as an ordinary calm caption; it goes with that
-   * line of the test (the ui brief, stage 3).
-   */
-  lesson: (what: string): string => `This small island is for trying ${what}. Tonight's puzzle follows.`,
   hintForward: 'Follow the glow.',
   hintStepBack: 'This line cannot be finished from here. Step back to the marked tile.',
   loadingWatch: 'Charting the next island.',

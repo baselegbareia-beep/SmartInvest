@@ -10,6 +10,27 @@
   pointer-events: auto;
 }
 
+/* --- The island after tonight's win ------------------------------------------------------------------- */
+
+/*
+ * While tonight's house lights on the island, one transparent button lies over the whole page: a
+ * tap anywhere goes on to the done sheet (overlay.ts). It draws nothing; reached with the keyboard,
+ * the ring runs just inside the edge of the screen.
+ */
+.interlude-skip {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.kl .interlude-skip:focus {
+  outline-offset: -4px;
+}
+
 /* --- Streak popover ---------------------------------------------------------------------------------- */
 
 /*
@@ -171,6 +192,11 @@
   animation: fade var(--t-slow) var(--ease);
 }
 
+/* Tonight's done sheet over the lit island: a lighter scrim, so the house stays in view above it. */
+.sheet-layer.is-over-island .scrim {
+  background: rgba(4, 8, 14, 0.35);
+}
+
 .sheet {
   position: relative;
   display: flex;
@@ -299,6 +325,14 @@
   text-wrap: balance;
 }
 
+/*
+ * On the first done sheet the heading takes the focus, so that no button is the default (sheet.ts);
+ * like the sheet, it is not a control and needs no ring for that, in any browser.
+ */
+.kl .sheet__title:focus {
+  outline: none;
+}
+
 .sheet__text {
   color: var(--text);
   font-size: var(--fs-md);
@@ -340,6 +374,16 @@
 
 .sheet__quiet .btn {
   min-height: 44px;
+}
+
+/* One line about the buttons, just above them (the first done sheet: what Night Watch is). */
+.sheet__lead {
+  padding: 2px 8px 8px;
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
 }
 
 .sheet__closing {
@@ -627,9 +671,9 @@
   }
 }
 
-/* --- A phone on its side: two columns (see layout.css) ------------------------------------------------ */
+/* --- A phone on its side, or a wide screen: two columns (see layout.css) --------------------------------- */
 
-@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px) {
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px), (orientation: landscape) and (min-width: 900px) and (min-aspect-ratio: 4/3) {
   .kl {
     --debug-left: calc(100% - var(--side) + var(--pad));
   }

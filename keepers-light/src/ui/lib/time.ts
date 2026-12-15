@@ -1,17 +1,23 @@
 const MINUTE_MS = 60_000;
 
 /**
- * "Next puzzle in 5 h 12 min". Whole minutes, rounded up, so the line never claims less time than
- * is left and never shows seconds: it informs, it does not count down.
+ * "The next island arrives at 02:00, in 5 h 12 min". `clock` is the time of day the next night
+ * starts on the player's own clock, as the app gives it (PlayVM.done.nextAtClock). The countdown is
+ * in whole minutes, rounded up, so the line never claims less time than is left and never shows
+ * seconds: it informs, it does not count down.
  */
-export function nextPuzzleText(nextAtMs: number, nowMs: number): string {
+export function nextPuzzleText(nextAtMs: number, nowMs: number, clock: string): string {
   const minutes = Math.ceil((nextAtMs - nowMs) / MINUTE_MS);
-  if (!Number.isFinite(minutes) || minutes <= 0) return 'The next puzzle is ready';
+  if (!Number.isFinite(minutes) || minutes <= 0) return 'The next island is ready';
+  return `The next island arrives at ${clock}, in ${countdown(minutes)}`;
+}
+
+function countdown(minutes: number): string {
   const h = Math.floor(minutes / 60);
   const min = minutes % 60;
-  if (h === 0) return `Next puzzle in ${min} min`;
-  if (min === 0) return `Next puzzle in ${h} h`;
-  return `Next puzzle in ${h} h ${min} min`;
+  if (h === 0) return `${min} min`;
+  if (min === 0) return `${h} h`;
+  return `${h} h ${min} min`;
 }
 
 /**

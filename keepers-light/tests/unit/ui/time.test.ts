@@ -6,42 +6,49 @@ const HOUR = 60 * MIN;
 const NOW = Date.UTC(2026, 11, 12, 18, 48, 0);
 
 describe('nextPuzzleText', () => {
-  it('shows hours and minutes, never seconds', () => {
-    expect(nextPuzzleText(NOW + 5 * HOUR + 12 * MIN, NOW)).toBe('Next puzzle in 5 h 12 min');
+  const at = (left: number): string => nextPuzzleText(NOW + left, NOW, '02:00');
+
+  it('says when the next island arrives on the player\'s clock, and how long that is, never seconds', () => {
+    expect(at(7 * HOUR)).toBe('The next island arrives at 02:00, in 7 h');
+    expect(at(5 * HOUR + 12 * MIN)).toBe('The next island arrives at 02:00, in 5 h 12 min');
+  });
+
+  it('writes the clock as the app gives it', () => {
+    expect(nextPuzzleText(NOW + 3 * HOUR, NOW, '4:00 PM')).toBe('The next island arrives at 4:00 PM, in 3 h');
+    expect(nextPuzzleText(NOW + 3 * HOUR, NOW, '00:00 UTC')).toBe('The next island arrives at 00:00 UTC, in 3 h');
   });
 
   it('rounds up to the whole minute, so it never claims less time than is left', () => {
-    expect(nextPuzzleText(NOW + 5 * HOUR + 11 * MIN + 1, NOW)).toBe('Next puzzle in 5 h 12 min');
-    expect(nextPuzzleText(NOW + 5 * HOUR + 11 * MIN + 59_999, NOW)).toBe('Next puzzle in 5 h 12 min');
-    expect(nextPuzzleText(NOW + 5 * HOUR + 11 * MIN, NOW)).toBe('Next puzzle in 5 h 11 min');
+    expect(at(5 * HOUR + 11 * MIN + 1)).toBe('The next island arrives at 02:00, in 5 h 12 min');
+    expect(at(5 * HOUR + 11 * MIN + 59_999)).toBe('The next island arrives at 02:00, in 5 h 12 min');
+    expect(at(5 * HOUR + 11 * MIN)).toBe('The next island arrives at 02:00, in 5 h 11 min');
   });
 
   it('drops the part that is zero', () => {
-    expect(nextPuzzleText(NOW + 3 * HOUR, NOW)).toBe('Next puzzle in 3 h');
-    expect(nextPuzzleText(NOW + 45 * MIN, NOW)).toBe('Next puzzle in 45 min');
-    expect(nextPuzzleText(NOW + 59 * MIN + 1, NOW)).toBe('Next puzzle in 1 h');
+    expect(at(3 * HOUR)).toBe('The next island arrives at 02:00, in 3 h');
+    expect(at(45 * MIN)).toBe('The next island arrives at 02:00, in 45 min');
+    expect(at(59 * MIN + 1)).toBe('The next island arrives at 02:00, in 1 h');
   });
 
   it('never shows zero minutes while time is left', () => {
-    expect(nextPuzzleText(NOW + 1, NOW)).toBe('Next puzzle in 1 min');
-    expect(nextPuzzleText(NOW + 20_000, NOW)).toBe('Next puzzle in 1 min');
+    expect(at(1)).toBe('The next island arrives at 02:00, in 1 min');
+    expect(at(20_000)).toBe('The next island arrives at 02:00, in 1 min');
   });
 
   it('covers a whole day', () => {
-    expect(nextPuzzleText(NOW + 24 * HOUR, NOW)).toBe('Next puzzle in 24 h');
-    expect(nextPuzzleText(NOW + 23 * HOUR + 59 * MIN, NOW)).toBe('Next puzzle in 23 h 59 min');
+    expect(at(24 * HOUR)).toBe('The next island arrives at 02:00, in 24 h');
+    expect(at(23 * HOUR + 59 * MIN)).toBe('The next island arrives at 02:00, in 23 h 59 min');
   });
 
-  it('says the puzzle is ready once the time has come, or when the time makes no sense', () => {
-    expect(nextPuzzleText(NOW, NOW)).toBe('The next puzzle is ready');
-    expect(nextPuzzleText(NOW - 5 * MIN, NOW)).toBe('The next puzzle is ready');
-    expect(nextPuzzleText(Number.NaN, NOW)).toBe('The next puzzle is ready');
+  it('says the island is ready once the time has come, or when the time makes no sense', () => {
+    expect(at(0)).toBe('The next island is ready');
+    expect(at(-5 * MIN)).toBe('The next island is ready');
+    expect(nextPuzzleText(Number.NaN, NOW, '02:00')).toBe('The next island is ready');
   });
 
   it('contains nothing that reads as pressure', () => {
     for (const left of [1, 30_000, 59 * MIN, 5 * HOUR + 12 * MIN, 24 * HOUR, 0, -1]) {
-      const text = nextPuzzleText(NOW + left, NOW);
-      expect(text).not.toMatch(/!|\bs\b|sec|hurry|only|left/i);
+      expect(at(left)).not.toMatch(/!|\bs\b|sec|hurry|only|left|puzzle/i);
     }
   });
 });
@@ -62,8 +69,8 @@ describe('msUntilNextPuzzleTextChanges', () => {
       const wait = msUntilNextPuzzleTextChanges(nextAt, NOW)!;
       expect(wait).toBeGreaterThan(0);
       expect(wait).toBeLessThanOrEqual(MIN);
-      expect(nextPuzzleText(nextAt, NOW + wait - 1)).toBe(nextPuzzleText(nextAt, NOW));
-      expect(nextPuzzleText(nextAt, NOW + wait)).not.toBe(nextPuzzleText(nextAt, NOW));
+      expect(nextPuzzleText(nextAt, NOW + wait - 1, '02:00')).toBe(nextPuzzleText(nextAt, NOW, '02:00'));
+      expect(nextPuzzleText(nextAt, NOW + wait, '02:00')).not.toBe(nextPuzzleText(nextAt, NOW, '02:00'));
     }
   });
 

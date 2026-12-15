@@ -23,7 +23,7 @@ export function journalView(state: AppState, local: LocalState, on: Handlers): T
       ? nothing
       : html`<section class="journal__notes" aria-labelledby="kl-notes-title">
           <h2 class="section-title" id="kl-notes-title">Keeper's notes</h2>
-          ${journal.discoveries.map((discovery) => discoveryCard(discovery, 'journal', true))}
+          ${journal.discoveries.map((discovery) => discoveryCard(discovery))}
         </section>`}
   </div>`;
 }

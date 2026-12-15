@@ -2,7 +2,7 @@ import type { AppState, ControlVM, DebugVM, DiscoveryVM, GlassVM, PageVM, PlayVM
 import { GLASSES } from '../../content/cosmetics';
 import { DISCOVERIES } from '../../content/discoveries';
 import { CHAPTER_ONE, journalPage } from '../../content/journal';
-import { MORE, SHARE, STREAK_CHIP, STREAK_REPAIR } from '../../content/strings';
+import { CONTROLS, DAILY_DONE, FIRST_NIGHT_END, HEADER, INTERLUDE, MORE, SHARE, STREAK_CHIP, STREAK_REPAIR, TONIGHT, WATCH } from '../../content/strings';
 import { cssColor } from '../../game/palette';
 import { challengeReplyText, dailyShareText, gameLinkText, watchChallengeText } from '../../meta/share';
 
@@ -17,17 +17,22 @@ function page(n: number, fresh = false): PageVM {
   return { n, label: n === 0 ? 'Prologue' : `Page ${n}`, short: source.short, more: source.more, fresh };
 }
 
-function season(lit: number): SeasonVM {
-  return { lit, total: 28, fill: 0.1 + 0.9 * (lit / 28), fillFrom: null, label: `${lit} of 28 houses lit` };
+function fillOf(lit: number): number {
+  return 0.1 + 0.9 * (lit / 28);
+}
+
+/** The season as the island and the journal show it; on tonight's done sheet the bar fills from the night before. */
+function season(lit: number, rising = false): SeasonVM {
+  return { lit, total: 28, fill: fillOf(lit), fillFrom: rising && lit > 0 ? fillOf(lit - 1) : null, label: `${lit} of 28 houses lit` };
 }
 
 function control(id: ControlVM['id'], label: string, style: ControlVM['style'] = 'plain', extra: Partial<ControlVM> = {}): ControlVM {
   return { id, label, style, glow: false, disabled: false, ...extra };
 }
 
-/** A caption as the app gives it: a notice is an answer to the player and is spoken, a calm line is not. */
+/** A caption as the app gives it: a notice is an answer to the player and is spoken, and so is the story; a calm line is not. */
 function caption(text: string, tone: PlayVM['caption']['tone'] = 'calm'): PlayVM['caption'] {
-  return { text, tone, spoken: tone === 'notice', said: 0 };
+  return { text, tone, spoken: tone !== 'calm', said: 0 };
 }
 
 function discovery(id: keyof typeof DISCOVERIES): DiscoveryVM {
@@ -213,17 +218,39 @@ const dailyDone: DailyDone = {
   summary: 'First try · clean line',
   streakLine: '6 nights in a row.',
   houseLine: 'The sixth house on Skerry Wick is lit.',
-  season: season(6),
+  season: season(6, true),
   page: page(6, true),
   unlocks: [],
   chapterComplete: null,
   shareLabel: 'Share result',
-  watchLabel: 'One more night in Night Watch',
-  doneLabel: 'Done for today',
-  closing: 'That is the whole of tonight’s puzzle. The next one arrives at 00:00 UTC, in 5 h 12 min.',
+  watchLabel: DAILY_DONE.watchOffer,
+  doneLabel: DAILY_DONE.done,
+  closing: DAILY_DONE.closing('01:00', 'in 5 h 12 min'),
   layout: 'usual',
   watchNote: null,
 };
+
+/**
+ * The player's first lit daily, over the island that has just said its house (no house line): the
+ * two equal buttons, the line about Night Watch above them, Share quiet under them.
+ */
+const firstDailyDone: DailyDone = {
+  ...dailyDone,
+  title: 'Night 1 is lit',
+  stars: 2,
+  summary: 'First try · 2 steps back',
+  streakLine: null,
+  houseLine: null,
+  season: season(1, true),
+  page: page(1, true),
+  watchLabel: DAILY_DONE.another,
+  closing: DAILY_DONE.closing('01:00', 'in 7 h'),
+  layout: 'first',
+  watchNote: DAILY_DONE.watchNote,
+};
+
+/** The board on the table while tonight's house lights on the island: no counters, the house line, no controls. */
+const interludePlay: PlayVM = { hud: null, caption: { ...caption(DAILY_DONE.house(1)), spoken: true }, controls: [], locked: null, done: null, result: null };
 
 /** The done-for-today sheet of the player's Nth lit daily, with what that night earns. */
 function dailyDoneOn(n: number, ordinalWord: string, extra: Partial<DailyDone>): DailyDone {
@@ -232,7 +259,7 @@ function dailyDoneOn(n: number, ordinalWord: string, extra: Partial<DailyDone>):
     title: `Night ${n} is lit`,
     streakLine: `${n} nights in a row.`,
     houseLine: `The ${ordinalWord} house on Skerry Wick is lit.`,
-    season: season(n),
+    season: season(n, true),
     page: page(n, true),
     ...extra,
   };
@@ -246,15 +273,34 @@ export const FIXTURES: Record<string, () => AppState> = {
     header: { subtitle: 'First night', streak: null, lap: null },
     play: { ...base.play, hud: null, caption: caption(''), controls: [] },
   }),
+  // The end of the first night, under its lit fourth board: the story in the journal's type, and the two ways on.
+  'first-end': () => ({
+    ...base,
+    bare: true,
+    header: { subtitle: HEADER.firstNight, streak: null, lap: null },
+    play: {
+      ...base.play,
+      hud: null,
+      caption: caption(FIRST_NIGHT_END.story, 'story'),
+      controls: [control('first_night_later', FIRST_NIGHT_END.tomorrow, 'quiet'), control('first_night_next', FIRST_NIGHT_END.tonight, 'primary')],
+    },
+  }),
   tonight: () => base,
+  // Tonight's house lights on the island after the win: a tap anywhere, Enter, Space or Escape goes on.
+  interlude: () => ({
+    ...base,
+    header: { ...base.header, subtitle: HEADER.night(1, 'Saturday'), streak: { nights: 1, cold: false, detail: STREAK_CHIP.live(1, 0, 1) } },
+    play: interludePlay,
+    interlude: { text: DAILY_DONE.house(1), skipLabel: INTERLUDE.skip },
+  }),
   // A lesson island before its first move: the phrase among the one-word controls, and the longest subtitle.
   lesson: () => ({
     ...base,
-    header: { ...base.header, subtitle: 'A small island first · Mirrors', streak: { nights: 0, cold: true, detail: 'No streak yet. Light tonight’s puzzle to start one.' } },
+    header: { ...base.header, subtitle: HEADER.lesson(DISCOVERIES.mirror.title), streak: { nights: 0, cold: true, detail: STREAK_CHIP.none } },
     play: {
       ...base.play,
       hud: { lit: 0, lanterns: 3, covered: 1, total: 17 },
-      caption: caption('This small island is for trying mirrors. Tonight’s puzzle follows.'),
+      caption: caption(DISCOVERIES.mirror.teach),
       controls: [
         control('undo', 'Undo', 'plain', { disabled: true }),
         control('restart', 'Restart', 'plain', { disabled: true }),
@@ -279,14 +325,14 @@ export const FIXTURES: Record<string, () => AppState> = {
       ...base.play,
       hud: { lit: 5, lanterns: 5, covered: 24, total: 24 },
       caption: caption(''),
-      controls: [control('share_result', 'Share result', 'plain'), control('go_watch', 'Night Watch', 'quiet')],
-      done: { text: 'Tonight’s island is lit. That is all for tonight.', nextAtMs: Date.now() + (5 * 60 + 12) * 60_000 - 20_000, nextAtClock: '00:00 UTC' },
+      controls: [control('share_result', 'Share result', 'plain'), control('go_watch', CONTROLS.goWatch, 'plain')],
+      done: { text: TONIGHT.done, nextAtMs: Date.now() + (5 * 60 + 12) * 60_000 - 20_000, nextAtClock: '01:00' },
     },
   }),
   watch: () => ({
     ...base,
     tab: 'watch',
-    header: { ...base.header, subtitle: 'Night Watch · watch 4' },
+    header: { ...base.header, subtitle: HEADER.watch(4), lap: { at: 4, peak: 4, label: HEADER.lapLabel(4, 4) } },
     play: {
       ...base.play,
       hud: { lit: 1, lanterns: 4, covered: 6, total: 20 },
@@ -297,13 +343,25 @@ export const FIXTURES: Record<string, () => AppState> = {
   'watch-result': () => ({
     ...base,
     tab: 'watch',
-    header: { ...base.header, subtitle: 'Night Watch · watch 4' },
+    header: { ...base.header, subtitle: HEADER.watch(4), lap: { at: 4, peak: 4, label: HEADER.lapLabel(4, 4) } },
     play: {
       ...base.play,
       hud: { lit: 4, lanterns: 4, covered: 20, total: 20 },
       controls: [control('challenge_friend', 'Challenge a friend', 'plain'), control('next_watch', 'Next watch', 'primary')],
-      result: { stars: 2, text: 'Lit with 2 steps back. Watch 4 kept.', stagger: false },
+      result: { stars: 2, text: WATCH.result(2, { undos: 2, hints: 0 }, 4), stagger: false },
     },
+  }),
+  // The same win as it is first shown: the stars one by one, the line and the buttons after them.
+  'watch-result-staged': () => {
+    const shown = FIXTURES['watch-result']!();
+    return { ...shown, play: { ...shown.play, result: { stars: 3, text: WATCH.lapDone(3, { undos: 0, hints: 0 }, 1), stagger: true } } };
+  },
+  // The first board of a lap, at the narrowest width the marks are kept at.
+  'watch-lap': () => ({
+    ...base,
+    tab: 'watch',
+    header: { ...base.header, subtitle: HEADER.watch(11), lap: { at: 1, peak: 4, label: HEADER.lapLabel(1, 4) } },
+    play: { ...base.play, hud: { lit: 0, lanterns: 4, covered: 1, total: 20 }, caption: caption('One line, over every tile.') },
   }),
   // A friend's island in play: the way back to the player's own watch among the one-word controls.
   challenge: () => ({
@@ -339,11 +397,7 @@ export const FIXTURES: Record<string, () => AppState> = {
       result: null,
     },
   }),
-  'sheet-prologue': () =>
-    withSheet(
-      { kind: 'prologue', title: 'The keeper’s journal', page: page(0), primary: 'One more night', secondary: 'Continue tomorrow' },
-      { header: { subtitle: 'First night', streak: null, lap: null }, bare: true },
-    ),
+  'sheet-daily-first': () => withSheet(firstDailyDone, { play: interludePlay, header: FIXTURES['interlude']!().header }),
   'sheet-daily': () => withSheet(dailyDone, { play: { ...base.play, hud: { lit: 5, lanterns: 5, covered: 24, total: 24 } } }),
   // The 7th, 12th and 28th lit daily: the nights that earn lamp glass and close the chapter.
   'sheet-daily-full': () =>
@@ -382,7 +436,6 @@ export const FIXTURES: Record<string, () => AppState> = {
       watchLabel: 'Go on to Night Watch',
       closeLabel: 'Done',
     }),
-  'sheet-discovery': () => withSheet({ kind: 'discovery', discovery: discovery('mirror'), primary: 'Begin' }),
   'sheet-streak': () =>
     withSheet({
       kind: 'streak_repair',

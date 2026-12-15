@@ -138,7 +138,8 @@ describe('the night round the stage, in the page style sheets', () => {
   it('draws no stars or swell round the stage when the stage is as tall as the screen (a phone on its side)', () => {
     // Wholly off screen there, and its 120 px under the stage let the page scroll: the layout shifted
     // up 68 px under the first board, and the top tab and the streak chip were out of reach.
-    const rail = bodyOf(LAYOUT, /^@media \(orientation: landscape\) and \(max-height: 500px\) and \(min-width: 560px\) \{/m);
+    // The phone's rail layout, alone or with others that share its rules.
+    const rail = bodyOf(LAYOUT, /^@media \(orientation: landscape\) and \(max-height: 500px\) and \(min-width: 560px\)(?:, [^{]+)? \{/m);
     expect(bodyOf(rail, /^\s*\.kl-stagewrap::before \{/m).trim()).toBe('display: none;');
   });
 });

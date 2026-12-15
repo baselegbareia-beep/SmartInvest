@@ -73,6 +73,9 @@ function reduce(state: AppState, intent: Intent): AppState {
       return state.more.reminder ? { ...state, more: { ...state.more, reminder: { ...state.more.reminder, time: intent.time } } } : state;
     case 'share_game':
       return state.more.canShareGame ? { ...state, sheet: fixtureShareSheet() } : state;
+    case 'interlude_skip':
+      // As the app does: the island gives way to the first done sheet at once.
+      return state.interlude === null ? state : { ...FIXTURES['sheet-daily-first']!(), look: state.look };
     case 'licences':
       return { ...state, more: { ...state.more, licences: state.more.licences.state === 'closed' ? fixtureLicences() : { state: 'closed', text: '' } } };
     default:
@@ -149,7 +152,7 @@ window.__stage = ui.stage;
 // Harness only: the board's keys. An arrow key is always refused by a mirror; H asks for a hint.
 window.addEventListener('keydown', (event) => {
   const now = store.getState();
-  if (params.has('still') || now.sheet !== null || (now.tab !== 'tonight' && now.tab !== 'watch')) return;
+  if (params.has('still') || now.sheet !== null || now.interlude !== null || (now.tab !== 'tonight' && now.tab !== 'watch')) return;
   let next = now;
   if (event.key.startsWith('Arrow')) {
     event.preventDefault();

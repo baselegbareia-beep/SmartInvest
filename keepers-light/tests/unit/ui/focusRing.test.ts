@@ -224,13 +224,14 @@ describe('the focus ring', () => {
     }
   });
 
-  it('no rule hides the ring on :focus alone, except on the sheet, which never shows one, on the stage, which draws its own, and after a press', () => {
+  it('no rule hides the ring on :focus alone, except on the sheet and its heading, which never show one, on the stage, which draws its own, and after a press', () => {
     const hiding = all.filter((rule) => /outline:\s*(none|0)\b/.test(rule.body));
     expect(hiding.map((rule) => `${rule.file} ${rule.selector}`).sort()).toEqual([
       `base.css ${UNLESS_KEY}:focus:not(:focus-visible)`,
       `base.css ${AFTER_PRESS}:focus`,
       'layout.css .kl .kl-stage:focus',
       'overlay.css .kl .sheet:focus',
+      'overlay.css .kl .sheet__title:focus',
     ]);
   });
 
@@ -278,6 +279,8 @@ describe('the focus ring', () => {
       'journal.css .kl .kl-scroll:focus',
       'layout.css .kl .tab:focus',
       'more.css .glass:focus',
+      // The layer over the whole screen while tonight's island is shown: its ring runs just inside the screen's edge.
+      'overlay.css .kl .interlude-skip:focus',
     ]);
     // So the rule that takes the outline away after a press takes every outline ring away.
     const outlines = all.filter((rule) => onFocus(rule.selector) && declarations(rule.body).some(([name, value]) => /^outline(-style|-width|-color)?$/.test(name) && !/^none( !important)?$/.test(value)));

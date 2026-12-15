@@ -3,7 +3,7 @@ import type { TemplateResult } from 'lit-html';
 import type { Sheet, SheetAction } from '../../app/state';
 import type { Handlers, LocalState } from './context';
 import { closeIcon } from './icons';
-import { discoveryCard, pageCard, seasonBar, stars } from './parts';
+import { pageCard, seasonBar, stars } from './parts';
 
 export const SHEET_TITLE_ID = 'kl-sheet-title';
 
@@ -18,10 +18,14 @@ function button(label: string, style: ButtonStyle, action: SheetAction, focus = 
 interface Parts {
   /** The heading. It stays in the sheet's head, beside the close mark, while the body scrolls under it. */
   title: string;
+  /** The heading takes the focus when the sheet opens: no button is the default. */
+  titleFocus: boolean;
   /** Centred, with the stars beneath: the two sheets that close a board. */
   crown: boolean;
   /** What scrolls. `nothing` when the title says it all. */
   body: TemplateResult | typeof nothing;
+  /** One line just above the buttons, about them. */
+  lead: TemplateResult | typeof nothing;
   /** Buttons that sit side by side when they fit: the outlined one, then the filled one. */
   buttons: TemplateResult;
   /** Quiet extras under the buttons. */
@@ -37,73 +41,85 @@ function earned(unlocks: string[], chapterComplete: string | null): TemplateResu
   </div>`;
 }
 
-function parts(sheet: Sheet, local: LocalState, on: Handlers): Parts {
+/**
+ * The sheets this interface draws. The first night's journal sheet and the sheet that introduced a
+ * mechanic are no longer opened by the app (the story is told under the board, a mechanic by its
+ * lesson island); their members leave the Sheet type later (stage 3.5), and until then such a
+ * sheet is drawn as nothing.
+ */
+type DrawnSheet = Exclude<Sheet, { kind: 'prologue' | 'discovery' }>;
+
+function parts(sheet: DrawnSheet, local: LocalState, on: Handlers): Parts {
   switch (sheet.kind) {
-    case 'prologue':
-      return {
-        title: sheet.title,
-        crown: false,
-        body: pageCard(sheet.page, 'sheet', local, on),
-        buttons: html`${button(sheet.secondary, 'plain', 'secondary')}${button(sheet.primary, 'primary', 'primary', true)}`,
-        after: nothing,
-      };
-    case 'daily_done':
+    case 'daily_done': {
       // What was earned tonight comes before the page to read, so that it is on screen when the
-      // sheet opens: a player who taps "Done for today" at once has still seen it.
+      // sheet opens: a player who taps "Done for today" at once has still seen it. On the first
+      // lit daily the way on is a choice between two equal, plain buttons, the line above them
+      // saying what Night Watch is; nothing is the default, and sharing is a quiet line.
+      const first = sheet.layout === 'first';
+      const watch = sheet.watchLabel;
       return {
         title: sheet.title,
+        titleFocus: first,
         crown: true,
-        body: html`<div class="sheet__crown">${stars(sheet.stars, 'stars--large')}
+        body: html`<div class="sheet__crown">${stars(sheet.stars, 'stars--large', local.sheetEntrance)}
             <p class="sheet__summary">${sheet.summary}</p>
           </div>
           ${earned(sheet.unlocks, sheet.chapterComplete)}
           <div class="tally">
             ${sheet.streakLine === null ? nothing : html`<p class="tally__line">${sheet.streakLine}</p>`}
             ${sheet.houseLine === null ? nothing : html`<p class="tally__line">${sheet.houseLine}</p>`}
-            ${seasonBar(sheet.season)}
+            ${seasonBar(sheet.season, local.sheetEntrance)}
           </div>
           ${sheet.page === null ? nothing : pageCard(sheet.page, 'sheet', local, on)}`,
-        buttons: html`${button(sheet.shareLabel, 'plain', 'secondary')}${button(sheet.doneLabel, 'primary', 'primary', true)}`,
-        after: html`${sheet.watchLabel === null ? nothing : html`<div class="sheet__quiet">${button(sheet.watchLabel, 'quiet', 'tertiary')}</div>`}
+        lead: sheet.watchNote === null ? nothing : html`<p class="sheet__lead">${sheet.watchNote}</p>`,
+        buttons: first
+          ? html`${button(sheet.doneLabel, 'plain', 'primary')}${watch === null ? nothing : button(watch, 'plain', 'tertiary')}`
+          : html`${button(sheet.shareLabel, 'plain', 'secondary')}${button(sheet.doneLabel, 'primary', 'primary', true)}`,
+        after: html`${first
+            ? html`<div class="sheet__quiet">${button(sheet.shareLabel, 'quiet', 'secondary')}</div>`
+            : watch === null
+              ? nothing
+              : html`<div class="sheet__quiet">${button(watch, 'quiet', 'tertiary')}</div>`}
           <p class="sheet__closing">${sheet.closing}</p>`,
       };
+    }
     case 'challenge_intro':
       return {
         title: sheet.title,
+        titleFocus: false,
         crown: false,
         body: html`<p class="sheet__text">${sheet.body}</p>`,
+        lead: nothing,
         buttons: button(sheet.primary, 'primary', 'primary', true),
         after: nothing,
       };
     case 'challenge_done':
       return {
         title: sheet.title,
+        titleFocus: false,
         crown: true,
         body: html`<div class="sheet__crown">${stars(sheet.stars, 'stars--large')}
           <p class="sheet__summary">${sheet.summary}</p>
         </div>`,
+        lead: nothing,
         buttons: html`${button(sheet.shareLabel, 'plain', 'secondary')}${button(sheet.closeLabel, 'primary', 'primary', true)}`,
         after: html`<div class="sheet__quiet">${button(sheet.watchLabel, 'quiet', 'tertiary')}</div>`,
-      };
-    case 'discovery':
-      return {
-        title: sheet.discovery.title,
-        crown: false,
-        body: discoveryCard(sheet.discovery, 'sheet', false),
-        buttons: button(sheet.primary, 'primary', 'primary', true),
-        after: nothing,
       };
     case 'streak_repair':
       return {
         title: sheet.title,
+        titleFocus: false,
         crown: false,
         body: html`<p class="sheet__text">${sheet.body}</p>`,
+        lead: nothing,
         buttons: html`${button(sheet.freshLabel, 'plain', 'secondary')}${button(sheet.mendLabel, 'primary', 'primary', true)}`,
         after: nothing,
       };
     case 'reminder_prompt':
       return {
         title: sheet.title,
+        titleFocus: false,
         crown: false,
         body: html`<p class="sheet__text">${sheet.body}</p>
           <label class="row row--field row--boxed">
@@ -111,14 +127,17 @@ function parts(sheet: Sheet, local: LocalState, on: Handlers): Parts {
             <input class="timefield" type="time" .value=${local.promptTime} data-prompt-time @input=${on.promptTime} />
           </label>
           <p class="sheet__note">${sheet.note}</p>`,
+        lead: nothing,
         buttons: html`${button(sheet.declineLabel, 'plain', 'secondary')}${button(sheet.acceptLabel, 'primary', 'primary', true)}`,
         after: nothing,
       };
     case 'survey':
       return {
         title: sheet.question,
+        titleFocus: false,
         crown: false,
         body: nothing,
+        lead: nothing,
         buttons: html`${button(sheet.yes, 'plain', 'primary', false, 'yes')}${button(sheet.unsure, 'plain', 'primary', false, 'unsure')}${button(
           sheet.no,
           'plain',
@@ -137,12 +156,14 @@ function parts(sheet: Sheet, local: LocalState, on: Handlers): Parts {
       // a screen reader hears it arrive.
       return {
         title: sheet.title,
+        titleFocus: false,
         crown: false,
         body: html`<div class="sharebox">
           <textarea class="sharetext" readonly rows="2" spellcheck="false" aria-labelledby=${SHEET_TITLE_ID} data-share-text
             .value=${sheet.text} @focus=${on.selectAll} @click=${on.selectAll}></textarea>
           <p class="sharenote" role="status">${sheet.note ?? nothing}</p>
         </div>`,
+        lead: nothing,
         buttons:
           sheet.shareLabel === null
             ? button(sheet.copyLabel, 'primary', 'primary', true)
@@ -159,18 +180,24 @@ function parts(sheet: Sheet, local: LocalState, on: Handlers): Parts {
  * (the filled button) never drags the top of the sheet off screen.
  */
 export function sheetView(sheet: Sheet | null, local: LocalState, on: Handlers): TemplateResult | typeof nothing {
-  if (sheet === null) return nothing;
-  const { title, crown, body, buttons, after } = parts(sheet, local, on);
-  return html`<div class="sheet-layer ${local.sheetLeaving ? 'is-leaving' : ''}" data-sheet=${sheet.kind}>
+  if (sheet === null || sheet.kind === 'prologue' || sheet.kind === 'discovery') return nothing;
+  const { title, titleFocus, crown, body, lead, buttons, after } = parts(sheet, local, on);
+  // Tonight's done sheet rises over the lit island when the island has said its house: the island
+  // stays in view above it, under a lighter scrim (design H16).
+  const overIsland = sheet.kind === 'daily_done' && sheet.houseLine === null;
+  return html`<div class="sheet-layer ${local.sheetLeaving ? 'is-leaving' : ''}${overIsland ? ' is-over-island' : ''}" data-sheet=${sheet.kind}>
     <div class="scrim" data-scrim @click=${on.scrim}></div>
     <section class="sheet sheet--${sheet.kind}" role="dialog" aria-modal="true" aria-labelledby=${SHEET_TITLE_ID} tabindex="-1"
       @click=${on.sheetAction}>
       <header class="sheet__head ${crown ? 'sheet__head--crown' : ''}">
-        <h2 class="sheet__title" id=${SHEET_TITLE_ID}>${title}</h2>
+        ${titleFocus
+          ? html`<h2 class="sheet__title" id=${SHEET_TITLE_ID} tabindex="-1" data-autofocus>${title}</h2>`
+          : html`<h2 class="sheet__title" id=${SHEET_TITLE_ID}>${title}</h2>`}
         <button class="iconbtn sheet__close" type="button" aria-label="Close" data-action="dismiss">${closeIcon()}</button>
       </header>
       ${body === nothing ? nothing : html`<div class="sheet__body">${body}</div>`}
       <div class="sheet__foot">
+        ${lead}
         <div class="sheet__buttons">${buttons}</div>
         ${after}
       </div>

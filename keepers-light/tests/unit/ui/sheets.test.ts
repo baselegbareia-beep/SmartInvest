@@ -16,11 +16,11 @@ describe('sheetKey: when two sheets are one and the same', () => {
     expect(sheetKey(share)).toBe('share');
   });
 
-  it('tells two nights and two discoveries apart', () => {
+  it('tells two nights apart, the first lit night among them', () => {
     expect(sheetKey(sheet('sheet-daily'))).toBe('daily_done:6');
     expect(sheetKey(sheet('sheet-daily-12'))).toBe('daily_done:12');
+    expect(sheetKey(sheet('sheet-daily-first'))).toBe('daily_done:1');
     expect(sheetKey(sheet('sheet-daily-bare'))).toBe('daily_done:none');
-    expect(sheetKey(sheet('sheet-discovery'))).toBe('discovery:mirror');
   });
 
   it('does not change when the share sheet gains its note or loses its Share button', () => {
@@ -55,7 +55,7 @@ describe('sheetStep: what a change of the sheet on top means (plan-3: the share 
   it('is a new sheet when something else follows: the covered one is over, and so is its reading', () => {
     expect(sheetStep('share', 'daily_done:6', 'daily_done:5')).toBe('next');
     expect(sheetStep('share', 'survey', null)).toBe('next');
-    expect(sheetStep('challenge_intro', 'discovery:mirror', null)).toBe('next');
+    expect(sheetStep('challenge_intro', 'streak_repair', null)).toBe('next');
     expect(sheetStep('share', null, 'daily_done:5')).toBe('close');
   });
 });
