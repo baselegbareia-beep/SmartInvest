@@ -22,7 +22,7 @@ npm run build:artifact     # sandboxed preview -> dist-artifact/
 npm run gen:dailies    # make every stored night again (before launch only; see "Changing the generator")
 npm run gen:dailies -- --extend   # append nights; published nights stay byte for byte
 npm run gen:dailies -- --check    # verify src/data/dailies.json without writing
-npm run gen:pack -- --check   # re-verify the 20 hand-checked boards
+npm run gen:pack -- --check   # re-verify the 24 hand-checked boards
 npm run gen:licences   # rewrite public/licenses.txt after a dependency changes (-- --check verifies it)
 npm run size           # bundle size budget
 ```
@@ -106,6 +106,6 @@ src/ui        the DOM interface: renders AppState, emits Intents
 src/app       the controller: flows, state, wiring (state.ts is the seam)
 src/content   journal, discovery notes, lamp glass, strings
 src/config    fixed facts, tunables, experiments
-src/data      generated dailies and the 20 hand-checked boards (JSON)
+src/data      generated dailies and the 24 hand-checked boards (JSON)
 tests/unit    vitest          tests/e2e   Playwright
 ```

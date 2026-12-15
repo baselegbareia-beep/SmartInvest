@@ -2,7 +2,8 @@
 
 This is the rulebook the code is built from. It turns the plan ("an evidence-based plan for a
 simple, legitimately 'addictive' mobile game") into decisions precise enough to implement and test.
-Where the plan is silent, the decision made here is marked **(decided here)**.
+Where the plan is silent, the decision made here is marked **(decided here)**. Where the build
+departs from the plan, the rule says what was built and why, marked **(plan deviation)**.
 
 ## 1. The game in one paragraph
 
@@ -16,8 +17,20 @@ in code: no image files, no audio files.
 
 1. **Fun first.** The core loop must feel good on a grey board. Restart in under 300 ms.
 2. **Time to first fun under 10 s.** No splash, no sign-up, no permission dialog, no tutorial text.
-   The first board is on screen at once and teaches by itself; a hint appears only after 5 idle seconds.
-3. **One thumb, lower half of the screen.** Every touch answers with sound, haptic and motion.
+   The first board is on screen at once and teaches by itself: a ghost fingertip traces the way
+   from the first frame. On the next two boards the ghost comes after 5 idle seconds, or at once
+   after a tap that changes nothing **(plan deviation:** the plan waits 5 idle seconds for every
+   hint; a stray tap is a player asking what to do, so the answer comes then). The first frame
+   shows the island under the night: the stage's CSS gradient gives the sky and the sea from the
+   first paint, and the painted night (stars, moon, the far lighthouse with its dark lamp room) is
+   drawn one frame after the first board can take input, never before it, and fades in over
+   200 ms. In the portal build the first board takes input within 1.5 s with the processor four
+   times slower.
+3. **One thumb, lower half of the screen.** Every touch answers with sound, haptic and motion. A
+   step lights its tile, a lantern flares, a refused move leans and knocks, an undo fades and
+   settles, and a tap that changes nothing pulses the head with a tick (section 3). Every answer
+   can also be seen: with sound and haptics off and reduced motion on, every touch still answers
+   visibly.
 4. **Undo, restart and hints are always free.**
 5. **Measured from day one.** Every event in `src/contracts/events.ts` has a call site.
 6. **Ethical by default.** Every return mechanism must pass: "would the player approve if they
@@ -54,41 +67,76 @@ just drawn within 0.8 s is not an undo. A board forgives three slips (`FORGIVEN_
 that a quick step back counts like any other, so drawing a tile and taking it straight back is
 never a free look ahead. The count is kept with the line in progress.
 
+**A touch that changes nothing is answered.** A tap on a tile away from the head, on the head
+itself, on the sea or off the board leaves the line as it is. It is answered where the line is: the
+head pulses (1 to 1.15 to 1 over 180 ms; the cottage while the line is at the keeper), a soft tick
+sounds and a 12 ms buzz is felt, at most once in 400 ms. With reduced motion a glow over the head
+brightens and fades instead. A press the rules refuse is answered as a refusal, never this way. A
+tap on the cottage while the line has left it still takes the whole line back, as a tap on any
+earlier tile of the line rewinds to it. Nothing else is answered this way: not a step, an undo, a
+rewind, or a drag that came back to the tile it started on (`StrokeSink.nudged`,
+`src/game/board/stroke.ts`).
+
 **A doomed line shows at once.** When the line cuts tiles off from its head (`Line.stranded()`),
 those tiles shiver on the board straight away, so a fatal move is felt when it is made, not a
-dozen tiles later. It is feedback after the move, never advice before it.
+dozen tiles later. It is feedback after the move, never advice before it. A lantern lit by the
+move that cuts tiles off rings plain and quiet, and a sigh follows 120 ms later. The board tells
+the app how many tiles are cut off whenever that number changes (`stranded`), before the move's
+own event, never for a board restored that way or only looked back on. While tiles are cut off,
+Undo glows (from the first night's third board, where Undo appears). The first time a player's
+line cuts tiles off, on any board but the first night's three teaching boards, the caption says
+"Every tile needs the line. These can no longer be reached." (a refused move's, a step-back
+mark's and a stuck line's words come first). The words then belong to that board for as long as
+tiles are cut off there; no other board says them again (`save.ftue.strandedTold`, section 8).
 
 ## 4. Where boards come from
 
 | Source | What | Notes |
 |---|---|---|
-| `src/data/first-nights.json` | 20 hand-checked boards | 1-3 are the first-night boards (the 60-second script). 4-20 are the opening stretch of Night Watch. Base rules only. Boards 1 and 2 cannot be lost (every walk from the keeper finishes); `npm run gen:pack -- --check` refuses a pack where they can. |
+| `src/data/first-nights.json` | 24 hand-checked boards | `ftue-1` to `ftue-4` are the first-night boards (section 6: about 80 s with board 4, a **plan deviation** from the plan's 60-second script). The other twenty, in the order `PACK_ORDER` of `src/core/levelSource.ts`, are boards 1-20 of every Night Watch run. They form four laps of five shaped like the generated laps: three easier boards, the two-ahead player's wins never rising from the first to the third; then the lap's peak (`peak-1`, `pack-14`, `peak-2`, `peak-3`); then a rest. Base rules only. Boards 1 and 2 of the first night cannot be lost: every walk from the keeper finishes. Board 1's one lantern is on the first step of the reference line, and no walk ends on it. Board 4 sits in a 4x5 box with three lanterns and can be lost: the casual walker lights it 50-120 times in 200, the two-ahead player at most 60 in 100, the corners-first player at most 50 (section 5). A board named `peak-*` allows the two-ahead player 45 and the corners-first player 30, with at most 3 solutions; lap 2's peak, `pack-14`, is held to none of these (the corners-first habit lights it). From the first night's board 4 on, no two boards of the pack share a silhouette. `npm run gen:pack -- --check` refuses a pack where any of this fails. |
 | `src/data/dailies.json` | pre-generated daily puzzles, night 1 to 400, and which generator version made which nights | Written by `npm run gen:dailies`, committed. A stored night is served exactly as stored, whatever the generator would make today, so everyone gets the same board whatever app version they run. After launch the file only grows (`-- --extend`); `-- --check` verifies it. Past the end, the client generates from the same seed formula with its own generator version. |
-| runtime generator | Night Watch from its 18th board on (after the 17 pack boards), and friend challenges | Generated in a Web Worker one board ahead, so the next board is always instant. Where workers are refused, the main thread makes the same board in slices of 4 ms with the event loop in between (one slice a frame for a board that was only prefetched), so no frame waits for a board. A prefetched board that is asked for before it is ready moves to the front and is finished in slices from where it was. |
+| runtime generator | Night Watch from its 21st board on (after the 20 pack boards), and friend challenges | Generated in a Web Worker one board ahead, so the next board is always instant. Where workers are refused, the main thread makes the same board in slices of 4 ms with the event loop in between (one slice a frame for a board that was only prefetched), so no frame waits for a board. A prefetched board that is asked for before it is ready moves to the front and is finished in slices from where it was. |
 
 **Calendar.** Night `n` = whole UTC days since `GAME.launchEpochUtcMs` + 1. The launch day is a
 Monday. Difficulty by UTC weekday: Monday easiest, Sunday hardest. A player who arrives at a
 weekend therefore meets the hardest islands straight after the first night; the puzzle stays the
 same for everyone, so until three dailies are lit a `hard` or `expert` night says so under the
 board before the first move ("This is one of the week's harder islands. Undo and hints never run
-out."), unless a resting streak's line takes its place (section 6, Streak).
+out."), unless a resting streak's line or a teach line takes its place (section 6, Tonight).
 
 **Mechanics over time (decided here).** The daily puzzle is identical for everyone, so mechanics
-arrive by calendar: nights 1-7 base rules, mirrors from night 8, fog from night 15, bridges from
-night 22, each debuting on a Monday on a small board built around it. From night 29 any mix can
-appear, more of them later in the week. A player who is there on a mechanic's first night meets
-it on that small board. A player who joins later is paced; the puzzle is never changed for them:
-before a daily puzzle that carries a mechanic they have not met, they first get that mechanic's
-**lesson**, the small island it first appeared on (the daily puzzle of `GAME.mechanicDebutNight`),
-one lesson per unmet mechanic in the order the mechanics were introduced, and then tonight's
-puzzle (section 6, Lessons). The first time a mechanic is on a player's board, on its own night,
-on a lesson or anywhere else, is their "discovery" (section 6). Night Watch uses only mechanics
-the player has already discovered.
+arrive by calendar (`GAME.mechanicDebutNight`): nights 1-7 base rules, fog from night 8, mirrors
+from night 15, bridges from night 22. Each debuts on a Monday on a small board built around it:
+4x5, held to Monday's caps (section 5), the mechanic shown to matter and met by the reference line
+(somewhere along it the mechanic's own rule turns away a free tile beside the head). Fog comes
+first because it is the mechanic where lanterns matter: light first, then walk. Fog's week carries
+fog alone. In mirrors' week, Monday to Wednesday carry mirrors alone and Thursday to Sunday
+mirrors with fog. In bridges' week, Monday to Wednesday carry bridges alone; Thursday and Saturday
+add fog to them, Friday and Sunday mirrors. From night 29 every week deals Monday to Wednesday one
+mechanic each, Thursday to Saturday the three pairs and Sunday all three, so each mechanic is on
+at least two of any seven consecutive nights (`dailyMechanics` in `src/core/recipes.ts`).
+
+A player who is there on a mechanic's first night meets it on that small board. A player who joins
+later is paced; the puzzle is never changed for them: before a daily puzzle that carries a
+mechanic they have not met, they first get that mechanic's **lesson**, the small island it first
+appeared on (the daily puzzle of `GAME.mechanicDebutNight`), one lesson per unmet mechanic in the
+order the mechanics were introduced (fog, mirrors, bridges), at most two in a session and one in
+the session that played the first night (`lessonCap`, `src/meta/lessons.ts`), and then tonight's
+puzzle, which teaches on the board itself any mechanic still unmet (section 6, Tonight and
+Lessons). **(Plan
+deviation:** a newcomer's first session may hold one lesson island between the first night and
+tonight's puzzle; a second would hold their first done-for-today sheet back by minutes.) The first
+time a mechanic is on a player's board, on its own night, on a lesson or anywhere else, is their
+"discovery", made the moment that board opens (section 6, Tonight). Night Watch uses only
+mechanics the player has already discovered.
 
 **Story pacing (decided here).** Journal pages and houses are personal and in order: your Nth lit
 daily opens page N and lights house N, whatever the calendar says. Nobody reads the mystery out of
 sequence and a missed day costs nothing. A chapter is 28 pages; the "season bar" is chapter progress
-and starts 10% full.
+and starts 10% full. The journal's Prologue (page 0) is never shown on a sheet: the first night ends
+with its first lines under the lit fourth board (section 6, First night), and the whole page waits
+in the Journal, whose tab carries a badge until the Journal is opened (no badge in the
+lantern-only arm, which shows no story).
 
 ## 5. Generator, solver, difficulty (src/core)
 
@@ -107,23 +155,60 @@ exact solver proves it anyway and a seeded playout grades it.
 3. **Verify.** `solver.ts`: depth-first search over `Line.check`, pruned by connectivity of the
    uncovered tiles and by dead-end counting, with a node budget. It reports solvable, the number of
    distinct solutions up to a cap, and nodes visited. It never reads `level.solution`.
-4. **Grade.** `difficulty.ts`: 200 seeded playouts of a "casual walker" (uniformly random among
-   legal moves that do not strand the line at once: after the move there is still a legal move,
-   every uncovered tile can still be reached from the head through uncovered tiles, and at most one
-   uncovered tile is a dead end; the exact definition is the header of `src/core/difficulty.ts`).
-   `casualWins` out of 200 gives the tier by integer thresholds: gentle >= 120, easy 60-119,
-   medium 20-59, hard 6-19, expert 0-5. `difficulty = 100 - round(100 * wins / 200)`.
-5. **Aim.** Each recipe (size, island coverage, counts per mechanic, wanted tiers) is
-   rejection-sampled: try attempt 0, 1, 2, ... keeping the best board so far; it is accepted as
-   soon as its tier is allowed (the most wanted tier at once, each further wanted tier after two
-   more attempts, or after `Recipe.tierPatience` attempts where a recipe sets it: the peak of a
-   Night Watch lap sets it to its attempt limit, so `hard` is held out for); after the attempt
-   limit keep the closest. The walker stops early on an attempt that can no longer replace the
-   best board so far; that saves work and changes no board. A generated board that the walker
-   lights almost every time is a corridor, not a puzzle: recipes cap `casualWins`
-   (`Recipe.maxWins`, 180 of 200 for every daily and Night Watch recipe), so such a board is
-   passed over while anything better turns up. Attempt
-   numbers feed the seed, so the result is deterministic.
+4. **Grade.** `difficulty.ts` lets three simulated players play the board, all seeded and in
+   integers. Each takes its legal moves from `Line.check`; the exact definitions are the header of
+   `src/core/difficulty.ts`. The **casual walker** (200 playouts) chooses uniformly at random among
+   legal moves that do not strand the line at once. A move strands the line unless, after it, there
+   is still a legal move, every uncovered tile can still be reached from the head through uncovered
+   tiles, and at most one uncovered tile is a dead end. `casualWins` out of 200 gives the tier by
+   integer thresholds: gentle >= 120, easy 60-119, medium 20-59, hard 6-19, expert 0-5.
+   `difficulty = 100 - round(100 * wins / 200)`. The **two-ahead player** (`carefulWins`, 100
+   playouts) keeps only the moves after which the line can still go two more moves without
+   stranding, or finish on the way, and picks one at random: a board it nearly always lights asks
+   for no plan. The **corners-first player** (`thumbWins`, 100 playouts) takes, of the two-ahead
+   player's moves, the one into the tile with the fewest uncovered land neighbours, at random among
+   ties: a board it nearly always lights can be done by habit. The two look-ahead counts do not
+   change the tier; the aim caps them (item 5), and both are stored in the grade, which is nine
+   numbers in the packed format.
+5. **Aim.** Each recipe (size, island coverage, counts per mechanic, wanted tiers, caps) is
+   rejection-sampled: try attempt 0, 1, 2, ... and keep the best board so far. Boards are ranked by,
+   in order: it meets a strict recipe (a debut night: every requested piece placed, each mechanic
+   shown to matter and met by the reference line); it is not a corridor (the walker lights it at
+   most `Recipe.maxWins` times, 180 of 200 for every daily and Night Watch recipe); it is not flat
+   (the two-ahead player lights it at most `Recipe.maxCareful` times and the corners-first player at
+   most `Recipe.maxThumb` times in 100); its tier is nearest a wanted tier; its tier is the more
+   wanted one; its mechanics all matter; the earlier attempt. The best is accepted as soon as its
+   tier is allowed: the most wanted tier at once, each further wanted tier after two more attempts,
+   or after `Recipe.tierPatience` attempts where a recipe sets it (the peak of a Night Watch lap
+   sets it to its attempt limit, so `hard` is held out for). For the first half of the attempts, a
+   board with an idle mechanic is held back in the hope of the same tier with none. After the
+   attempt limit the best is kept, so a corridor or a flat board is returned only when no attempt
+   produced anything else. Attempts: 64 a night (`DAILY_ATTEMPTS`), 256 on a debut night, 64 for a
+   saw board, 40 for a linear one. The players are the costly part, so each runs only on an
+   attempt that could still replace the best board, and only as far as it must: the walker within
+   the counts that could, a look-ahead player until it passes its cap. That saves work and changes
+   no board, and the board kept carries full counts. Attempt numbers feed the seed, so the result
+   is deterministic.
+
+**The caps** (two-ahead / corners-first, wins in 100). No cap lets the corners-first habit light a
+board 95 times in 100.
+
+| | box | wanted tiers | two-ahead | corners-first |
+|---|---|---|---|---|
+| Monday (and every debut night) | 4x5 | easy, gentle | 95 | 90 |
+| Tuesday | 5x5 | easy, gentle | 80 | 85 |
+| Wednesday | 5x5 | easy, medium | 85 | 85 |
+| Thursday | 5x6 | medium, easy | 60 | 75 |
+| Friday | 6x6 | medium | 50 | 70 |
+| Saturday | 6x6 | medium, hard | 45 | 60 |
+| Sunday | 6x7 | hard, medium, expert | none | 55 |
+| Night Watch saw, boards 1-3 of a lap | lap's box | easy, gentle | 90 | 90 |
+| Night Watch saw, peak | lap's box | hard, medium | 40 | 50 |
+| Night Watch saw, rest; linear | | | none | none |
+
+Measured over nights 1-140 without debut nights, the median casual win share in percent /
+two-ahead wins / corners-first wins: Monday 48.5/60/56, Tuesday 41/54/54, Wednesday 16.5/43.5/54,
+Thursday 15/31/48, Friday 12/27/35.5, Saturday 6.5/17/28, Sunday 3/8.5/24.5.
 
 **Determinism is a hard requirement.** The same seed and recipe must give the same board on every
 engine: integer arithmetic only in anything that affects the result (mulberry32-style PRNG with
@@ -152,18 +237,24 @@ short), and its caption stays. Nothing is counted again; as with any caption of 
 words come back to the live region with the board, so a screen reader reads them once more. A way
 on never comes back.
 
-**Night Watch curve.** `saw`: laps of five boards: three easy, one hard, then a breather. The
-three easy boards all want `easy`: the first is the lightest (the smallest island of the three,
-one mechanic at most), the second and third may carry two mechanics and take a slightly fuller
-island each. The fourth is the peak: it holds out for `hard` through all of its attempts and keeps
-`medium` only when none gave it, on an open island that never fills its box. The fifth is one box
-smaller, carries one mechanic at most and wants `gentle`, then `easy`. The lap's box grows slowly
-(5x5 for two laps, 5x6 for three, then 6x6) and stops there, so boards stay 30-90 seconds; it is
-the peak that grows with the box (21-23 tiles, then 23-27, then 26-32), while the easy boards stay
-between 16 and 25 tiles and become more broken instead. `linear`: the same boxes without the laps
-(easy, then medium, then medium and hard in turn). Boards 1-17 of a player's Night Watch come from the hand-checked pack,
-in the same order whatever the curve: the two curves differ from board 18 on, so the `watch_curve`
-experiment can only be read for players who got that far.
+**Night Watch curve.** `saw`: laps of five boards from board 1: three easier boards, one hard,
+then a breather. The three easier boards want `easy`, then `gentle`, and neither two moves of care
+nor the corners-first habit may light them nine times in ten (caps 90 and 90). The first is the
+lightest: the smallest island of the three, one mechanic at most. The second and third may carry
+two mechanics and each takes a slightly fuller island. The fourth is the peak. It holds out for
+`hard` through all of its attempts and keeps `medium` only when none gave it, on an open island
+that never fills its box. The two-ahead player may light it at most 40 times in 100 and the
+corners-first player 50. The fifth is one box smaller, carries one mechanic at most, wants
+`gentle`, then `easy`, and has no caps. The box of the generated laps grows slowly (5x5 for two
+laps, 5x6 for three, then 6x6, counted from board 21) and stops there, so boards stay 30-90
+seconds; it is the peak that grows with the box (21-23 tiles, then 23-27, then 26-32), while the
+easy boards stay between 16 and 25 tiles and become more broken instead. `linear`: the same boxes
+without the laps (easy, then medium, then medium and hard in turn), no caps. Boards 1-20 of a
+player's Night Watch come from the hand-checked pack in the order `PACK_ORDER`, the same whatever
+the curve: four laps of the saw's shape. So on the saw a lap starts at boards 1, 6, 11, ... for
+good. `watchLapSlot` in `src/core/recipes.ts` gives a board's place in its lap: on the saw every
+board, on the linear curve the pack's twenty. The curves differ from board 21 on, so the
+`watch_curve` experiment can only be read for players who got that far.
 
 **Challenge codes** (`LevelSource.watchCode` / `parseWatchCode`, in `src/core`): a short string of
 ASCII letters, digits and hyphens that encodes the generator version and the key of a Night Watch
@@ -200,14 +291,20 @@ shown (section 8, Two copies). After
 `session_start` the source parameters are removed from the address. Nothing may delay the first
 board: no awaited network call, no sheet before it is visible.
 
-**First night (the 60-second script).** Three boards from the pack, each loading the instant the
-previous one is lit, with no sheet in between.
+**First night (about 80 s: four boards).** Four boards from the pack, each loading the instant the
+previous one is lit, with no sheet in between; the whole first night is bare (`AppState.bare`: no
+tab bar, and the header carries just the game's name and "First night"). **(Plan deviation:** the
+plan's script runs 60 seconds; board 4 adds about 20, because it is the first real puzzle, which
+can be lost, so the player meets a plan and a free Undo before the first night ends.)
 
 | Board | Size | Shows | Teaches |
 |---|---|---|---|
-| 1 | 3x3 box, keeper in the centre, 1 lantern: every walk from the centre finishes, so it cannot be lost | board only: no counters, no buttons, no caption, no tab bar (`AppState.bare`); the header carries just the game's name and "First night". A ghost fingertip traces a path from the first frame. | drag through every tile |
-| 2 | 4x4 island of 13 tiles (two corners and one inner tile are water), the keeper inside, a lantern in each of the other two corners: every walk from the keeper finishes, so it cannot be lost either | board only. Ghost only after 5 idle seconds (`ftue.idleHintMs`), from wherever the player's line is. | longer line, more lanterns |
-| 3 | 4x4 box with a tempting dead end | the Undo button appears; it glows when the line is stuck. | mistakes are free |
+| 1 | 3x3 box, keeper in the centre, 1 lantern on the first step of the reference line: every walk from the centre finishes, so it cannot be lost, and no walk ends on the lantern | board only: no counters, no buttons, no caption. A ghost fingertip traces a path from the first frame. | drag through every tile |
+| 2 | 4x4 island of 13 tiles (two corners and one inner tile are water), the keeper inside, a lantern in each of the other two corners: every walk from the keeper finishes, so it cannot be lost either | board only. Ghost only after 5 idle seconds (`ftue.idleHintMs`), or at once after a tap that changes nothing, from wherever the player's line is. | longer line, more lanterns |
+| 3 | 4x4 box with a tempting dead end | the Undo button appears; it glows when the line is stuck or tiles are cut off, and a stuck line says "No way on from here. Undo takes a step back, as often as you like." Ghost as on board 2. | mistakes are free |
+| 4 | 4x5 box of 16 tiles, three lanterns, one solution: it can be lost | the counters, Undo, Restart and Hint as on a daily, no ghost; under the board before the first move "This one needs a plan. Undo is free.", when the line is stuck the words of board 3, and the first time tiles are cut off the words of section 3 | the first real puzzle |
+
+A tap that changes nothing changes nothing on any board, and is answered (section 3).
 
 **The ghost** (`BoardOptions.ghost`, `src/game/board/ghost.ts`). After `ftue.idleHintMs` without
 input (board 1: from the first frame) a ghost fingertip answers the line the player has drawn,
@@ -215,26 +312,55 @@ whatever it is. On the reference line, the untouched board included, it goes on 
 reference line. On any other line that can still be finished it goes on from the head along one
 way to finish (the hint's search, asked for every tile that is left). On a line that cannot be
 finished it goes back along the line, from the head to the last tile from which it can be: the
-gesture that rescues the board. Any input sends it away and the idle wait starts again. Boards 1
-and 2 cannot be lost; on board 3 the way back is what the ghost shows after a wrong start.
+gesture that rescues the board. Any input sends it away and the idle wait starts again (at least
+1.4 s, so on board 1 it comes back 1.4 s after the last input); a tap that changes nothing
+(section 3) sends it out from the head at once instead. Boards 1 and 2 cannot be lost; on board 3
+the way back is what the ghost shows after a wrong start. Board 4 has no ghost: its Hint is a
+daily's. The ghost is a warm lamp orb: alpha 0.9, ringed in high contrast. It glides four tiles a
+second with a short warm trail (dots fading from 0.3 to 0.05), holds 650 ms on its last tile,
+fades out over 320 ms and rests 450 ms before the next loop. With reduced motion it steps from
+tile to tile with no trail. A dark lantern it passes glows for a moment, up to 0.55, gone 550 ms
+after the ghost came. This is a preview only: the lantern's own picture never changes and nothing
+is lit.
 
-Events: `ftue_step_1` board 1 on screen, `ftue_step_2` first move, `ftue_step_3..5` boards 1-3 lit.
-Then the **prologue sheet**: the journal's Prologue ("The last lantern went out at three in the
-morning. The keeper did not return...") with **One more night** (start tonight's puzzle, after the
-lessons it calls for, or the friend's challenge the game was opened with) and **Continue tomorrow** (close; tonight's board waits
-untouched, no nagging). If `ftue.enabled` is false the boards are skipped and the prologue is
-simply present in the journal; the first board is then tonight's puzzle, or the lesson it calls for.
-The first night is over when this sheet is answered or closed. A page reloaded before that opens
-on the lit third board with the sheet over it, and `ftue_step_5` is not sent again. A friend's
-link that is followed while this sheet is open changes the sheet in place: from then on its main
-button reads **Open your friend's island** and opens it.
+Events: `ftue_step_1` board 1 on screen, `ftue_step_2` first move, `ftue_step_3..6` boards 1-4 lit
+(section 7: the FTUE gate).
+
+**The first night's end.** The first night ends under the lit fourth board, with no sheet: the
+page-turn sound, the story's first lines in the caption's place, in the journal's serif and spoken
+once ("The last lantern went out at three in the morning. The keeper did not return."; in the
+lantern-only arm "Every night brings one new island, the same for everyone."), and two buttons: a
+quiet **Continue tomorrow** and the way on, highlighted: **Tonight's island** (tonight's puzzle,
+after the lesson it calls for) or, when a friend's island waits, **Open your friend's island**.
+When tonight's puzzle is already lit the way on is **Another island** (Night Watch) and both
+buttons are plain, so the endless mode is never the highlighted action. **Continue tomorrow**
+opens the Island tab, whose caption says "Every night you light keeps one house on Skerry Wick
+alight. Tonight's puzzle waits in the Tonight tab, for whenever you like."; tonight's board waits
+untouched, no nagging. Either button ends the first night (`ftue.done`): the tabs appear, and the
+Prologue page waits in the Journal (section 4, Story pacing). If `ftue.enabled` is false the boards
+are skipped and the prologue is simply present in the journal; the first board is then tonight's
+puzzle, or the lesson it calls for. A page reloaded before a button is taken opens on the lit
+fourth board with the same end under it, and `ftue_step_6` is not sent again; a save from an
+earlier build that stopped at the prologue sheet it had then (`boardsDone` 3, `done` false)
+carries on with board 4. A friend's link followed while the end is on screen changes it in place:
+from then on its main button reads **Open your friend's island** and opens it.
 
 **Tonight.** Load night `n` (restoring an unfinished line), or first the lesson it calls for
-(Lessons, below). For every mechanic on the board the
-player has not met: a **discovery sheet** first (the keeper's note, the rule in one sentence), the
-`discovery` event, and a highlight on those tiles. Controls: Undo, Restart, Hint. A refused move
-gives a specific bump on the board and a one-line caption (mirror, bridge, fog); a stuck line makes
-Undo glow. No running clock is ever shown **(decided here: calm over pressure)**.
+(Lessons, below). Every mechanic on the board that the player has not met is met the moment the
+board opens, with no sheet before it: the `discovery` event, the keeper's note waiting in the
+Journal (its tab gets a badge), the new tiles pulsing until the first move, and, for the first of
+them in the order they debuted, its rule as one line under the board before the first move (the
+teach line: "Fog: you cannot step into it. A lit lantern clears the fog around it.", "A mirror
+turns your line: leave it by the side it reflects you to.", "A bridge is crossed straight: on at
+one end, off at the other."). The other mechanics new on that board are taught by a refused move,
+in place. A friend's island that carries an unmet mechanic teaches it the same way. Before the
+first move the words under the board are, first match: a refused move's or a hint's own words, a
+resting streak's line (Streak), the teach line, the harder-island line (section 4). Once the line
+has left the keeper, a stuck line's words and the words for cut-off tiles (section 3) come in
+their place. Controls: Undo, Restart, Hint. A refused move gives a specific bump on the board and a
+one-line caption (mirror, bridge, fog); a stuck line, or tiles cut off, make Undo glow. A tap that
+changes nothing changes nothing, and is answered (section 3). No running clock is ever shown
+**(decided here: calm over pressure)**.
 With a keyboard: arrow keys and WASD steer the line wherever focus is, except in a text field, a
 time field, a select, or a control that uses arrow keys itself; Z or Backspace steps back, R
 restarts, H hints (not while a sheet is open).
@@ -242,38 +368,74 @@ restarts, H hints (not while a sheet is open).
 **Lessons (for a player who joined late).** Whenever tonight's puzzle is about to be shown, and it
 is not lit and no line of it is in progress (a line longer than the keeper), every mechanic on it
 that the player has not met and that first appeared on an earlier night gets its lesson first: the
-small island of that mechanic's first night, after its discovery sheet. One lesson per mechanic,
-in the order mirrors, fog, bridges. A lesson is played in the Tonight tab. The header reads "A
-small island first · Mirrors"; before the first move one calm line stands under the board ("This
-small island is for trying mirrors. Tonight's puzzle follows."); the controls are Undo, Restart,
-Hint and a quiet **Skip to tonight's puzzle**. When it is lit there is the usual celebration and
-nothing else: no sheet, no result, no house, no journal page, no streak, no "Nights lit". The next
-lesson, or tonight's puzzle, glides in. A lesson is not a daily puzzle: it counts as play time,
-and nothing else of it is saved but the discovery. Its line is not kept, so a page reloaded during
-a lesson asks the question again: a mechanic whose sheet was confirmed is met and its lesson is
-not given twice. **Skip to tonight's puzzle** leaves this lesson and every lesson still to come:
-the discovery sheets of the mechanics not yet met are shown before tonight's puzzle, as always,
-and no lesson is offered again in this session (a later visit offers the small islands again to a
-player who has still not met the mechanic). A lesson is given only when the board of the
-mechanic's first night really carries it; otherwise tonight's puzzle explains the mechanic with
-its sheet. On a mechanic's own first night the daily puzzle is the lesson, as for everyone. The
-first night, Night Watch and a friend's challenge are never preceded by a lesson. The
-harder-island line of section 4 still shows under tonight's puzzle after the lessons.
+small island of that mechanic's first night, with no sheet before it. One lesson per mechanic, in
+the order fog, mirrors, bridges, and at most two in a session, one in the session that played the
+first night (`lessonCap`, `src/meta/lessons.ts`); past that, tonight's puzzle teaches the mechanic
+itself (Tonight). A lesson is played in the Tonight tab. The header reads "A small island first ·
+Fog"; before the first move the mechanic's teach line stands under the board ("Fog: you cannot step
+into it. A lit lantern clears the fog around it."); the controls are Undo, Restart, Hint and a quiet
+**Skip to tonight's puzzle**. When it is lit there is the usual celebration and nothing else: no
+sheet, no result, no house, no journal page, no streak, no "Nights lit". The next lesson, or
+tonight's puzzle, glides in. A lesson is not a daily puzzle: it counts as play time, and nothing
+else of it is saved but the discovery, made when its board opens. Its line is not kept, so a page
+reloaded during a lesson asks the question again: its mechanic is met by then, so that lesson is not
+given twice. **Skip to tonight's puzzle** leaves this lesson and every lesson still to come:
+tonight's puzzle teaches the mechanics not yet met on the board itself, as always, and no lesson is
+offered again in this session (a later visit offers the small islands again to a player who has
+still not met the mechanic). A lesson is given only when the board of the mechanic's first night
+really carries it; otherwise tonight's puzzle teaches the mechanic itself. On a mechanic's own first
+night the daily puzzle is the lesson, as for everyone. The first night, Night Watch and a friend's
+challenge are never preceded by a lesson. The harder-island line of section 4 still shows under
+tonight's puzzle after the lessons.
 
 When the last tile is covered: record the result, update the streak, open the next page, light
-the next house, grant milestone glass, fire `level_complete` and `daily_complete`; after the
-celebration open the **done-for-today sheet** (`done_for_today_shown`): stars, tries, what the
-night earned (new lamp glass, the end of the chapter), streak, house and season bar, the new
-journal page with "Read more", then **Share** (which opens the share sheet of section 8 over this
-sheet and gives it back as it was), **One more night (Night Watch)** as an offer, and
-**Done for today**. It closes by saying plainly that this was the whole
-of tonight's puzzle and when the next arrives; while the sheet is open that time counts down minute
-by minute, in step with the note under tonight's lit board. Left open past 00:00 UTC, the sheet
-does not start counting down to the night after: its closing line becomes "That was the whole of
-night N's puzzle. The next one is ready." and the note under the lit board says "The next puzzle
-is ready"; neither ever shows 24 hours, and closing the sheet, however it is closed, brings the
-new night's board at once.
-Reopening the Tonight tab shows the lit board and that same note.
+the next house, grant milestone glass, fire `level_complete` and `daily_complete`. After the
+celebration the stage turns to the island, still on the Tonight tab (the **interlude**): tonight's
+house lights up, its window lit 640 ms into its lighting; then three bells ring, and 1.6 s later
+the **done-for-today sheet** (`done_for_today_shown`) rises over the island. While the interlude
+waits, the caption under the island says "The third house on Skerry Wick is lit." (spoken once). A
+tap or a key goes on to the sheet at once (`interlude_skip`); if the island has not reported the
+window lit 3 s after the interlude began (a hidden page, a canvas that failed), the sheet comes
+then. During the interlude there are no controls, the tabs wait, no house card opens
+(`islandSelected` stays null) and `map_view` is not sent; the Island tab's badge for the house is
+cleared, since the player has just seen it. With reduced motion, or in the `minimal` arm, the
+house is shown lit at once and the sheet follows 1.6 s later. There is no interlude for a late
+night's puzzle, nor when every house is already lit: the sheet opens straight after the
+celebration. A page hidden during the interlude comes back to the island, with the sheet over it
+once it is due; the island stays behind the sheet until the sheet is closed, and closing it brings
+back tonight's lit board under the burning lighthouse.
+
+The done-for-today sheet holds the stars, appearing one by one 180 ms apart, each growing from 0.6
+to full size over 200 ms with a bell (at once and silent with reduced motion or in the `minimal`
+arm); tries; what the night earned (new lamp glass, the end of the chapter); the streak line (none
+on the night a streak starts: one night is no news); the house line, unless the interlude said it;
+the season bar, growing over 600 ms from where it stood to tonight's house (at once with reduced
+motion); the new journal page with "Read more"; then the buttons. **Share result** opens the share
+sheet of section 8 over this sheet and gives it back as it was left: no second entrance and no
+bells. The player's first lit daily (layout `first`; never a late one) offers **Done for today**
+and **Another island** (Night Watch) side by side and equally plain, with one line above them,
+"Night Watch has more islands, as many as you like.", and **Share result** as a quiet line under
+them; no button is the default: the sheet's heading takes the focus (section 9, Focus), so a stray
+Enter answers nothing. Every later one (layout `usual`) offers **Share result**, the filled **Done
+for today** (which takes the focus), and **One more night in Night Watch** as a quiet offer. What
+else the win brings (a new lamp glass's chime, a toast) waits until 600 ms after the sheet opens,
+after its bells (at once with reduced motion or in the `minimal` arm). The sheet closes by saying
+when the next island arrives, on the player's own clock: "The next island arrives at 01:00, in 7 h
+12 min." (`clockTimeText`, `src/meta/calendar.ts`: the browser's locale and time zone, a 24-hour
+clock written with a two-digit hour, "4:00 PM" on a 12-hour clock, and "00:00 UTC" where the
+browser cannot say; the night begins at 00:00 UTC, which west of UTC is the evening before, so the
+line never says "tomorrow"); while the sheet is open that time counts down minute by minute, in
+step with the note under tonight's lit board. Left open past 00:00 UTC, the sheet does not start
+counting down to the night after: its closing line becomes "That was the whole of night N's
+puzzle. The next one is ready." and the note under the lit board says "The next island is ready";
+neither ever shows 24 hours, and closing the sheet, however it is closed, brings the new night's
+board at once.
+
+Closed, the sheet leaves tonight's lit board on the stage with "Tonight's island is lit." and,
+under it, when the next island arrives: "The next island arrives at 01:00, in 7 h" (the next
+night's start on the player's own clock and hour cycle, `PlayVM.done.nextAtClock`, and a countdown
+in whole minutes rounded up: "7 h", "5 h 12 min", "45 min"), with two plain buttons, **Share
+result** and **Another island** (Night Watch). Reopening the Tonight tab shows the same.
 
 After **Done for today** at most ONE follow-up may appear per session, in this order of priority:
 the reminder offer (section 8) if eligible, else the monthly wellbeing question if due. A stale
@@ -285,11 +447,12 @@ within the month. An answer adds itself and its time; **Skip** and the close mar
 The game compares the night with the clock on every tick, four times a second, so a new night is
 noticed within a moment of 00:00 UTC. A night that rolls over while a line is in progress may still
 be finished and counts for its own night; an untouched or finished board is replaced by the new
-night at once, with a short toast. An open sheet, or tonight's board while its celebration runs,
-holds the change back: the new night's board comes the moment the last sheet closes, however it is
-closed, and otherwise as soon as the celebration is over. A celebration the player leaves by
-changing tabs is over only when they come back to Tonight, where the done-for-today sheet opens;
-the new night waits until then, and comes when that sheet is closed.
+night at once, with a short toast. An open sheet, the island interlude, or tonight's board while
+its celebration runs, holds the change back: the new night's board comes the moment the last sheet
+closes, however it is closed, and otherwise as soon as the celebration is over. A celebration the
+player leaves by changing tabs is over only when they come back to Tonight, where the island
+interlude runs and the done-for-today sheet follows; the new night waits until then, and comes
+when that sheet is closed.
 A lesson belongs to no night: a new night that begins while one is on screen leaves it there with
 the same short toast, and the puzzle that follows it is the one of the night it then is.
 The night is read from the clock at the moment a daily is completed, so a puzzle finished just
@@ -303,12 +466,31 @@ save until a new line replaces it.
 
 **Night Watch.** Open from day one unless `watch.access` is `afterDaily`, in which case the tab
 explains that it opens after tonight's puzzle and offers the way there. Controls: Undo, Restart,
-Hint, Skip. A lit board shows its stars and one line in place of the caption and the controls become
-**Next watch** and, where the game has a link to hand out, **Challenge a friend**; there is no
-sheet, so the loop stays one tap long. A rare
-lantern (chance `watch.rareLanternChance`, never before `rareLanternMinSolved` boards, only while
-rare glass remains) carries one lamp glass; lighting the board keeps it (`cosmetic_unlock`), told by
-a toast. `night_watch_start` fires on entering the mode with its source.
+Hint, Skip. A tap that changes nothing changes nothing, and is answered (section 3). The header
+shows the board's place in its lap of five after the subtitle (`HeaderVM.lap`, from `watchLapSlot`
+in `src/core/recipes.ts`): five marks, one for each island of the lap, 8 px across and 6 px apart.
+A lit island is a filled dot, the island on the stage a ring in lamp glass, an island still to
+come a hollow dot; the lap's harder island is a diamond in the same three states. The marks are
+one picture named in words ("Island 3 of 5 in this lap. Island 4 asks a little more."). Where the
+subtitle and the marks do not fit on one line (a 320 px phone; 360 px with large text from watch
+10), the marks give way and the subtitle stays whole. The subtitle's digits are all one width, so
+the marks come and go only when the watch number gains a digit. In the side column of a landscape
+layout they take a second line. A friend's island is in no lap, nor, in the `linear` arm, a board
+past the pack's twenty. A lit board shows its stars one at a time in place of the caption, 180 ms
+apart, each growing from 0.6 to full size over 200 ms, with a small bell each (`sfx.star`) when the
+win is animated, and one line: "Clean line. Watch 12 kept.", or on a lap's last board "Clean line.
+Lap 1 done. A good place to stop, or carry on." The line and the buttons fade in over 200 ms after
+the last star (560 to 760 ms). The controls become **Next watch** and, where the game has a link to
+hand out, **Challenge a friend**; **Next watch** is in place and answers from the first moment,
+before it can be seen. There is no sheet, so the loop stays one tap long. A result shown again
+after the player left the board (`PlayVM.result.stagger` false), and any result with reduced
+motion or in the `minimal` arm, has everything at once and no bells. What the win brings as toasts
+(a rare lantern's glass with its figure, a mended streak) comes 1 s after the win's celebration,
+when the beam has passed and the bells have rung; at once with reduced motion or in the `minimal`
+arm, and at once when the board is left sooner. A rare lantern (chance
+`watch.rareLanternChance`, never before `rareLanternMinSolved` boards, only while rare glass
+remains) carries one lamp glass; lighting the board keeps it (`cosmetic_unlock`), told by a toast
+once the win is over (above). `night_watch_start` fires on entering the mode with its source.
 Entered from the sheet that offers to mend a resting streak (source `streak_repair`) while the
 board on the table is already lit, Night Watch goes on to the next watch at once, as **Next watch**
 does, with its own `night_watch_start` (source `next`). While a streak waits to be mended, a Night
@@ -355,8 +537,8 @@ A link followed while the game is open is read at once. On the Night Watch tab, 
 and no line in progress, the friend's island is shown straight away; anywhere else it waits in
 Night Watch with a badge and the toast "A friend sent you an island. It is waiting in Night
 Watch." The same link can be followed again later. During the first night it waits for the
-prologue sheet, whose main button then reads **Open your friend's island**, also when the link
-arrives while that sheet is already open. No badge is set and no toast is shown or kept for later.
+first night's end, whose main button then reads **Open your friend's island**, also when the link
+arrives while that end is already on screen. No badge is set and no toast is shown or kept for later.
 
 **Streak.** Counted in nights with a lit daily. Missing a night spends a freeze automatically
 (`streak_freeze_used`, a calm toast on return). Two freezes at most; one is earned back at every
@@ -379,7 +561,8 @@ island lit before the next daily puzzle mends the streak."), left out in the `no
 **Journal, island, collection.** The Journal lists unlocked pages (short text, "Read more" for
 the longer one) and discovery notes; reading time is measured while a page is on screen
 (`journal_page_view`). The Island shows 28 houses and the tower; each lit daily lights the next
-house; tapping a lit house shows that night's result and a link to its page (`map_view` on open).
+house; tapping a lit house shows that night's result and a link to its page (`map_view` on open;
+not for the island interlude after a daily, which is still the Tonight tab).
 The collection shows lamp glass, how each is found, and lets the player wear one.
 
 **Wellbeing.** After `wellbeing.breakReminderMinutes` of continuous play, one quiet toast per
@@ -402,11 +585,23 @@ written skipped in that same moment (the save's watch moves on by one), so a boa
 never comes back, and a skip is written once however many requests overtake it. One set aside when
 progress is erased is not reported. `restart`: Restart
 pressed with a line longer than the keeper. `hint_used`: each hint.
+First night: `ftue_step_1` board 1 on screen, `ftue_step_2` the first move, `ftue_step_3` to
+`ftue_step_6` boards 1 to 4 lit, each once; a page reloaded at the first night's end sends none of
+them again. The plan's FTUE gate ("FTUE completion at least 85%") is read as
+`ftue_step_5 / ftue_step_1`, the three teaching boards; `ftue_step_6 / ftue_step_5`, the first real
+puzzle's completion, is reported beside it and is not part of the gate, so board 4's difficulty
+alone cannot fail it **(plan deviation)**.
+`discovery`: once per mechanic per player, the moment the first board that carries it opens (a
+lesson, tonight's puzzle, a friend's island; `mode` is that board's). There is no sheet to confirm.
+`done_for_today_shown`: when the done-for-today sheet opens: after the island interlude (1.6 s
+after tonight's window is lit, at once on a tap, or 3 s after the interlude began if the island
+has not reported the window lit by then), or straight after the celebration where there is no
+interlude (a late night's puzzle, every house already lit).
 A lesson (section 6) reports as a level of its own: `level_start`, `level_complete`,
 `level_abandon`, `restart` and `hint_used` carry `mode: 'lesson'` and `id: 'lesson-<mechanic>'`
 (`lesson-mirror`, `lesson-fog`, `lesson-bridge`) with the grade of the small island. Its
-`discovery` carries `mode: 'lesson'` and is sent once per mechanic per player, when the note is
-confirmed. A lesson that was begun is abandoned as `skipped` (**Skip to tonight's puzzle**) or
+`discovery` carries `mode: 'lesson'`. A lesson that was begun is abandoned as `skipped` (**Skip
+to tonight's puzzle**) or
 `session_end`, never `left`: a new night does not replace it. It sends no `daily_complete`, no
 `done_for_today_shown` and no streak event. On a portal a lesson is a board like any other:
 `gameplayStart` on its first move, `gameplayStop` when it is lit, skipped or under a sheet.
@@ -423,8 +618,11 @@ hidden or about to go), a time from a picker is sent at once, and a cleared time
 a calendar entry switches nothing on and sends none; the statistics switch is
 applied before its own change is reported, so "off" stays on the device and "on" is the first
 thing a sink hears. `journal_page_view` is not sent for a sheet that shows no page (the
-lantern-only arm); discovery notes still report. `error`: `window.onerror` and unhandled rejections, message trimmed to 120
-characters, no stack. `experiment_exposure`: once per session per enabled experiment.
+lantern-only arm); discovery notes still report. Page 0 (id `prologue`) is read only in the Journal
+(source `journal`): no sheet shows it, so it has no `reward` read. The `discovery` source stays,
+for the keeper's notes in the Journal. `error`: `window.onerror` and unhandled rejections, message
+trimmed to 120 characters, no stack. `experiment_exposure`: once per session per enabled
+experiment.
 Every event carries `app_version`, `platform` and the player's variants as context.
 On a portal, `gameplayStart` is called on the first move of any board, first-night boards
 included, and `gameplayStop` when a board is lit, when a sheet opens over a board, when the tab is
@@ -436,6 +634,13 @@ left and when the page is hidden.
 or throws, fall back to memory and say so in More ("Progress lasts for this visit only").
 The save is validated on load (wrong types fall back to defaults field by field), migrated by
 version, written at most every 250 ms and flushed when the page hides.
+`ftue.boardsDone` counts the first-night boards lit, 0 to 4 (clamped on load); a save that stopped
+at the prologue sheet of an earlier build (`boardsDone` 3, `done` false) carries on with board 4.
+`ftue.strandedTold` (false by default) records that the words for cut-off tiles were said
+(section 3); it came without a version bump, so a save without it loads with it false and nothing
+reported repaired. A line kept for tonight's puzzle, the player's own watch or a friend's island
+replays on its board as far as it is legal; if it then covers the whole board (a night made again
+since the line was drawn), it is no win: the board starts from the keeper.
 A storage that can be read but not written seeds the memory store from the keys in `GAME.storage`
 and `<save>.future`, so the visit continues from the real progress; More still says progress lasts
 for this visit only, and nothing on disk is touched.
@@ -606,6 +811,34 @@ has drawn into `#app`, the game's own note takes the place of the page's, with i
 too-old sentence stays the too-old sentence, otherwise `BOOT.failed`) and the same style text; the
 page's script removes only its own note, so this one stays.
 
+**Sound and haptics.** Every sound is synthesised with Web Audio (`src/services/sfx.ts`);
+vibration uses the Vibration API (`src/services/haptics.ts`). While nothing can be heard (sound
+off, or muted by the portal) no audio context is made, and one that exists rests 400 ms after the
+fade. Browsers hold audio and vibration back until the player's first gesture, and on a touch
+screen a touch counts only when the finger lifts, so the whole first stroke is drawn before
+anything may play. Every gesture (pointerdown, pointerup, touchend, click, keydown; capture,
+passive) asks both services, for the life of the page (`unlockOnGestures` in
+`src/services/gestures.ts`, called from `src/main.ts`).
+*The first stroke is kept and played back once.* Until audio has run once in the page, every sound
+asked for is kept except a lantern's echo: at most 16, none more than 3 s older than the newest,
+and nothing while sound is off or muted (switching sound off lets the kept ones go). When audio
+first runs they play as one phrase: the first 30 ms after audio runs, then one every 45 ms, a win
+120 ms after the sound before it. If the newest is more than 3 s old by then, none is played.
+While the phrase plays, a live echo is dropped (the phrase has rung that lantern), and a live win,
+daily chord, star or house starts 120 ms after the phrase's last note; steps and every other sound
+play at once. Only the first run replays: when audio is taken away later (a hidden tab, a call),
+the last lantern, win, chord, star, house or switch tick asked for meanwhile plays when audio
+comes back if that is within 1.2 s, and nothing else. Live steps closer than 28 ms are one tick;
+undos are never merged (a restart plays up to four, 35 ms apart).
+*Haptics.* Patterns in ms: a step 12 (steps closer than 35 ms are one tick), a lantern 24, a
+refusal [14,40,14], cut-off tiles [12,60,12], an undo 10, and the win in time with its chord's
+G's: three stars [18,237,22,233,30], two [18,237,30], one [18,152,30]. Where the browser can tell
+(`navigator.userActivation`), nothing is asked of it before the first gesture. A win refused for
+that reason is kept for 3 s and played once, by the first gesture that grants activation (on a
+touch screen, the lift). It is never played with haptics off, and only the win is kept: a train of
+ticks after the fact would feel like a buzz. Switching haptics off lets a kept win go and stops a
+running pattern.
+
 **Reminders.** Off by default. Offered once, after `reminders.minDailiesBeforePrompt` (3) daily
 puzzles, on a sheet that explains the value before any browser permission dialog. Once that sheet
 has been on screen it never returns, whatever the answer (accepted, "Not now", or closed without a
@@ -675,11 +908,66 @@ beside the game. No link, no new tab.
 counters, the canvas stage, one caption line, the controls row in the thumb zone, a five-tab bar
 (Tonight, Night Watch, Journal, Island, More). The board sits low in the stage, close to the thumb.
 Single night theme by choice.
-On a wide, short screen (landscape, up to 500 px high and at least 560 px wide) the tab bar is a
-rail on the left, the stage fills the middle at full height, and header, counters, caption and
-controls form a column on the right. On screens up to 600 px high the card of a tapped house is
-docked under the map and never lies over it. Every sheet has a fixed head (title and close mark)
-that its body scrolls under.
+
+**The night behind the board.** The stage spans the page's full width; the header, counters,
+caption, controls and tabs keep to the column. It is a window on one night: a sky with stars and a
+crescent moon, haze on a fixed horizon, a dark sea with swell and a moon path, and a far
+lighthouse on the horizon (`skyFrame`, `src/game/board/backdrop.ts`). The horizon lies 19% of the
+stage's height down, between 44 and 150 px. The tower is 0.92 of the horizon's height tall,
+between 36 and 112 px, with its lamp at 0.78 of its height. It stands over the column at 0.8 of
+the column's width; in the middle of the right margin when that margin is 72 px or wider; or near
+the right edge on a stage at least 1.15 times wider than tall and under 420 px high (a phone on its
+side). The board is fitted under the horizon (`layout.ts`): tiles at most 96 px, a gap of 0.0225
+of a tile, 0.6 of a tile of shallows round the island, and the board's top at least 14 px under
+the lamp. Tiles may grow into the sky only up to 56 px when the tower stands over the column, or
+76 px when it stands beside it. The page round the stage carries the night on: its zenith above
+and its deep below, with a few faint stars behind the header and strokes of swell under the
+stage. These are one CSS layer, from 160 px above the stage to 120 px below it. A phone on its
+side has none, because its stage is as tall as the screen; the page never scrolls. The stage keeps
+one size while a board is played, won and shown lit, a lap's end and the first night's end
+included, so the night is never painted again under the player; the one exception is the story
+caption with large text (below).
+
+On a wide, short screen (landscape, up to 500 px high and at least 560 px wide), and on a wide
+frame (landscape, at least 900 px wide and at least 4:3, as in a desktop portal or browser
+window), the tab bar is a rail on the left, the stage fills the middle at full height, and header,
+counters, caption and controls form a column on the right. On a wide frame the page is at most
+1280 px wide and centred. Sheets keep their landscape form there. Measured stages: 912 x 720 at
+1280 x 720, 592 x 540 at 960 x 540, 656 x 768 at 1024 x 768. On screens up to 600 px high the card
+of a tapped house is docked under the map and never lies over it. Every sheet has a fixed head
+(title and close mark) that its body scrolls under.
+
+The story tone (the end of the first night, `CaptionTone` `story`) sets the caption in the
+journal's serif at the caption's size, in the full text colour, calm, spoken once. It is the only
+caption allowed more lines than the caption's place holds. With large text the two sentences take
+three lines at 320 px (two at 390 px); the caption box grows by those lines and the stage fits the
+lit board again once. Nothing is laid over the stage, and both buttons stay in view. Over the
+brightest swell stroke behind it, the story keeps at least 10.4:1 and the quiet button 6:1 (with
+high contrast, 14:1).
+
+The lantern counter pops when its count rises (scale 1.35 and lamp glass at 40% of 260 ms, its
+lantern glowing). A fall (undo, restart) does not pop. With reduced motion only the colour shows,
+for 260 ms.
+
+**The island after a daily win.** While tonight's island is shown after a daily win
+(`AppState.interlude`), one transparent button named "Continue" (`interlude.skipLabel`) lies over
+the whole page and takes the focus. A tap or click anywhere, or Enter, Space or Escape, sends
+`interlude_skip`; Tab stays on the button. While the skip key is held down its repeats go nowhere,
+so they never press the sheet's buttons. After a key its ring runs 4 px inside the screen's edge.
+The page behind it stays readable to a screen reader, which hears the house line once from the
+caption. The done sheet then rises over the island under a lighter scrim (`rgba(4, 8, 14, 0.35)`,
+`.sheet-layer.is-over-island`).
+
+**The done sheet.** The done-for-today sheet has a fixed head (title and close mark), then the
+large stars and the summary, the tally and season bar, and the journal page card in the
+scrolling body. The foot holds, in order: the watch note (first layout only), the two buttons side
+by side (stacked where they do not fit, as at 320 px with large text), the quiet line and the
+closing line. In the landscape layouts the body and the foot stand side by side in a sheet 720 px
+wide. Its height follows its content, as every sheet's does: on a phone the first done sheet is
+about 700 px tall, so the lit house is seen during the island's moment and the sheet then covers
+the lower island **(plan deviation:** the design asked for a half sheet with the lit house in view
+above it; the first sheet's content needs about 700 px at phone width, and the house has been seen
+lit, with its bells, before the sheet rises).
 
 **Toasts.** A toast rests over the caption's place on the play tabs, never over the controls row:
 where the row stands higher than usual (a taller tab bar with large text), the toast is lifted to
@@ -703,20 +991,22 @@ leaves). A sheet with no body, or one too short to hold the toast, keeps it at t
 right edge 6 px short of the close mark. A toast never covers the close mark, the sheet's actions or
 a control in the body that cannot be scrolled clear; a notice that stays follows the same rules.
 
-While a lit board shows its stars and line in the caption's place, the toast rests at the top of
-the stage (8 px under its top edge, measured as drawn), so the result and the controls stay in view;
-the board sits low, so on a tall phone the toast lies over open sea. While Night Watch is closed and
-its cover fills the stage, the toast rests at the top of the stage in the same way, so the cover's
-button stays clear; on a phone on its side it keeps to the column. A phone on its side keeps the
-toast in the right-hand column: just under the header, as drawn, where it ends above the counters
-and, while a lit board shows its stars and line in the column, 6 px above that result as well;
-otherwise over the caption, ending just above the controls row, where that keeps the counters clear
-and no result is shown there; otherwise under the header, over the counters (they are read at a
-glance; the board is where the thumb works), where it still ends 6 px above any result. Only where
-the column cannot hold it so does it reach across the stage at the same top, 8 px inside the
-stage's left edge and the screen's right edge, over the top of the board; and only where that too
-would reach the result, and the column can hold it above the controls row, does it lie in the
-column over the counters after all. It never lies over the controls row.
+While a lit board shows its stars and line in the caption's place, the toast rests at the top of the
+stage (8 px under its top edge, measured as drawn), so the result and the controls stay in view; on
+a tall phone the toast lies over the night sky and may cover the lighthouse while it shows; a toast
+that comes with a Night Watch win waits until the beam has passed (section 6). While Night Watch is
+closed and its cover fills the stage, the toast rests at the top of the stage in the same way, so
+the cover's button stays clear; on a phone on its side it keeps to the column. A phone on its side
+keeps the toast in the right-hand column: just under the header, as drawn, where it ends above the
+counters and, while a lit board shows its stars and line in the column, 6 px above that result as
+well; otherwise over the caption, ending just above the controls row, where that keeps the counters
+clear and no result is shown there; otherwise under the header, over the counters (they are read at
+a glance; the board is where the thumb works), where it still ends 6 px above any result. Only where
+the column cannot hold it so does it reach across the stage at the same top, 8 px inside the stage's
+left edge and the screen's right edge, over the top of the board; and only where that too would
+reach the result, and the column can hold it above the controls row, does it lie in the column over
+the counters after all. It never lies over the controls row. What this section says of a phone on
+its side holds wherever the rail is shown (Layout), a wide frame included.
 
 On the Island tab the toast rests at the top of the map, 6 px under the header as drawn, clear of
 the panel with the steps from house to house and of a house card with its buttons and close mark. On
@@ -743,9 +1033,10 @@ measured after every draw that shows a toast and on every resize while one is sh
   elsewhere it is absent, and the browser decides.
 - After a tap or a click no focus shows a ring, wherever it is and however it got there, a focus the
   game moves included. After a key the focus shows its ring wherever it is, one a tap left without
-  it included. The one exception is a sheet that takes the focus itself because none of its buttons
-  is the default (the monthly wellbeing question): it shows no ring on itself, and its buttons show
-  theirs when Tab reaches them.
+  it included. The exceptions are a sheet that takes the focus itself because none of its buttons
+  is the default (the monthly wellbeing question), and the first done sheet's heading, which takes
+  it for the same reason: neither shows a ring on itself, and their buttons show theirs when Tab
+  reaches them.
 - Every focus `src/ui` moves goes through the tracker (`moveFocus`), which passes `focusVisible`:
   true after a key, false after a press, left out before any input.
 - The ring is drawn on `:focus`. After it, `.kl:not([data-input='keyboard'])
@@ -766,44 +1057,99 @@ each region of a draw, on its own (`src/ui/lib/guard.ts`): a step that throws (a
 refuses) is reported once, thrown again from a fresh task so the page's error listener records
 `error`, and the other steps and the redraw still happen.
 
-**Palette: four colours on a dark sea.** Night sea `#0b1420` (background), slate `#1b2b42`
-(tiles and raised surfaces), fog white `#e1e8ee` (text, outlines, mirrors, mist), lantern light
-(amber `#ffbf5e` by default; the worn lamp glass replaces it), and sea-glass teal `#7ec4b8` for
-water under bridges. Coral `#ef7d6a` appears only on destructive controls.
+**Palette: four colours on a dark sea, and the night.** Night sea `#0b1420` (the interface's
+background), slate `#1b2b42` (the interface's raised surfaces and the island map's land), fog white
+`#e1e8ee` (text, outlines, mirrors, mist), lantern light (amber `#ffbf5e` by default; the worn lamp
+glass replaces it), and sea-glass teal `#7ec4b8` for water under bridges. Coral `#ef7d6a` appears
+only on destructive controls. The night, from top to bottom: zenith `#04080f`, sky `#0b1729`, haze
+`#1c3050` at the horizon; sea top `#13253d`, sea mid `#0a1626` at 45% of the stage, deep
+`#060d18`; swell `#2a4568`, shallows `#113150`. The island: groove `#15233a` between flagstones and
+on the line's rim, stone `#28405f` to `#38557a`, moonlit rim `#6d8bb3`, cliff `#1f3049` to
+`#0b1422`. Moonlight `#e1e8ee` (moon, foam, stars). The lantern frame is `#c4d0dc`, 5:1 or more
+against every flagstone. The far lamp always burns in `#fff4de`, `#ffd58f` and `#ff9a48`, whatever
+the player's glass. High contrast: zenith and deep `#000000`, sky and sea `#05090f`, haze
+`#0a121d`, rim and frame `#e1e8ee`. The page's tokens (`--zenith`, `--sky`, `--haze`, `--sea-top`,
+`--sea-mid`, `--deep`) carry the same values (`src/game/palette.ts`, `src/ui/styles/tokens.css`).
 Type: Fraunces for the title and journal, Figtree for the interface, both bundled.
 
-**The juice list, and where each item lives.**
+**The juice list, and where each item lives.** Each answer by moment; the plan's items are named in
+the first column.
 
-| Plan item | Implementation |
-|---|---|
-| The line lights up gradually | each new segment grows from the previous tile over about 90 ms and brightens |
-| Each lantern lights with a rising note | `sfx.lantern(n)`: a bell one pentatonic step higher per lantern; the lantern changes shape and gains a glow |
-| A light haptic on every step | `haptics.step()` |
-| Gentle shake and a particle burst on completion | camera shake about 120 ms; bursts from every lantern and the head, 80 particles at most |
-| 200 ms slowdown at the moment of victory | time scale 0.15 on tweens and particles for 200 ms |
-| Warm colour spreading over the board | tiles tint toward the glass colour in rings outward from the last tile |
-| Smooth transition to the next level | the old board glides out as the new one glides in; input is live at once |
+| Moment (plan item) | Sight | Sound | Haptic |
+|---|---|---|---|
+| Every step answers (the line lights up gradually; a light haptic on every step) | The line grows into the tile over 90 ms (draws back over 55 ms) and its core comes up over 160 ms. The tile takes the light: its warm overlay flashes to 0.3 in 70 ms and settles to 0.05 over 220 ms, while it pops from 0.92 to full size over 160 ms. Reduced motion: no pop and no flash; the tint comes up over 200 ms. | `sfx.step(progress)`: a soft pluck, each tile the next note of G major pentatonic as the island fills (G4 A4 B4 D5 E5 G5 A5 B5) | `haptics.step()`, 12 ms |
+| Each lantern lights with a rising note | The lantern pops alight and its glow spreads over the tiles around it. A ripple runs out to 3.4 tiles over 640 ms. With full juice, a flare spreads from 0.4 to 2 tiles in 260 ms, fading from 0.85 over 420 ms, and six embers rise. Lit into a dead end: no ripple, flare or embers. Reduced motion: the lantern and its glow fade in, nothing spreads. | `sfx.lantern(n, total)`: a bell; a board's lanterns climb D4 E4 G4 A4 B4 D5 E5 G5, so the last one is always G5 and no two of one board share a note. Lit into a dead end (`{ muted: true }`): a plain quiet tone, then the sigh | `haptics.lantern()`, 24 ms (none when lit into a dead end) |
+| Each lantern lights the far lighthouse | Its lamp room fills one step (lit / total): alpha 0.15 + 0.85 x share over 250 ms, with a halo pulse of 1.15 over 300 ms. A new board's lamp dims over 600 ms once the previous win's beam is over, unless the board is played first. A lit board looked back on burns: warm haze 0.12 on the horizon, a light path down the sea, and a slow breath. | none | none |
+| Undo and Restart | The removed stretch of line fades over 120 ms; it shows whole again at once if the tile is drawn again sooner. The head settles from 0.9 over 140 ms. Restart puts the line back at the keeper in the same frame and only schedules its notes. Reduced motion: no fade, no settle. | `sfx.undo(progress)`: the removed tile's note falling a whole tone, swelling in; Restart plays it for at most the last four tiles, descending, 35 ms apart | `haptics.undo()`, 10 ms |
+| A refused move | The head leans toward the tile and comes back (75 ms each way); reduced motion: it swells to 1.22 and settles. The caption says why. | `sfx.bump()`: a soft knock over a low thud | `haptics.bump()`, [14,40,14] |
+| Tiles cut off | They shiver (section 3), and Undo glows while any are cut off (section 6). | `sfx.stranded()`: two soft notes, each sinking a semitone | `haptics.stranded()`, [12,60,12] |
+| A tap that changes nothing | The head pulses 1 to 1.15 to 1 over 180 ms (the cottage while the line is at the keeper); reduced motion: a glow over it brightens to 0.5 and back. At most once in 400 ms. On a board with a ghost, the ghost sets out from the head at once. | `sfx.ui('tap')`, a soft tick | `haptics.step()`, 12 ms |
+| The win (a particle burst on completion; warm colour spreading over the board) | After the last step: at 90 ms the line has arrived and holds 120 ms; the head swells to 1.25 and the last tile warms to 0.2. At 210 ms a comet of three warm sprites (0.9, 0.5, 0.25) runs the player's own line from the keeper, 28 ms a tile, 600 ms at most. Each tile takes the lit board's warmth as it passes: a flash of +0.22, never past 0.30, a swell to 1.06 over 460 ms, settling at 0.06 (high contrast 0.1). Each lantern passed rings again and its pool swells to 1.25 for 200 ms. At R = 210 + the comet's time the chord and vibration sound. The lamp ignites: white for 120 ms, cooling over 200 ms, the halo full in 200 ms. Embers rise from every lantern and the last tile (10 each, 80 at most), and the board breathes 1 to 1.025 to 1 over 240 ms. From R+50 to R+1400 the beam sweeps the sky once, right to left (front 0.55, back 0.25; in over 150 ms, out over the last 300), and the halo flares 1.3x as it faces the player. From R+100 to R+700 the horizon haze rises to 0.22 and settles at 0.12. From R+200 to R+1000 a path of light rolls down the sea to the island, rising to 0.4 and settling at 0.2. Then the lamp burns, the haze and path rest and the halo breathes while the lit board stays. They fade over 600 ms once the next board has come and the beam is over. Nothing shakes and nothing slows down. | The comet passing a lit lantern: `sfx.echo(n, total)`, that lantern's note, soft and dry. At R: `sfx.win(stars, voicing)`, G major (E minor 7 for every other Night Watch win) as bells 85 ms apart over a low root; three stars all seven notes, two the first five, one the root, fifth and octave | `haptics.win(stars)`, on the chord's G's |
+| The win fits the mode | First night and lessons: `celebrated` at R+1100, so the next board glides in about 1.6 s after board 1's last tile. Night Watch and a friend's island: R+400; the stars come one by one (section 6) and successive watch wins end on two different chords. Tonight's puzzle, a late night too: R+1300; at R+300 every lantern rings together and every pool swells 1 to 1.25 to 1 over 600 ms; then the island (section 6). | The daily's close: `sfx.chord(total)`, every lantern of the board at once, under the win's peak; `sfx.star(i)`: D5, E5, G5, one per star on the done sheet or the watch result; `sfx.house()`: G5 B5 D6, 90 ms apart, when tonight's window is lit | none |
+| Smooth transition to the next level | The old board glides out as the new one glides in; input is live at once. The win's light lives in the sky and finishes its beam over the new board. | none | none |
 
-`juice: 'minimal'` and reduced motion remove shake, particles, slow motion and the wash; steps,
-lanterns and refusals still answer.
+A first stroke drawn before the browser lets audio play is heard at the lift, as one phrase
+(section 8).
 
-**Shapes.** Keeper: a filled disc with a dark centre. Lantern: hollow diamond when dark; filled
-diamond with rays and a soft glow reaching the eight neighbours when lit. Rare lantern: a
-four-point star. Mirror: a thick diagonal bar. Bridge: planks and rails over water, open water on
-its two sides. Fog: soft drifting mist over a still-visible tile. Head of the line: a white dot
-with a ring; a small chevron shows the forced exit on a mirror or bridge.
+There is no shake and no slow motion **(plan deviation:** the plan asks for a gentle shake and a
+200 ms slow-down at the moment of victory; both were measured invisible, about 1.6 px either way
+and nothing new in the first 200 ms, so the warmth comes from the hold, the comet, the board's
+breath, the pools, the lamp, the haze and the path instead). The lit board's tint settles at 0.06
+**(plan deviation:** a warm colour that stays strong over the board, as the plan's item reads,
+turns the board tan and the line unreadable, so the warmth flashes through as the comet passes and
+settles low). With juice `minimal` or reduced motion the win is quiet. At the last tile every
+lantern and tile is lit at once and the chord and vibration come at once. The lamp lights over
+300 ms, and the haze and the path come to their resting alphas over 300 ms. The beam rests once
+toward the island at 0.35 (0.45 in high contrast), in over 300 ms and gone by 1.4 s. There is no
+comet, no embers, no flare, no ripple and no breath. `celebrated` comes after 250 ms in every
+mode, and tonight's lanterns still ring together at 300 ms (sound is not motion). Reduced motion
+also removes the tile's pop, the undo's fade and the head's pulse; a glow answers a tap instead.
+Steps, lanterns, refusals, undos and taps always answer; on a phone on silent with reduced motion
+every touch still answers visibly. High contrast: beams at 0.7 and 0.35, no haze, the path rising
+to 0.45 and settling at 0.25. A win the player leaves before its light is over (a tab tapped, the
+island after tonight's puzzle) is not played on when they come back: the lit board is at its
+burning rest.
 
-**Renderer.** WebGL where the browser has it. Without it the engine draws on a 2D canvas and the
-game plays the same; the sea is then plain, with no swell.
+**Shapes.** Keeper: a cottage with lit windows and a glowing door. Lantern: a standing lantern
+whose pane is a diamond. When dark it is a hollow pane in the pale frame; when lit the pane is
+filled, with rays, a soft glow and a warm pool of light on the stone. Rare lantern: a four-point
+star. Mirror: a thick diagonal bar. Bridge: planks and rails over water, open water on its two
+sides. Fog: soft drifting mist over a still-visible tile. Flagstones: lit by moonlight from the
+upper left, each a little lighter or darker than its neighbours, with grooves between them. In
+high contrast each flagstone has one closed outline and no grit, cracks or tufts. Head of the
+line: a white dot with a ring; a small chevron shows the forced exit on a mirror or bridge. The
+line has an opaque dark rim in the grooves' colour (black in high contrast), so its turns show no
+darker knots.
+
+**Renderer.** The stage holds two canvases. The game's is transparent (`data-layer="game"`).
+Under it lies the night's (`data-layer="night"`), a plain 2D canvas, never a texture of the game.
+Until the night is painted, the stage shows the same night as a CSS gradient, its horizon where
+the game puts it. The night is painted one frame after the first board can take input and fades in
+over 200 ms, at once with reduced motion. It is painted again only for a new stage size, pixel
+ratio or contrast: never on a restart, a new board or a tab change. WebGL is used where the
+browser has it, with its additive blend made plain addition (as the 2D canvas's 'lighter',
+`src/game/shared/blend.ts`), so light over the see-through canvas is the same in both renderers.
+Without WebGL the game plays the same; the night is then still: its stars do not twinkle and the
+moon path has no glints. Over the night's brightest stars seven twinkles breathe and three glints
+drift on the moon path, with WebGL and motion on only.
 A board draws from two sprite sheets: the common one, shared by every board of one tile size and
 look and kept for up to four sizes after its last board has gone, and a small one with the rare
-lantern's three frames, painted only for a board that has one. The island picture is painted once
-per board; each soft shoal and each tile face is painted once into a small canvas and set down per
-tile. Canvases become textures without being read back (`src/game/shared/texture.ts`).
+lantern's three frames, painted only for a board that has one. The island picture is one texture
+per board, painted when the board is loaded and not again while it is on the stage (an undo or a
+restart leaves it alone): the shallows and the island's reflection, the foam, a few rocks, the
+cliff under every south-facing edge, the grooves, one flagstone per tile with its moonlit rim,
+grit, cracks and tufts, the bridges and the unlit lanterns (`src/game/board/land.ts`). Its soft
+shapes are painted small, blurred there and stretched over the picture. What changes (the line,
+lit lanterns, fog, the warm wash) lies above it as sprites. The far lighthouse's light has six
+textures, painted once per tower height and pixel ratio; the win's three (beam, haze, path) only
+once the night is shown (`src/game/board/lighthouse.ts`, `lamp.ts`). Canvases become textures
+without being read back (`src/game/shared/texture.ts`).
 
 **What a screen reader hears.** The caption under the board is `PlayVM.caption`:
-`{ text, tone, spoken, said }`. `spoken` marks the captions a screen reader must hear (every
-refused move with words, a stuck line, a hint's words). `said` is a serial that rises each time
+`{ text, tone, spoken, said }`. `tone` is `calm`, `notice` or `story` (the first night's closing
+lines, in the journal's serif). `spoken` marks the captions a screen reader must hear (every
+refused move with words, a stuck line, the words for cut-off tiles, a hint's words, the house line
+of the island interlude, the first night's end). `said` is a serial that rises each time
 the app answers with a refusal or a hint, also when the words are the same as last time; the
 interface says the same words again when `said` has risen since the state it last drew. It never
 falls during a page's life and is not saved.
@@ -813,7 +1159,10 @@ falls during a page's life and is not saved.
 - **Unit (vitest):** rules, run counting, generator determinism and pinned hashes, 500 generated
   boards all proven solvable by the independent solver, grade bands, stored data validity, hints,
   streak tables, calendar edges, share text, challenge codes, experiments, config overrides,
-  analytics call sites for every planned event, journal text rules. Where a fix is a single
+  analytics call sites for every planned event, journal text rules, the three simulated players
+  and the caps, the pack's rules and the Night Watch laps, the first stroke's replay and the
+  haptic patterns, the win's timeline by mode, the night's layout and the lighthouse's light, the
+  WebGL blend, the island interlude and the done sheet's layouts. Where a fix is a single
   statement in a scene, which cannot run without the engine, a source-text check holds it
   (`tests/unit/game/wiring.test.ts`, `tests/unit/game-island/wiring.test.ts`, and the "wired in"
   blocks of `ghost.test.ts`, `hintLife.test.ts` and `atlas.test.ts`, and `sceneTiming.test.ts`,
@@ -844,10 +1193,10 @@ falls during a page's life and is not saved.
 | Folder | Role |
 |---|---|
 | `src/core` | rules, run, generator, solver, difficulty, hints, level data access. Pure TypeScript, no DOM. |
-| `src/meta` | save, calendar, streak, progress, share text, stats, wellbeing, reminder policy. Pure. |
-| `src/services` | storage, clock, analytics, remote config, platform, reminders, sound, haptics, PWA. |
-| `src/game` | the Phaser canvas: board scene, island scene, effects. Talks to the app through `contract.ts`. |
-| `src/ui` | the DOM interface. Renders `AppState`, emits `Intent`s (`src/app/state.ts`). |
+| `src/meta` | save, calendar, streak, progress, share text, stats, wellbeing, reminder policy, lessons (`lessons.ts`: which lessons come before tonight's puzzle, and how many a session holds). Pure. |
+| `src/services` | storage, clock, analytics, remote config, platform, reminders, sound, haptics, PWA. `gestures.ts` asks sound and haptics on every gesture (section 8); `dev/sound.html` and `dev/sound.ts` are a harness that plays and measures each voice of `sfx.ts`. |
+| `src/game` | the Phaser canvas: board scene, island scene, effects. Talks to the app through `contract.ts`. In `board/`: `backdrop.ts` (the night's frame and its painting), `land.ts` (the island picture), `shapes.ts` (paths shared by the painters), `lamp.ts` (the far lighthouse's rules and pictures) and `lighthouse.ts` (its light on the stage); `shared/blend.ts` makes the WebGL additive blend plain addition. |
+| `src/ui` | the DOM interface. Renders `AppState`, emits `Intent`s (`src/app/state.ts`). `lib/interlude.ts` decides what a key does while tonight's house lights on the island. |
 | `src/app` | the controller: flows, state, wiring. |
 | `src/content` | journal, discovery notes, lamp glass, player-facing strings. |
 | `src/data` | generated and hand-checked boards (JSON). |

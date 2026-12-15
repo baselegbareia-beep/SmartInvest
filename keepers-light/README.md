@@ -133,11 +133,13 @@ Night 1 is the UTC day of `GAME.launchEpochUtcMs` in `src/config/game.ts`, which
 `src/data/dailies.json` holds the pre-generated puzzles of nights 1 to 400, so every player gets
 the same board whatever version they run.
 
-Mirrors arrive on night 8, fog on night 15 and bridges on night 22 (`GAME.mechanicDebutNight`),
+Fog arrives on night 8, mirrors on night 15 and bridges on night 22 (`GAME.mechanicDebutNight`),
 each on a small island; a player who joins later gets that small island first, as a lesson,
-before a daily puzzle that carries a mechanic they have not met, so the puzzle itself stays the
-same for everyone. (If the dailies are ever generated again before launch, nights 8, 15 and 22
-must stay small boards that carry their mechanic; `tests/unit/meta/lessons.test.ts` checks it.)
+before a daily puzzle that carries a mechanic they have not met (at most two lessons in a session,
+one in the session of the first night; past that, tonight's puzzle teaches the mechanic on its own
+board), so the puzzle itself stays the same for everyone. (If the dailies are ever generated again
+before launch, nights 8, 15 and 22 must stay small boards that carry their mechanic;
+`tests/unit/meta/lessons.test.ts` checks it.)
 
 **Before a public launch:** set the epoch to the Monday of launch week, then
 `npm run gen:dailies` and commit the file (the boards do not depend on the epoch, so the hash
@@ -182,7 +184,7 @@ src/ui        the DOM interface: renders AppState, emits Intents
 src/app       the controller: flows, state, wiring (state.ts is the seam)
 src/content   journal, discovery notes, lamp glass, strings
 src/config    fixed facts, tunables, experiments
-src/data      generated dailies and the 20 hand-checked boards (JSON)
+src/data      generated dailies and the 24 hand-checked boards (JSON)
 tests/unit    vitest          tests/e2e   Playwright
 ```
 
@@ -210,7 +212,7 @@ tests/unit    vitest          tests/e2e   Playwright
    `npm run gen:dailies`: after the epoch has moved, `--check` and `--extend` refuse the file until
    that run has rewritten its header).
 2. Create the analytics projects, put the keys in the host's build variables, and check that the
-   events arrive (the plan's 27 and four more, all declared in `src/contracts/events.ts`; the
+   events arrive (the plan's 27 and five more, all declared in `src/contracts/events.ts`; the
    debug panel shows what is sent). In the PostHog project switch on "Discard client IP data".
 3. Host the remote config JSON (any static host) and set `VITE_REMOTE_CONFIG_URL`.
 4. `npm run typecheck && npm test && npm run test:e2e && npm run build && npm run size`.
