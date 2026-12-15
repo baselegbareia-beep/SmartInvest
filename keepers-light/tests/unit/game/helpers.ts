@@ -73,7 +73,8 @@ export function centre(layout: BoardLayout, cell: number): { x: number; y: numbe
 export type Heard =
   | { kind: 'step'; cell: number; batch: number }
   | { kind: 'undo'; removed: number[]; source: UndoSource }
-  | { kind: 'refused'; cell: number; reason: string | null };
+  | { kind: 'refused'; cell: number; reason: string | null }
+  | { kind: 'nudge'; cell: number };
 
 /** A sink that writes down everything it hears. */
 export function recorder(): { sink: StrokeSink; heard: Heard[] } {
@@ -87,6 +88,9 @@ export function recorder(): { sink: StrokeSink; heard: Heard[] } {
     },
     refused(cell: number, verdict: Verdict): void {
       heard.push({ kind: 'refused', cell, reason: verdict.reason });
+    },
+    nudged(cell: number): void {
+      heard.push({ kind: 'nudge', cell });
     },
   };
   return { sink, heard };

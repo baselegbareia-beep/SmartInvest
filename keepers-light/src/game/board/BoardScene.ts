@@ -10,7 +10,7 @@ import { AtlasCache } from './atlas';
 import { BoardLayer } from './BoardLayer';
 import { ghostRoute } from './ghost';
 import { carriedHint, hintLifetime, hintStays } from './hintLife';
-import { cueTime } from './juice';
+import { STRANDED_AFTER_MS, cueTime, nudgeAllowed, restartFigure, undoProgress, winPlan, winVoicing } from './juice';
 import type { BoardLayout } from './layout';
 import { cellCentreX, cellCentreY, computeLayout, sameScale } from './layout';
 import { Lighthouse } from './lighthouse';
@@ -31,6 +31,13 @@ import { StrokeController } from './stroke';
  * After every change to the line the scene asks the run which tiles are now cut off
  * (Line.stranded) and shows the difference: feedback after a move, never advice before one.
  *
+ * Every touch answers (H13): a tap that changes nothing still pulses the head, ticks and buzzes.
+ *
+ * The win plays out on the board's own clock from the last step (juice.ts winPlan, design
+ * Appendix C): the line holds, a comet runs it from the keeper, and at the resolution the chord
+ * sounds, the far lamp ignites and its beam sweeps the sky. `celebrated` follows on the wall
+ * clock, as long after the resolution as the board's celebration asks.
+ *
  * Per-frame work: update() advances the line's tip while it is moving and the ghost while it is
  * out, and otherwise does nothing. All drawing is sprites from textures painted when a board is
  * loaded; see BoardLayer.
@@ -49,16 +56,6 @@ export interface StageSize {
 
 /** After the player has touched the board the ghost stays away at least this long. */
 const GHOST_RETURN_MS = 1400;
-
-const SLOW_MS = 200;
-const SLOW_PACE = 0.15;
-const SHAKE_MS = 120;
-/** Camera shake, as a share of the stage size: about three CSS pixels on a phone. */
-const SHAKE_AMOUNT = 0.004;
-/** From `complete` to `celebrated`: the whole win beat. */
-const CELEBRATE_MS = 1000;
-/** The same, when there is no beat to wait for (minimal juice, reduced motion). */
-const CELEBRATE_QUIET_MS = 250;
 
 const GLIDE_OUT_MS = 260;
 const GLIDE_IN_MS = 340;
@@ -119,10 +116,17 @@ export class BoardScene extends Phaser.Scene {
   /** Sounds waiting for their moment, in order. `clock` is this scene's time for them, in milliseconds. */
   private cues: { at: number; play: () => void }[] = [];
   private clock = 0;
+  /** Sounds a moment after the one just played: a lantern's sigh, the rest of Restart's figure. Dropped by the next undo. */
+  private soon: Phaser.Time.TimerEvent[] = [];
 
-  private pace = 1;
-  private beat: Phaser.Time.TimerEvent | null = null;
-  private celebration: number | null = null;
+  /** The moments of the win still to come, on the scene's clock. */
+  private beats: Phaser.Time.TimerEvent[] = [];
+  /** The moments of the win still to come on the wall clock, which runs on while the scene sleeps: `celebrated`, and a quiet win's chord. */
+  private wall: number[] = [];
+  /** Night Watch boards won on this page: their chords alternate (winVoicing). */
+  private watchWins = 0;
+  /** When a tap that changed nothing was last answered (`now`), or null. */
+  private lastNudge: number | null = null;
 
   private lighthouse: Lighthouse | null = null;
   /** The night behind the canvas has been painted (kept here as well: the scene may be created after it). */
@@ -311,6 +315,7 @@ export class BoardScene extends Phaser.Scene {
         stepped: (effects, batch) => this.stepped(effects, batch),
         undone: (removed, source) => this.undone(removed, source),
         refused: (cell, verdict) => this.refused(cell, verdict),
+        nudged: () => this.nudged(),
       },
       this.now,
     );
@@ -333,15 +338,16 @@ export class BoardScene extends Phaser.Scene {
   }
 
   /**
-   * The lighthouse for a board that opens: a board looked back on burns at once; a board that comes
-   * after another dims the lamp to its own lanterns once the last win's beam is over; any other
-   * (the first board, a restored one) shows its lanterns at once.
+   * The lighthouse for a board that opens: a lit board burns at once, settled, whether it is looked
+   * back on or comes back on screen after its win (a tab left and opened again); a board that
+   * comes after another dims the lamp to its own lanterns once the last win's beam is over; any
+   * other (the first board, a restored one) shows its lanterns at once.
    */
   private lightFor(options: BoardOptions, entrance: BoardOptions['entrance']): void {
     const lighthouse = this.lighthouse;
     if (!lighthouse) return;
     const run = options.run;
-    if (options.review && run.complete) lighthouse.burn();
+    if (run.complete) lighthouse.burn();
     else if (entrance === 'next') lighthouse.newBoard(run.lit, run.lanterns);
     else lighthouse.jumpTo(run.lit, run.lanterns);
   }
@@ -357,7 +363,6 @@ export class BoardScene extends Phaser.Scene {
     if (!options || !atlases || !layout || !stage) throw new Error('A board layer needs a board, a stage and a created scene');
     const layer = new BoardLayer(this, atlases, { run: options.run, look: this.look, rare: options.rare, layout, stage, interactive: this.playable });
     layer.setDepth(DEPTH.board);
-    layer.setPace(this.pace);
     if (options.run.complete) layer.setAllLit(false);
     if (this.stranded.length) layer.setStranded(this.stranded, false);
     if (this.spotlight.length) layer.setSpotlight(this.spotlight);
@@ -446,8 +451,10 @@ export class BoardScene extends Phaser.Scene {
     const rareLit = effects.lanternOrdinal !== null && options.rare !== null && options.rare.cell === effects.cell;
     const progress = run.progress;
 
-    this.layer?.follow();
     const cutOff = this.noteStranded();
+    if (generation !== this.generation) return;
+    // A lantern lit into a dead end lights quietly: no ripple, no flare (H10).
+    this.layer?.follow(cutOff && effects.lanternOrdinal !== null ? effects.cell : -1);
     if (this.hint && !hintStays(this.hint, true, run.line.length)) this.clearHint();
     this.restGhost();
     if (this.spotlight.length) {
@@ -477,18 +484,22 @@ export class BoardScene extends Phaser.Scene {
     this.layer?.follow();
     // Taking tiles off can only give cut-off tiles back: the tile uncovered is next to the new head.
     this.noteStranded();
+    if (generation !== this.generation) return;
     // A step-back mark stays until the head is back on the marked tile; the layer shortens its dimmed tail with the line.
     if (this.hint && !hintStays(this.hint, false, run.line.length)) this.clearHint();
     this.restGhost();
     // Sounds still waiting belong to tiles that may just have been taken off again.
     this.cues.length = 0;
     this.lighthouse?.setLevel(run.lit, run.lanterns, true);
-    // The island covered before the undo: the run's progress counts the line as it is now.
+    this.dropSoon();
+    // The undo note falls from the step note of the last tile taken off: the island covered before the undo (H7).
     const spaces = run.board.landCount - 1;
-    const before = spaces <= 0 ? 1 : (run.line.length + removed.length - 1) / spaces;
-    guard(() => this.deps.sfx.undo(before));
+    const length = run.line.length + removed.length;
+    if (source === 'restart') this.playRestart(length, spaces);
+    else guard(() => this.deps.sfx.undo(undoProgress(length, spaces)));
     if (removed.some((pop) => pop.fogReturned.length > 0)) guard(() => this.deps.sfx.fogReturn());
-    guard(() => this.deps.haptics.step());
+    guard(() => this.deps.haptics.undo());
+    this.layer?.settleHead();
 
     this.emitter.emit('undo', { length: run.line.length, removed: removed.length, source });
     if (generation !== this.generation) return;
@@ -504,6 +515,23 @@ export class BoardScene extends Phaser.Scene {
     this.emitter.emit('refused', { reason, cell, must: verdict.must });
   }
 
+  /**
+   * A tap changed nothing (H13): the line is as it was, and the tap is answered. The head pulses
+   * (the cottage while the line has not left it), a tick sounds and a light buzz is felt, at most
+   * once per NUDGE_GAP_MS. On a board with a ghost the ghost sets out from the head at once, after
+   * every such tap: the press that began it sent the ghost away.
+   */
+  private nudged(): void {
+    const now = this.now();
+    if (nudgeAllowed(now, this.lastNudge)) {
+      this.lastNudge = now;
+      this.layer?.answerTap();
+      guard(() => this.deps.sfx.ui('tap'));
+      guard(() => this.deps.haptics.step());
+    }
+    if (this.options?.ghost && this.layer && !this.layer.ghostShowing) this.showGhost();
+  }
+
   private noteStuck(): void {
     const stuck = this.options?.run.stuck ?? false;
     if (stuck === this.wasStuck) return;
@@ -512,16 +540,20 @@ export class BoardScene extends Phaser.Scene {
   }
 
   /**
-   * Brings the cut-off tiles on show in line with the run, after any change to the line. Returns
-   * true when the change cut off tiles that could still be reached before it: the moment to be felt.
+   * Brings the cut-off tiles on show in line with the run, after any change to the line, and tells
+   * the view their number when it has changed (H21). Returns true when the change cut off tiles
+   * that could still be reached before it: the moment to be felt. A board that opened with tiles
+   * cut off, or one only looked back on, says nothing until its line changes.
    */
   private noteStranded(): boolean {
     const run = this.options?.run;
     const stranded = run && this.playable ? run.line.stranded() : [];
     const change = diffStranded(this.stranded, stranded);
     if (change.started.length === 0 && change.stopped.length === 0) return false;
+    const counted = stranded.length !== this.stranded.length;
     this.stranded = stranded;
     this.layer?.setStranded(stranded, true);
+    if (counted) this.emitter.emit('stranded', { count: stranded.length });
     return change.started.length > 0;
   }
 
@@ -532,16 +564,23 @@ export class BoardScene extends Phaser.Scene {
    * it; `lanterns`: the board's lantern count, for the lantern's place in the scale and the lamp.
    * The lamp follows the board from its first step on (a new board's dimming that has not finished
    * is dropped), and a lantern fills it with its bell: in the order the steps are heard.
-   * `cutOff`: the step cut tiles off, which is told once, here,
-   * and not again while they stay cut off. Its double tap takes the place of the step's own tick:
-   * a device plays one vibration at a time, and a second request would only cut the first short.
+   * `cutOff`: the step cut tiles off, which is told once, here, and not again while they stay cut
+   * off. Its sigh and double tap take the place of the step's own tick: a device plays one
+   * vibration at a time, and a second request would only cut the first short. A lantern lit by
+   * that step does not ring as a success: it plays its muted note, and the sigh follows
+   * STRANDED_AFTER_MS later (H10).
    */
   private playStep(effects: StepEffects, progress: number, lit: number, lanterns: number, rareLit: boolean, cutOff: boolean): void {
     const { sfx, haptics } = this.deps;
     this.lighthouse?.setLevel(lit, lanterns, true);
+    const sigh = (): void => {
+      guard(() => sfx.stranded());
+      guard(() => haptics.stranded());
+    };
     if (effects.lanternOrdinal !== null) {
       const ordinal = effects.lanternOrdinal;
-      guard(() => (rareLit ? sfx.rareLantern() : sfx.lantern(ordinal, lanterns)));
+      if (cutOff) guard(() => sfx.lantern(ordinal, lanterns, { muted: true }));
+      else guard(() => (rareLit ? sfx.rareLantern() : sfx.lantern(ordinal, lanterns)));
       if (!cutOff) guard(() => haptics.lantern());
     } else {
       guard(() => {
@@ -552,10 +591,34 @@ export class BoardScene extends Phaser.Scene {
       if (!cutOff) guard(() => haptics.step());
     }
     if (effects.fogLifted.length > 0) guard(() => sfx.fogLift());
-    if (cutOff) {
-      guard(() => sfx.stranded());
-      guard(() => haptics.stranded());
+    if (cutOff && effects.lanternOrdinal !== null) this.later(STRANDED_AFTER_MS, sigh);
+    else if (cutOff) sigh();
+  }
+
+  /**
+   * Restart's figure (H12): an undo note for each of the last few tiles taken off, falling. The
+   * first plays now; the rest are only scheduled, so Restart is not slowed by them.
+   */
+  private playRestart(length: number, spaces: number): void {
+    for (const note of restartFigure(length, spaces)) {
+      const play = (): void => guard(() => this.deps.sfx.undo(note.progress));
+      if (note.at <= 0) play();
+      else this.later(note.at, play);
     }
+  }
+
+  /** Plays a sound `ms` from now, unless the next undo comes first. */
+  private later(ms: number, play: () => void): void {
+    const timer = this.time.delayedCall(ms, () => {
+      this.soon = this.soon.filter((waiting) => waiting !== timer);
+      play();
+    });
+    this.soon.push(timer);
+  }
+
+  private dropSoon(): void {
+    for (const timer of this.soon) timer.remove();
+    this.soon = [];
   }
 
   /** Plays the feedback of a step: at once, or a moment later for the later tiles of a fast swipe (see cueTime). */
@@ -573,60 +636,83 @@ export class BoardScene extends Phaser.Scene {
 
   // --- The end of a board -------------------------------------------------------------------------------------
 
+  /**
+   * The board is won. The win plays out from here (winPlan, design Appendix C): the line holds,
+   * the comet runs it from the keeper, re-ringing each lantern softly, and at the resolution (R)
+   * the chord sounds with its vibration, the far lamp ignites and sweeps the sky, embers rise and
+   * the board breathes out. Tonight's puzzle rings every lantern together after it and its pools
+   * swell. With reduced motion or minimal juice the board is simply lit and the chord sounds now;
+   * tonight's lanterns still ring together 300 ms later. Nothing shakes and nothing slows.
+   */
   private finish(): void {
     const options = this.options;
     if (!options) return;
-    const generation = this.generation;
+    const run = options.run;
     this.playable = false;
     this.stroke?.cancel();
     this.layer?.setInteractive(false);
     // Whatever a fast last swipe still had to say is said now, so that the win has the last word.
     for (const cue of this.cues.splice(0)) cue.play();
-    guard(() => this.deps.sfx.win(options.run.stars()));
-    guard(() => this.deps.haptics.win(options.run.stars()));
 
+    const stars = run.stars();
+    const lanterns = run.lanterns;
+    const voicing = winVoicing(options.celebration, this.watchWins);
+    if (options.celebration === 'watch') this.watchWins++;
     const quiet = this.look.juice === 'minimal' || this.look.reduceMotion;
+    const plan = winPlan(run.line.length, options.celebration, quiet);
+    const resolve = (): void => {
+      guard(() => this.deps.sfx.win(stars, voicing));
+      guard(() => this.deps.haptics.win(stars));
+    };
+    const chord = (): void => guard(() => this.deps.sfx.chord(lanterns));
     if (quiet) {
       this.layer?.setAllLit(true);
+      resolve();
+      this.lighthouse?.settle();
+      // Tonight's island comes with `celebrated` (250 ms) and puts this scene to sleep before its chord (300 ms).
+      this.atWall(plan.chord, chord);
     } else {
-      // The beat: a breath of slow motion with sparks flying, then a small jolt and the warm wash.
-      this.setPace(SLOW_PACE);
-      this.layer?.burstAll();
-      this.beat = this.time.delayedCall(SLOW_MS, () => {
-        this.beat = null;
-        this.setPace(1);
-        this.cameras.main.shake(SHAKE_MS, SHAKE_AMOUNT);
-        this.layer?.wash();
+      this.at(plan.hold, () => this.layer?.hold());
+      this.at(plan.sweep, () => this.layer?.sweep(plan.tileMs, (passed) => guard(() => this.deps.sfx.echo(passed, lanterns))));
+      this.at(plan.resolve, () => {
+        resolve();
+        this.lighthouse?.ignite();
+        this.layer?.resolve();
       });
+      this.at(plan.chord, chord);
+      this.at(plan.swell, () => this.layer?.swellPools());
     }
     // On the wall clock, not the scene's: the app is told even if the canvas has stopped drawing meanwhile.
-    this.celebration = window.setTimeout(
-      () => {
-        this.celebration = null;
-        if (generation === this.generation) this.emitter.emit('celebrated', undefined);
-      },
-      quiet ? CELEBRATE_QUIET_MS : CELEBRATE_MS,
-    );
+    this.atWall(plan.celebrated, () => this.emitter.emit('celebrated', undefined));
 
     this.emitter.emit('complete', undefined);
   }
 
-  private setPace(pace: number): void {
-    this.pace = pace;
-    this.tweens.timeScale = pace;
-    this.layer?.setPace(pace);
+  /** Runs a moment of the win `ms` after the last step, on the scene's clock: at once for 0, never for null. */
+  private at(ms: number | null, run: () => void): void {
+    if (ms === null) return;
+    if (ms <= 0) run();
+    else this.beats.push(this.time.delayedCall(ms, run));
   }
 
-  /** Stops a win beat that is still playing and the `celebrated` that would follow it. */
+  /** Runs a moment of the win `ms` after the last step on the wall clock, only for the board that was won: never for null. */
+  private atWall(ms: number | null, run: () => void): void {
+    if (ms === null) return;
+    const generation = this.generation;
+    const timer = window.setTimeout(() => {
+      this.wall = this.wall.filter((other) => other !== timer);
+      if (generation === this.generation) run();
+    }, ms);
+    this.wall.push(timer);
+  }
+
+  /** Stops the moments of a win still to come, on either clock (the `celebrated` that would follow it too), and sounds still waiting. */
   private endBeat(): void {
-    if (this.celebration !== null) {
-      window.clearTimeout(this.celebration);
-      this.celebration = null;
-    }
-    this.beat?.remove();
-    this.beat = null;
-    if (this.pace !== 1) this.setPace(1);
-    this.cameras.main.resetFX();
+    for (const timer of this.wall) window.clearTimeout(timer);
+    this.wall = [];
+    for (const beat of this.beats) beat.remove();
+    this.beats = [];
+    this.dropSoon();
   }
 
   // --- Hints, the ghost, letting go ------------------------------------------------------------------------------
@@ -702,10 +788,7 @@ export class BoardScene extends Phaser.Scene {
     this.playable = false;
     this.lighthouse?.destroy();
     this.lighthouse = null;
-    if (this.celebration !== null) window.clearTimeout(this.celebration);
-    this.celebration = null;
-    this.beat?.remove();
-    this.beat = null;
+    this.endBeat();
     this.hintTimer?.remove();
     this.hintTimer = null;
     this.cues.length = 0;

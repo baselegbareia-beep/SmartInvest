@@ -21,12 +21,15 @@ import { pickCell, swipeCells } from './layout';
  *    nothing: a diagonal is never guessed.
  *  - At the press only one thing happens at once: a press on a free tile next to the head steps
  *    onto it. A press further away waits until the pointer enters another tile, because lifting
- *    without moving is a tap, and a tap anywhere else must do nothing.
+ *    without moving is a tap, and a tap anywhere else must change nothing.
  *  - A press on the tile before the head also waits. Lifted there, it is a tap: one undo, counted
  *    as a tap. Moved onto the head, it was a thumb finding the line and nothing is undone (a
  *    clean line is not lost to a near miss). Moved anywhere else on land, it is the start of a
  *    drag back, and the undo is made then.
  *  - A tap on an earlier tile of the line rewinds to it.
+ *  - A tap that changes nothing (on the head, a tile away from it, the sea, off the board) is
+ *    still answered: the sink hears `nudged`. Never after a press that stepped or was refused (those
+ *    answer for themselves), an undo or a rewind, or a drag that came back to the tile it began on.
  *
  * Refusals worth telling the player about (mirror, bridge, fog) are reported once per target tile
  * until the line next changes or the stroke ends, never on every pointer move.
@@ -51,6 +54,8 @@ export interface StrokeSink {
   undone(removed: PopEffects[], source: UndoSource): void;
   /** A step onto `cell` was refused for a reason the player should hear about. */
   refused(cell: number, verdict: Verdict): void;
+  /** A tap changed nothing: it was on `cell` (-1 off the board). The line is as it was. */
+  nudged(cell: number): void;
 }
 
 const TOLD: ReadonlySet<Refusal> = new Set<Refusal>(['mirror', 'bridge_exit', 'bridge_side', 'fog']);
@@ -72,6 +77,8 @@ export class StrokeController {
   private left = false;
   /** The press landed on the tile before the head and has not been resolved yet. */
   private backPending = false;
+  /** The press stepped, or was refused and told: it has had its answer, and its release needs none. */
+  private answered = false;
   private lastX = 0;
   private lastY = 0;
   private readonly told = new Set<number>();
@@ -102,6 +109,7 @@ export class StrokeController {
     this.active = true;
     this.left = false;
     this.backPending = false;
+    this.answered = false;
     this.told.clear();
     this.batch = 0;
     this.moved = false;
@@ -117,7 +125,7 @@ export class StrokeController {
       this.backPending = true;
       return;
     }
-    if (!line.visited[cell] && board.dirBetween(line.head, cell) !== -1) this.tryStep(cell);
+    if (!line.visited[cell] && board.dirBetween(line.head, cell) !== -1) this.answered = this.tryStep(cell) || this.told.has(cell);
   }
 
   move(layout: BoardLayout, x: number, y: number): void {
@@ -149,7 +157,11 @@ export class StrokeController {
     if (this.left) return;
     const line = this.run.line;
     const index = this.downCell < 0 ? -1 : line.path.indexOf(this.downCell);
-    if (index < 0 || index >= line.length - 1) return;
+    if (index < 0 || index >= line.length - 1) {
+      // Off the line or on its head: nothing to undo or rewind.
+      if (!this.answered) this.sink.nudged(this.downCell);
+      return;
+    }
     if (index === line.length - 2) {
       const popped = this.run.undo('tap', this.now());
       if (popped) this.removed.push(popped);

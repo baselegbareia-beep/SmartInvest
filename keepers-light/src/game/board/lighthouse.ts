@@ -4,8 +4,9 @@ import { PALETTE } from '../palette';
 import { addPaintedCanvas } from '../shared/texture';
 import type { SkyFrame } from './backdrop';
 import { glintSpots, skyFrame, starsFor, twinkleStars } from './backdrop';
-import type { LightStage } from './lamp';
+import type { LightPlan, LightStage, WinLight } from './lamp';
 import {
+  BEAM_UNTIL,
   BREATH,
   BREATH_MS,
   DIM_MS,
@@ -16,6 +17,9 @@ import {
   LAMP_UP_MS,
   LIGHT_FRAME,
   LampState,
+  QUIET_BEAM_UNTIL,
+  QUIET_FADE_MS,
+  beamRotation,
   glintTiming,
   haloScale,
   lampLook,
@@ -29,7 +33,9 @@ import {
   paintLampRoom,
   paintPath,
   paintTwinkle,
+  restingBeam,
   twinkleTiming,
+  winLight,
 } from './lamp';
 
 /**
@@ -45,10 +51,14 @@ import {
  * The lighthouse burns in its own amber ramp whatever the player's lamp glass, and every colour is
  * painted into its textures (the 2D renderer does not tint). The six textures are painted once per
  * tower height and pixel ratio: the sheet (halo, lamp room, the lamp room hot, the high-contrast
- * outline), the beam, the horizon haze, the light path on the sea, the twinkle and the glint.
+ * outline), the twinkle and the glint with the stage; the win's three (the beam, the horizon haze,
+ * the light path on the sea) once the night is shown, which is after the first board has taken
+ * input, so that they never delay it.
  *
- * The win's ignition, sweep and settle (H14) build on `parts`: every sprite is made here, placed
- * and at rest (beams, haze and path hidden), and `beamUntil` tells a new board's dimming to wait.
+ * At a win the lamp ignites, its beam sweeps the sky once, the horizon warms and a path of light
+ * rolls down the sea (ignite, H14), or, with reduced motion or minimal juice, all of it simply
+ * comes up and the beam rests toward the island for a moment (settle). Then the lamp burns on with
+ * the haze and the path at rest, until the next board's dimming, which waits for the beam.
  *
  * Over the night's brightest stars seven twinkles breathe and three glints drift on the moon path,
  * with WebGL and motion on only, and only once the night is painted under them.
@@ -65,6 +75,8 @@ const KEYS = {
 
 /** Every texture the light paints; none other. */
 const LIGHT_TEXTURES: readonly string[] = Object.values(KEYS);
+/** The win's textures, painted once the night is shown. */
+const WIN_TEXTURES: readonly string[] = [KEYS.beam, KEYS.haze, KEYS.path];
 
 /** Sizes of the stretched textures, pixels: the beam, the haze and the path are always shown scaled. */
 const BEAM_W = 256;
@@ -97,21 +109,27 @@ export interface LightLook {
   motion: boolean;
 }
 
-/** The sprites of the light, for the win (H14). Null until the stage has a size. */
+/** The sprites of the light. Null until the stage has a size. */
 export interface LightParts {
   /** The lamp room's glass, `#ffd58f` (in high contrast `#fff4de`, with `ring` over it). */
   lamp: Image;
-  /** The same in `#fff4de`, at alpha 0: the ignition's flash. */
+  /** The same in `#fff4de`, at alpha 0 but for the ignition's flash. */
   hot: Image;
   /** The high-contrast outline of the lamp room; hidden otherwise. */
   ring: Image;
   /** The halo round the lamp (ADD). Its scale is set from haloRadius; `haloScale` gives it for a share. */
   halo: Image;
-  /** Front and back beam, anchored at the lamp (origin 0, 0.5), hidden. */
+  /** The win's light: made once the night is shown, or at the first win if that comes first; null before. */
+  win: WinParts | null;
+}
+
+/** The sprites of the win's light (H14), under the lamp. */
+export interface WinParts {
+  /** Front and back beam, anchored at the lamp (origin 0, 0.5): hidden but while a win's beam sweeps or rests. */
   beams: [Image, Image];
-  /** The horizon's warm haze (ADD), hidden. */
+  /** The horizon's warm haze (ADD): shown only while the lamp burns (never in high contrast). */
   haze: Image;
-  /** The light path from under the lamp down the sea (ADD, origin 0.5, 0), hidden. */
+  /** The light path from under the lamp down the sea (ADD, origin 0.5, 0): shown only while the lamp burns. */
   path: Image;
 }
 
@@ -131,9 +149,13 @@ export class Lighthouse {
   private skyTweens: Tween[] = [];
   private tweens: Tween[] = [];
   private dimTimer: Phaser.Time.TimerEvent | null = null;
-  /** The lamp is burning for a lit board looked back on: haze and path at rest, the halo breathing. */
+  /** The lamp is burning for a lit board: haze and path at rest, the halo breathing. */
   private burning = false;
   private nightShown = false;
+  /** The win's sprites and textures are wanted: the night has been shown, or a board was won. */
+  private winWanted = false;
+  /** Where the sprites stand on the stage as it is. */
+  private plan: LightPlan | null = null;
   /** Scene time at which the previous win's beam has finished; a new board's dimming waits for it. */
   private beamEnds = 0;
 
@@ -143,7 +165,7 @@ export class Lighthouse {
     this.depthLight = depths.light;
   }
 
-  /** The sprites of the light, for the win's ignition, sweep and settle (H14). */
+  /** The sprites of the light. */
   get parts(): LightParts | null {
     return this.parts_;
   }
@@ -159,11 +181,6 @@ export class Lighthouse {
     return stage && frame ? haloScale(frame.tower.height, stage.dpr, share) : 1;
   }
 
-  /** The previous win's beam is in the sky until scene time `ms`: a new board's lamp dims after it. */
-  beamUntil(ms: number): void {
-    this.beamEnds = ms;
-  }
-
   /** The stage has this size now (device px), or none. Textures are painted again only for a new tower height or pixel ratio. */
   setStage(stage: LightStage | null): void {
     this.stage = stage;
@@ -177,9 +194,17 @@ export class Lighthouse {
     if (changed) this.build();
   }
 
-  /** The night behind is painted (or not yet): the twinkles show over its stars only once it is. */
+  /**
+   * The night behind is painted (or not yet): the twinkles show over its stars only once it is.
+   * The first board is on the stage by then and takes input: the win's light is made now.
+   */
   setNightShown(shown: boolean): void {
     this.nightShown = shown;
+    if (shown && !this.winWanted) {
+      this.winWanted = true;
+      this.build();
+      return;
+    }
     for (const sprite of [...this.twinkles, ...this.glints]) sprite.setVisible(shown);
   }
 
@@ -230,6 +255,65 @@ export class Lighthouse {
     this.show(1, 0, false);
   }
 
+  /**
+   * The win's resolution (R, H14): the lamp ignites, white and cooling; the halo comes to its
+   * full size; the beam sweeps the sky once from right to left, the halo flaring as it faces the
+   * player; the horizon warms and the light path rolls down the sea. All of it runs on one clock
+   * (winLight, lamp.ts) and settles where a burning lamp keeps it; the halo breathes once the
+   * beam is over (motion on).
+   */
+  ignite(): void {
+    this.lightUp(BEAM_UNTIL);
+    const parts = this.parts_;
+    if (!parts) return;
+    const hc = this.look.highContrast;
+    const look = lampLook(1, hc, true);
+    const full = this.haloScale(1);
+    const from = { scale: parts.halo.scale, alpha: parts.halo.alpha };
+    parts.lamp.setAlpha(look.lamp);
+    const clock = { t: 0 };
+    const frame = (): void => {
+      const now = winLight(clock.t, hc);
+      parts.hot.setAlpha(now.hot);
+      parts.halo.setAlpha(from.alpha + (look.halo - from.alpha) * now.grown).setScale((from.scale + (full - from.scale) * now.grown) * now.flare);
+      if (parts.win) this.placeWin(parts.win, now);
+    };
+    frame();
+    this.tween({
+      targets: clock,
+      t: BEAM_UNTIL,
+      duration: BEAM_UNTIL,
+      ease: 'Linear',
+      onUpdate: frame,
+      onComplete: () => {
+        frame();
+        this.breathe(full, look.halo, 0);
+      },
+    });
+  }
+
+  /**
+   * The win with reduced motion or minimal juice: the lamp, the haze and the path come to the
+   * lit look over QUIET_FADE_MS, and the beam rests toward the island for a moment, fading in and
+   * out (restingBeam). Nothing sweeps and nothing flashes.
+   */
+  settle(): void {
+    this.lightUp(QUIET_BEAM_UNTIL);
+    this.show(1, QUIET_FADE_MS, false);
+    const win = this.parts_?.win;
+    const plan = this.plan;
+    if (!win || !plan) return;
+    const front = win.beams[0];
+    front.setScale(-plan.beam.w / BEAM_W, plan.beam.h / BEAM_H).setRotation(beamRotation(-1));
+    const clock = { t: 0 };
+    const rest = (): void => {
+      const alpha = restingBeam(clock.t, this.look.highContrast);
+      front.setAlpha(alpha).setVisible(alpha > 0);
+    };
+    rest();
+    this.tween({ targets: clock, t: QUIET_BEAM_UNTIL, duration: QUIET_BEAM_UNTIL, ease: 'Linear', onUpdate: rest, onComplete: rest });
+  }
+
   destroy(): void {
     this.stopDimming();
     this.clearSprites();
@@ -237,6 +321,32 @@ export class Lighthouse {
       if (this.scene.textures.exists(key)) this.scene.textures.remove(key);
     }
     this.painted = '';
+  }
+
+  /** The lamp is lit by a win: full and burning from now, the next board's dimming waits `until` ms, and the win's sprites exist. */
+  private lightUp(until: number): void {
+    if (!this.winWanted) {
+      this.winWanted = true;
+      this.build();
+    }
+    this.stopDimming();
+    this.state.jump(1);
+    this.burning = true;
+    this.beamEnds = this.scene.time.now + until;
+    this.stopTweens();
+  }
+
+  /** The win's sprites as winLight has them at one moment. */
+  private placeWin(win: WinParts, at: WinLight): void {
+    const plan = this.plan;
+    if (!plan) return;
+    const sx = plan.beam.w / BEAM_W;
+    const sy = plan.beam.h / BEAM_H;
+    const [front, back] = win.beams;
+    front.setScale(sx * at.turn, sy).setRotation(beamRotation(at.turn)).setAlpha(at.front).setVisible(at.front > 0);
+    back.setScale(-sx * at.turn, sy).setRotation(beamRotation(-at.turn)).setAlpha(at.back).setVisible(at.back > 0);
+    win.haze.setAlpha(at.haze).setVisible(at.haze > 0);
+    win.path.setScale(plan.path.w / PATH_W, (plan.path.h / PATH_H) * at.reach).setAlpha(at.path).setVisible(at.path > 0 && at.reach > 0);
   }
 
   // --- Building -----------------------------------------------------------------------------------
@@ -254,20 +364,26 @@ export class Lighthouse {
       return sprite.setDepth(this.depthLight);
     };
     const plan = lightPlan(frame, stage);
-    const { lamp: at, beam } = plan;
+    this.plan = plan;
+    const { lamp: at, room, beam } = plan;
     const hc = this.look.highContrast;
     const add = Phaser.BlendModes.ADD;
     // Made back to front: the light on the sea and the sky, the beams, then the lamp in its halo.
-    const beamOf = (): Image =>
-      image(KEYS.beam).setOrigin(0, 0.5).setPosition(beam.x, beam.y).setDisplaySize(beam.w, beam.h).setRotation(beam.tilt).setBlendMode(add).setAlpha(0).setVisible(false);
-    const beams: [Image, Image] = [beamOf(), beamOf()];
-    const haze = image(KEYS.haze).setOrigin(0.5, 0.62).setPosition(plan.haze.x, plan.haze.y).setDisplaySize(plan.haze.w, plan.haze.h).setBlendMode(add).setAlpha(0).setVisible(false);
-    const path = image(KEYS.path).setOrigin(0.5, 0).setPosition(plan.path.x, plan.path.y).setDisplaySize(plan.path.w, plan.path.h).setBlendMode(add).setAlpha(0).setVisible(false);
+    let win: WinParts | null = null;
+    if (this.winWanted) {
+      const beamOf = (): Image =>
+        image(KEYS.beam).setOrigin(0, 0.5).setPosition(beam.x, beam.y).setDisplaySize(beam.w, beam.h).setRotation(beam.tilt).setBlendMode(add).setAlpha(0).setVisible(false);
+      win = {
+        beams: [beamOf(), beamOf()],
+        haze: image(KEYS.haze).setOrigin(0.5, 0.62).setPosition(plan.haze.x, plan.haze.y).setDisplaySize(plan.haze.w, plan.haze.h).setBlendMode(add).setAlpha(0).setVisible(false),
+        path: image(KEYS.path).setOrigin(0.5, 0).setPosition(plan.path.x, plan.path.y).setDisplaySize(plan.path.w, plan.path.h).setBlendMode(add).setAlpha(0).setVisible(false),
+      };
+    }
     const halo = image(KEYS.sheet, LIGHT_FRAME.halo).setPosition(at.x, at.y).setBlendMode(add);
-    const lamp = image(KEYS.sheet, hc ? LIGHT_FRAME.hot : LIGHT_FRAME.lamp).setPosition(at.x, at.y);
-    const hot = image(KEYS.sheet, LIGHT_FRAME.hot).setPosition(at.x, at.y).setAlpha(0);
-    const ring = image(KEYS.sheet, LIGHT_FRAME.ring).setPosition(at.x, at.y).setVisible(hc);
-    this.parts_ = { lamp, hot, ring, halo, beams, haze, path };
+    const lamp = image(KEYS.sheet, hc ? LIGHT_FRAME.hot : LIGHT_FRAME.lamp).setPosition(room.x, room.y);
+    const hot = image(KEYS.sheet, LIGHT_FRAME.hot).setPosition(room.x, room.y).setAlpha(0);
+    const ring = image(KEYS.sheet, LIGHT_FRAME.ring).setPosition(room.x, room.y).setVisible(hc);
+    this.parts_ = { lamp, hot, ring, halo, win };
     const now = this.scene.time.now;
     this.show(this.state.at(now), 0, false);
     // A resize in the middle of a dimming: the rest of it plays on the new sprites (one still waiting has its timer).
@@ -297,16 +413,22 @@ export class Lighthouse {
     });
   }
 
-  /** The six textures, painted for this tower height and pixel ratio unless they already are. */
+  /**
+   * The textures, painted for this tower height and pixel ratio unless they already are: the
+   * sheet, the twinkle and the glint always, the win's three once they are wanted.
+   */
   private paint(frame: SkyFrame, dpr: number): void {
     const key = `${frame.tower.height}:${dpr}`;
     const textures = this.scene.textures;
-    if (key === this.painted && LIGHT_TEXTURES.every((name) => textures.exists(name))) return;
-    for (const name of LIGHT_TEXTURES) {
-      if (textures.exists(name)) textures.remove(name);
+    if (key !== this.painted) {
+      for (const name of LIGHT_TEXTURES) {
+        if (textures.exists(name)) textures.remove(name);
+      }
+      this.painted = key;
     }
+    const wanted = (name: string): boolean => !textures.exists(name) && (this.winWanted || !WIN_TEXTURES.includes(name));
     const room = lampRoomSize(frame.tower.height, dpr);
-    const sheet = canvasOf(HALO_PX + 3 * (room.w + 2) + 2, Math.max(HALO_PX, room.h));
+    const sheet = wanted(KEYS.sheet) ? canvasOf(HALO_PX + 3 * (room.w + 2) + 2, Math.max(HALO_PX, room.h)) : null;
     if (sheet) {
       paintHalo(sheet.ctx, 0, 0, HALO_PX, PALETTE.amber);
       const x = (i: number): number => HALO_PX + 2 + i * (room.w + 2);
@@ -320,6 +442,7 @@ export class Lighthouse {
       texture?.add(LIGHT_FRAME.ring, 0, x(2), 0, room.w, room.h);
     }
     const one = (name: string, width: number, height: number, draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void): void => {
+      if (!wanted(name)) return;
       const made = canvasOf(width, height);
       if (!made) return;
       draw(made.ctx, made.canvas.width, made.canvas.height);
@@ -330,38 +453,64 @@ export class Lighthouse {
     one(KEYS.path, PATH_W, PATH_H, (ctx, w, h) => paintPath(ctx, w, h, PALETTE.amber));
     one(KEYS.twinkle, Math.round(TWINKLE_CSS * dpr), Math.round(TWINKLE_CSS * dpr), (ctx, w) => paintTwinkle(ctx, w, PALETTE.moon));
     one(KEYS.glint, Math.round(GLINT_CSS.w * dpr), Math.round(GLINT_CSS.h * dpr), (ctx, w, h) => paintGlint(ctx, w, h, PALETTE.moon));
-    this.painted = key;
   }
 
   // --- Showing a level ------------------------------------------------------------------------------
 
-  /** Brings every sprite to the lamp at `share`: at once (ms 0) or over `ms`, with the halo's pulse when it fills. */
+  /**
+   * Brings every sprite to the lamp at `share`: at once (ms 0) or over `ms`, with the halo's pulse
+   * when it fills. A win's beam still in the sky is put away; the haze and the path fade out
+   * before they hide.
+   */
   private show(share: number, ms: number, pulse: boolean): void {
     const parts = this.parts_;
     if (!parts) return;
     this.stopTweens();
     const look = lampLook(share, this.look.highContrast, this.burning);
     const scale = this.haloScale(share);
-    parts.haze.setVisible(look.hazeShown);
-    parts.path.setVisible(look.pathShown);
+    const win = parts.win;
+    parts.hot.setAlpha(0);
+    if (win) this.rest(win);
     if (ms === 0) {
       parts.lamp.setAlpha(look.lamp);
       parts.halo.setAlpha(look.halo).setScale(scale);
-      parts.haze.setAlpha(look.haze);
-      parts.path.setAlpha(look.path);
+      win?.haze.setAlpha(look.haze).setVisible(look.hazeShown);
+      win?.path.setAlpha(look.path).setVisible(look.pathShown);
     } else {
       const ease = 'Sine.easeOut';
       this.tween({ targets: parts.lamp, alpha: look.lamp, duration: ms, ease });
       this.tween({ targets: parts.halo, alpha: look.halo, duration: ms, ease });
       if (pulse) parts.halo.setScale(scale * HALO_PULSE);
       this.tween({ targets: parts.halo, scale, duration: pulse ? HALO_PULSE_MS : ms, ease });
-      this.tween({ targets: parts.haze, alpha: look.haze, duration: ms, ease });
-      this.tween({ targets: parts.path, alpha: look.path, duration: ms, ease });
+      if (win) {
+        this.fade(win.haze, look.haze, look.hazeShown, ms);
+        this.fade(win.path, look.path, look.pathShown, ms);
+      }
     }
-    if (this.burning && this.look.motion && !this.look.reduceMotion) {
-      // The lamp of a lit board breathes, very slightly.
-      this.tween({ targets: parts.halo, scale: scale * BREATH, alpha: Math.min(1, look.halo * 1.08), duration: BREATH_MS, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
-    }
+    if (this.burning) this.breathe(scale, look.halo, ms);
+  }
+
+  /** The halo of a burning lamp breathes, very slightly, from `delay` ms on (motion on only). */
+  private breathe(scale: number, alpha: number, delay: number): void {
+    const halo = this.parts_?.halo;
+    if (!halo || !this.look.motion || this.look.reduceMotion) return;
+    this.tween({ targets: halo, scale: scale * BREATH, alpha: Math.min(1, alpha * 1.08), delay, duration: BREATH_MS, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+  }
+
+  /** The beams put away and the path at its full length: the win's light as it is between wins. */
+  private rest(win: WinParts): void {
+    for (const beam of win.beams) beam.setVisible(false).setAlpha(0);
+    const plan = this.plan;
+    if (plan) win.path.setScale(plan.path.w / PATH_W, plan.path.h / PATH_H);
+  }
+
+  /** Fades the haze or the path to `alpha` over `ms`: shown first when it is to show, hidden once faded out when not. */
+  private fade(sprite: Image, alpha: number, shown: boolean, ms: number): void {
+    if (shown) sprite.setVisible(true);
+    else if (!sprite.visible) return;
+    const config: Phaser.Types.Tweens.TweenBuilderConfig = { targets: sprite, alpha, duration: ms, ease: 'Sine.easeOut' };
+    if (!shown) config.onComplete = () => sprite.setVisible(false);
+    this.tween(config);
   }
 
   private tween(config: Phaser.Types.Tweens.TweenBuilderConfig): void {
@@ -384,7 +533,8 @@ export class Lighthouse {
     this.skyTweens = [];
     const parts = this.parts_;
     if (parts) {
-      for (const sprite of [parts.lamp, parts.hot, parts.ring, parts.halo, ...parts.beams, parts.haze, parts.path]) sprite.destroy();
+      for (const sprite of [parts.lamp, parts.hot, parts.ring, parts.halo]) sprite.destroy();
+      if (parts.win) for (const sprite of [...parts.win.beams, parts.win.haze, parts.win.path]) sprite.destroy();
     }
     this.parts_ = null;
     for (const sprite of [...this.twinkles, ...this.glints]) sprite.destroy();

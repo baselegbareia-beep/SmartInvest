@@ -343,7 +343,7 @@ describe('tapping', () => {
     expect(r.heard).toEqual([{ kind: 'step', cell: 4, batch: 0 }]);
   });
 
-  it('does nothing for a tap on the head, further along its row, on a diagonal or off the board', () => {
+  it('changes nothing for a tap on the head, further along its row, on a diagonal or off the board, and answers each (H13)', () => {
     const r = rig(runOf(openLevel(), [0, 1]));
     r.tap(1);
     r.tap(3);
@@ -352,7 +352,14 @@ describe('tapping', () => {
     r.stroke.press(r.layout, -400, -400);
     r.stroke.release();
     expect(r.run.line.path).toEqual([0, 1]);
-    expect(r.heard).toEqual([]);
+    expect([r.run.moves, r.run.undos]).toEqual([1, 0]);
+    expect(r.heard).toEqual([
+      { kind: 'nudge', cell: 1 },
+      { kind: 'nudge', cell: 3 },
+      { kind: 'nudge', cell: 6 },
+      { kind: 'nudge', cell: 15 },
+      { kind: 'nudge', cell: -1 },
+    ]);
   });
 
   it('still reads a tap when the finger trembles inside the tile', () => {
@@ -371,6 +378,96 @@ describe('tapping', () => {
     r.glide(1);
     r.stroke.release();
     expect(r.run.line.path).toEqual([0, 1, 2, 3, 7]);
+    expect(r.heard).toEqual([]);
+  });
+});
+
+describe('a tap that changes nothing is answered (H13)', () => {
+  it('answers a tap on the sea, next to the head or away from it, and the line stays', () => {
+    // 3 x 3 without its bottom-right corner (cell 8).
+    const level = makeLevel({ w: 3, h: 3, land: [1, 1, 1, 1, 1, 1, 1, 1, 0], start: 0, solution: [0, 1, 2, 5, 4, 3, 6, 7] });
+    const near = rig(runOf(level, [0, 1, 2, 5]));
+    near.tap(8);
+    const far = rig(runOf(level, [0, 1]));
+    far.tap(8);
+    for (const r of [near, far]) expect(r.heard).toEqual([{ kind: 'nudge', cell: 8 }]);
+    expect(near.run.line.path).toEqual([0, 1, 2, 5]);
+    expect(far.run.line.path).toEqual([0, 1]);
+  });
+
+  it('answers a tap on the cottage while the line has not left it', () => {
+    const r = rig(runOf(openLevel()));
+    r.tap(0);
+    expect(r.run.line.path).toEqual([0]);
+    expect(r.heard).toEqual([{ kind: 'nudge', cell: 0 }]);
+  });
+
+  it('still rewinds the whole line for a tap on the cottage mid-line, and says nothing more', () => {
+    const r = rig(runOf(openLevel(), [0, 1, 2]));
+    r.tap(0);
+    expect(r.run.line.path).toEqual([0]);
+    expect(r.heard).toEqual([{ kind: 'undo', removed: [2, 1], source: 'tap' }]);
+  });
+
+  it('never follows a press that stepped: the step is its answer', () => {
+    const r = rig(runOf(openLevel()));
+    r.tap(1);
+    r.tap(2);
+    expect(r.heard).toEqual([
+      { kind: 'step', cell: 1, batch: 0 },
+      { kind: 'step', cell: 2, batch: 0 },
+    ]);
+  });
+
+  it("never follows a press the rules refused: at a mirror's side, a bridge's side or exit, or fog", () => {
+    const mirror = rig(runOf(mirrorLevel(), [0, 3, 4]));
+    mirror.tap(5);
+    expect(mirror.heard).toEqual([{ kind: 'refused', cell: 5, reason: 'mirror' }]);
+    const side = rig(runOf(bridgeLevel(), [2, 1]));
+    side.tap(4);
+    expect(side.heard).toEqual([{ kind: 'refused', cell: 4, reason: 'bridge_side' }]);
+    const exit = rig(runOf(bridgeLevel(), [2, 1, 0, 3, 4]));
+    exit.tap(7);
+    expect(exit.heard).toEqual([{ kind: 'refused', cell: 7, reason: 'bridge_exit' }]);
+    const fog = rig(runOf(fogLevel()));
+    fog.tap(3);
+    expect(fog.heard).toEqual([{ kind: 'refused', cell: 3, reason: 'fog' }]);
+  });
+
+  it('never follows an undo or a rewind', () => {
+    const r = rig(runOf(openLevel(), [0, 1, 2, 3, 7]));
+    r.tap(3);
+    r.tap(1);
+    expect(r.run.line.path).toEqual([0, 1]);
+    expect(r.heard).toEqual([
+      { kind: 'undo', removed: [7], source: 'tap' },
+      { kind: 'undo', removed: [3, 2], source: 'tap' },
+    ]);
+  });
+
+  it('never follows a drag that came back to the tile it began on', () => {
+    // From a tile away from the head, over a tile that is not in line with it, and back.
+    const away = rig(runOf(openLevel(), [0, 1]));
+    away.press(6);
+    away.glide(7, 6);
+    away.stroke.release();
+    // From the head, straight up off the board, and back onto the head.
+    const head = rig(runOf(openLevel(), [0, 1]));
+    head.press(1);
+    head.stroke.move(head.layout, 150, -400);
+    head.glide(1);
+    head.stroke.release();
+    for (const r of [away, head]) {
+      expect(r.run.line.path).toEqual([0, 1]);
+      expect(r.heard).toEqual([]);
+    }
+  });
+
+  it('never follows a stroke that was cancelled', () => {
+    const r = rig(runOf(openLevel(), [0, 1]));
+    r.press(6);
+    r.stroke.cancel();
+    r.stroke.release();
     expect(r.heard).toEqual([]);
   });
 });
@@ -552,6 +649,9 @@ describe('the end of the board', () => {
         },
         refused() {
           throw new Error('nothing should be refused');
+        },
+        nudged() {
+          throw new Error('nothing should be answered as a stray tap');
         },
       },
       slowClock(),

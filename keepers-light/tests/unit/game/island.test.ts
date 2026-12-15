@@ -463,7 +463,7 @@ describe('the board above the island picture (H3)', () => {
     expect(warm).toMatch(/if \(this\.allLit\) return this\.look\.highContrast \? 0\.1 : 0\.06;\s*return this\.look\.highContrast \? 0\.08 : 0\.05;/);
   });
 
-  it('stacks the board back to front: the island, cut-off tiles, the warm wash, hint outlines, pools and the line glow, the rim under the line, the line, the standing marks over it, fog, the head, then the ghost', () => {
+  it("stacks the board back to front: the island, cut-off tiles, the warm wash, hint outlines, pools and the line glow, the rim under the line, the line, the standing marks over it, fog, the head, then a lantern's flare and the ghost", () => {
     const build = codeOf(bodyOf(layer, /\n  constructor\(scene: Phaser\.Scene, atlases: AtlasCache, config: LayerConfig\) \{/));
     const order = [
       'paintIsland(baseCtx',
@@ -483,6 +483,7 @@ describe('the board above the island picture (H3)', () => {
       'FRAME.head)',
       'FRAME.chevron)',
       'this.root.add(this.topBox);',
+      'FRAME.preview)',
       'FRAME.trail)',
       'FRAME.ghost)',
     ];
@@ -491,13 +492,18 @@ describe('the board above the island picture (H3)', () => {
     for (let i = 1; i < at.length; i++) expect(at[i], `${order[i - 1]} before ${order[i]}`).toBeGreaterThan(at[i - 1]!);
   });
 
-  it('adds no additive sprite while the line is drawn: a pool for each lantern and the line glow, as before', () => {
+  it('adds light only where there is light: a pool for each lantern, the line glow and two flares that show only as a lantern lights', () => {
     const code = codeOf(layer);
     const build = codeOf(bodyOf(layer, /\n  constructor\(scene: Phaser\.Scene, atlases: AtlasCache, config: LayerConfig\) \{/));
-    expect(code.match(/Phaser\.BlendModes\.ADD/g)).toHaveLength(4);
-    expect(build.match(/Phaser\.BlendModes\.ADD/g)).toHaveLength(2);
+    expect(code.match(/Phaser\.BlendModes\.ADD/g)).toHaveLength(6);
+    expect(build.match(/Phaser\.BlendModes\.ADD/g)).toHaveLength(3);
     expect(build).toMatch(/lanterns\.forEach\(\(cell, li\) => \{\s*lightTexture\.add\([^;]*;\s*const glow = [^;]*;\s*this\.root\.add\(glow\.setVisible\(false\)\.setBlendMode\(Phaser\.BlendModes\.ADD\)\);/);
-    // The other two: the win's embers, and the ghost's preview glows, made only as the ghost passes a lantern.
+    // The flares are made hidden, as sprite() makes every sprite, and hide again once spread (H8).
+    expect(build).toMatch(/for \(let i = 0; i < 2; i\+\+\) this\.flares\.push\(this\.sprite\(this\.topBox, FRAME\.preview\)\.setBlendMode\(Phaser\.BlendModes\.ADD\)\);/);
+    expect(codeOf(bodyOf(layer, /\n  private sprite\(parent: Container, frame: string\): Image \{/))).toMatch(/\.setVisible\(false\);/);
+    // The win's comet, made hidden the first time a board is won (H14).
+    expect(codeOf(bodyOf(layer, /\n  private cometSprites\(\): Image\[\] \{/))).toMatch(/\.setBlendMode\(Phaser\.BlendModes\.ADD\)\.setVisible\(false\);/);
+    // The other two: the embers, and the ghost's preview glows, made only as the ghost passes a lantern.
     expect(code).toMatch(/blendMode: Phaser\.BlendModes\.ADD,/);
     expect(code.match(/this\.addPreview\(/g)).toHaveLength(1);
     expect(codeOf(bodyOf(layer, /\n  private showPreviews\(route: number\[\], stepped: boolean\): void \{/))).toMatch(/this\.addPreview\(cell\)/);

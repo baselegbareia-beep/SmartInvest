@@ -1,10 +1,12 @@
 import { rgba } from '../shared/color';
+import { lampRoomBox } from './backdrop';
 import type { SkyFrame } from './backdrop';
 
 /**
  * The far lighthouse's lamp as rules and pictures, without the engine (lighthouse.ts shows them):
- * how bright the lamp and its halo are for the lanterns lit, when a new board's lamp dims, where
- * the light's sprites stand, and the painters of its six textures.
+ * how bright the lamp and its halo are for the lanterns lit, when a new board's lamp dims, how the
+ * win's light plays (ignition, beam, haze, path), where the light's sprites stand, and the
+ * painters of its six textures.
  *
  * Each lantern lit sends light to the lighthouse: its lamp room fills one step (lit / total). A
  * new board starts dark: the lamp dims to the new board's lanterns once the previous win's beam is
@@ -47,6 +49,140 @@ export const SETTLED_PATH_HIGH_CONTRAST = 0.25;
 /** A burning lamp's halo breathes by this much, over this long each way (motion on only). */
 export const BREATH = 1.06;
 export const BREATH_MS = 2400;
+
+// --- The win's light (H14, design Appendix C) -------------------------------------------------------
+
+/**
+ * The lamp ignites at the win's resolution (R). Times from then: the lamp room is white for
+ * IGNITE_HOT_MS and cools to its own tone over IGNITE_COOL_MS; the halo reaches its full size in
+ * IGNITE_HALO_MS.
+ */
+export const IGNITE_HOT_MS = 120;
+export const IGNITE_COOL_MS = 200;
+export const IGNITE_HALO_MS = 200;
+/** The beam sweeps once, from BEAM_FROM to BEAM_UNTIL after R: in over BEAM_IN_MS, out over the last BEAM_OUT_MS. */
+export const BEAM_FROM = 50;
+export const BEAM_UNTIL = 1400;
+export const BEAM_SWEEP_MS = BEAM_UNTIL - BEAM_FROM;
+export const BEAM_IN_MS = 150;
+export const BEAM_OUT_MS = 300;
+/** The front and the back beam at their brightest. */
+export const BEAM_ALPHA = { front: 0.55, back: 0.25 } as const;
+export const BEAM_ALPHA_HIGH_CONTRAST = { front: 0.7, back: 0.35 } as const;
+/** While the beam faces the player (its turn within BEAM_FACING of 0) the halo flares, up to HALO_FLARE. */
+export const BEAM_FACING = 0.2;
+export const HALO_FLARE = 1.3;
+/** The horizon warms from HAZE_FROM to HAZE_UNTIL after R: up to HAZE_PEAK, settling at SETTLED_HAZE. No haze in high contrast. */
+export const HAZE_FROM = 100;
+export const HAZE_UNTIL = 700;
+export const HAZE_PEAK = 0.22;
+/** The light path rolls down the sea from PATH_FROM to PATH_UNTIL after R: up to PATH_PEAK, settling at SETTLED_PATH. */
+export const PATH_FROM = 200;
+export const PATH_UNTIL = 1000;
+export const PATH_PEAK = 0.4;
+export const PATH_PEAK_HIGH_CONTRAST = 0.45;
+/** The haze and the path rise over this share of their window and settle over the rest: one rise, one settle. */
+export const RISE_SHARE = 0.4;
+/**
+ * Reduced motion or minimal juice: the lamp, the haze and the path fade to the lit look over
+ * QUIET_FADE_MS, and the beam rests toward the island at BEAM_REST, faded in and out over
+ * QUIET_FADE_MS, until QUIET_BEAM_UNTIL.
+ */
+export const QUIET_FADE_MS = 300;
+export const BEAM_REST = 0.35;
+export const BEAM_REST_HIGH_CONTRAST = 0.45;
+export const QUIET_BEAM_UNTIL = 1400;
+
+/** Sine.easeOut and Sine.easeInOut, for `p` in 0..1. */
+const easeOut = (p: number): number => Math.sin((Math.min(1, Math.max(0, p)) * Math.PI) / 2);
+const easeInOut = (p: number): number => (1 - Math.cos(Math.min(1, Math.max(0, p)) * Math.PI)) / 2;
+
+/**
+ * The beam's turn `t` ms into its sweep: the cosine of its angle from pointing right, +1 where it
+ * starts (pointing right), 0 facing the player, -1 where it ends (pointing left, at the island).
+ * The angle runs from 0 to 180 degrees with Sine.easeInOut, so the beam starts and ends slowly.
+ */
+export function beamTurn(t: number): number {
+  return Math.cos(Math.PI * easeInOut(t / BEAM_SWEEP_MS));
+}
+
+/** The beam's strength, 0..1 of its peak, `t` ms into its sweep: in over BEAM_IN_MS, out over the last BEAM_OUT_MS. */
+export function beamStrength(t: number): number {
+  if (!(t > 0) || t >= BEAM_SWEEP_MS) return 0;
+  return Math.min(1, t / BEAM_IN_MS, (BEAM_SWEEP_MS - t) / BEAM_OUT_MS);
+}
+
+/** The halo's size, as a share of its own, for a beam at `turn`: one smooth rise to HALO_FLARE and back while it faces the player. */
+export function haloFlare(turn: number): number {
+  const facing = 1 - Math.abs(turn) / BEAM_FACING;
+  if (facing <= 0) return 1;
+  return 1 + (HALO_FLARE - 1) * facing * facing * (3 - 2 * facing);
+}
+
+/**
+ * A light that rises once and settles once in the window `from`..`until` (ms): nothing before
+ * it, up to `peak` over the first RISE_SHARE of it (Sine.easeOut), down to `settled` by its end
+ * (Sine.easeInOut), and `settled` after it.
+ */
+export function riseAndSettle(t: number, from: number, until: number, peak: number, settled: number): number {
+  if (!(t > from)) return 0;
+  if (t >= until) return settled;
+  const rise = (until - from) * RISE_SHARE;
+  if (t < from + rise) return peak * easeOut((t - from) / rise);
+  return peak + (settled - peak) * easeInOut((t - from - rise) / (until - from - rise));
+}
+
+/** What the far light shows `t` ms after the win's resolution (R): the ignition, then the sweep. */
+export interface WinLight {
+  /** The white lamp room over the lit one. */
+  hot: number;
+  /** How far the halo has come from where it was at R (0) to its full size and alpha (1). */
+  grown: number;
+  /** The halo's size as a share of that, flaring while the beam faces the player. */
+  flare: number;
+  /** The front beam's turn: +1 pointing right, -1 left (the back beam points the other way). */
+  turn: number;
+  /** The beams' alphas. */
+  front: number;
+  back: number;
+  haze: number;
+  path: number;
+  /** The light path's length, as a share of its own: it rolls down from the horizon as it rises. */
+  reach: number;
+}
+
+/**
+ * The win's light at `t` ms after R (H14, Appendix C): white for IGNITE_HOT_MS, cooling over
+ * IGNITE_COOL_MS; the halo full in IGNITE_HALO_MS; the beam from BEAM_FROM to BEAM_UNTIL, the
+ * haze from HAZE_FROM to HAZE_UNTIL and the path from PATH_FROM to PATH_UNTIL, each settling where
+ * a burning lamp keeps it. High contrast: brighter beams, no haze, a brighter path.
+ */
+export function winLight(t: number, highContrast: boolean): WinLight {
+  const sweep = t - BEAM_FROM;
+  const strength = beamStrength(sweep);
+  const turn = beamTurn(sweep);
+  const beam = highContrast ? BEAM_ALPHA_HIGH_CONTRAST : BEAM_ALPHA;
+  const pathPeak = highContrast ? PATH_PEAK_HIGH_CONTRAST : PATH_PEAK;
+  const pathSettled = highContrast ? SETTLED_PATH_HIGH_CONTRAST : SETTLED_PATH;
+  return {
+    hot: t < IGNITE_HOT_MS ? 1 : 1 - easeInOut((t - IGNITE_HOT_MS) / IGNITE_COOL_MS),
+    grown: easeOut(t / IGNITE_HALO_MS),
+    flare: strength > 0 ? haloFlare(turn) : 1,
+    turn,
+    front: beam.front * strength,
+    back: beam.back * strength,
+    haze: highContrast ? 0 : riseAndSettle(t, HAZE_FROM, HAZE_UNTIL, HAZE_PEAK, SETTLED_HAZE),
+    path: riseAndSettle(t, PATH_FROM, PATH_UNTIL, pathPeak, pathSettled),
+    reach: easeOut((t - PATH_FROM) / ((PATH_UNTIL - PATH_FROM) * RISE_SHARE)),
+  };
+}
+
+/** The quiet win's beam, at rest toward the island, `t` ms after the last step: its alpha (in and out over QUIET_FADE_MS). */
+export function restingBeam(t: number, highContrast: boolean): number {
+  if (!(t > 0) || t >= QUIET_BEAM_UNTIL) return 0;
+  const rest = highContrast ? BEAM_REST_HIGH_CONTRAST : BEAM_REST;
+  return rest * Math.min(1, t / QUIET_FADE_MS, (QUIET_BEAM_UNTIL - t) / QUIET_FADE_MS);
+}
 
 /** What every part of the light shows for a lamp at `share`. Alphas 0..1. */
 export interface LampLook {
@@ -145,8 +281,14 @@ export interface Placed {
 
 /** Where the light's sprites stand on a stage, device px. */
 export interface LightPlan {
-  /** The lamp room's centre: the lamp, the halo and the beams' root. */
+  /** The lamp in its lamp room: the halo's centre and the beams' root. */
   lamp: { x: number; y: number };
+  /**
+   * The lit glass (the lamp, its white flash and its high-contrast outline): over the lamp room the
+   * night paints dark (lampRoomBox), centred on it at the size it is painted (lampRoomSize), so
+   * that a full lamp fills the room.
+   */
+  room: Placed;
   /** Each beam, anchored at its left middle on the lamp; `tilt` radians, down. */
   beam: Placed & { tilt: number };
   /** The haze on the horizon, anchored 0.62 down its height. */
@@ -158,12 +300,19 @@ export interface LightPlan {
 /** The beam leans down by this much, never up: level with the sea's far edge. */
 export const BEAM_TILT = (2 * Math.PI) / 180;
 
+/** The rotation of a beam shown at `turn` (its scaleX's sign): the far end always below the lamp, whichever way it points. */
+export function beamRotation(turn: number): number {
+  return turn < 0 ? -BEAM_TILT : BEAM_TILT;
+}
+
 export function lightPlan(frame: SkyFrame, stage: LightStage): LightPlan {
   const dpr = stage.dpr;
   const lamp = { x: frame.lamp.x * dpr, y: frame.lamp.y * dpr };
+  const box = lampRoomBox(frame.tower);
   const horizon = frame.horizon * dpr;
   return {
     lamp,
+    room: { x: (box.x + box.w / 2) * dpr, y: (box.y + box.h / 2) * dpr, ...lampRoomSize(frame.tower.height, dpr) },
     beam: { ...lamp, w: 1.1 * stage.width, h: 0.5 * frame.tower.height * dpr, tilt: BEAM_TILT },
     haze: { x: stage.width / 2, y: horizon, w: stage.width, h: 0.3 * horizon },
     path: { x: lamp.x, y: horizon, w: 0.5 * frame.tower.height * dpr, h: 0.55 * (frame.height - frame.horizon) * dpr },
@@ -183,9 +332,14 @@ export function haloScale(towerHeight: number, dpr: number, share: number): numb
   return (2 * haloRadius(towerHeight, share) * dpr) / HALO_PX;
 }
 
-/** The lamp room's size in device px for a tower `towerHeight` CSS px tall. */
+/**
+ * The lamp room's size in device px for a tower `towerHeight` CSS px tall: the room the night
+ * paints dark (lampRoomBox) to the nearest pixel, and never less than its soft edge round one
+ * pixel of glass.
+ */
 export function lampRoomSize(towerHeight: number, dpr: number): { w: number; h: number } {
-  return { w: Math.max(4, Math.round(0.18 * towerHeight * dpr)), h: Math.max(3, Math.round(0.12 * towerHeight * dpr)) };
+  const box = lampRoomBox({ x: 0, y: 0, height: towerHeight });
+  return { w: Math.max(3, Math.round(box.w * dpr)), h: Math.max(3, Math.round(box.h * dpr)) };
 }
 
 /** A soft round glow of `color` filling a `size` square at (x, y). */

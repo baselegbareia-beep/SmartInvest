@@ -9,7 +9,46 @@ import type { AtlasCache, BoardAtlas } from './atlas';
 import { FRAME, PUFF_PX, RIPPLE_RADIUS, STRIP_LENGTH } from './atlas';
 import { edgeBands, fadeSpan } from './edge';
 import { GHOST_ALPHA, enteredAgo, ghostLoopMs, ghostPlace, previewAlpha, previewScale, trailAlpha } from './ghost';
-import { MAX_PARTICLES, WASH_RING_MS, burstShare, washTween } from './juice';
+import {
+  BOARD_BREATH,
+  BOARD_BREATH_MS,
+  COMET_ALPHAS,
+  CORE_IN_MS,
+  EMBER,
+  FLARE_ALPHA,
+  FLARE_FADE_MS,
+  FLARE_FROM,
+  FLARE_GROW_MS,
+  FLARE_TO,
+  GROW_MS,
+  HEAD_SETTLE_FROM,
+  HEAD_SETTLE_MS,
+  HEAD_SWELL,
+  HOLD_MS,
+  LANTERN_EMBERS,
+  LAST_WARM,
+  MAX_PARTICLES,
+  NUDGE_GLOW,
+  NUDGE_MS,
+  NUDGE_PULSE,
+  POOL_PASS_MS,
+  POOL_SWELL,
+  POOL_SWELL_MS,
+  RETRACT_MS,
+  RIPPLE_FROM,
+  RIPPLE_MS,
+  RIPPLE_TO,
+  TILE_FLASH,
+  TILE_FLASH_MS,
+  TILE_POP_BACK,
+  TILE_POP_FROM,
+  TILE_POP_MS,
+  TILE_QUIET_MS,
+  TILE_SETTLE_MS,
+  UNDO_FADE_MS,
+  burstShare,
+  washTween,
+} from './juice';
 import { BASE_PAD, paintIsland } from './land';
 import type { BoardLayout, Metrics } from './layout';
 import { metricsFor } from './layout';
@@ -41,19 +80,15 @@ import { STRANDED_DIM_MS, shiverDelay, shiverOffset, shiverReach } from './stran
  * has in the stage (see edge.ts), again whenever the board moves in it.
  */
 
-/** Time for the line to grow by one tile, milliseconds. */
-const GROW_MS = 90;
-/** Time for the line to draw back by one tile, milliseconds. */
-const RETRACT_MS = 55;
 /** The ghost's trail: this many dots (its pace and loop are in ghost.ts). */
 const GHOST_TRAIL = 9;
 /** Spacing of the ghost's trail dots, in tiles: close enough that they run together into one tail. */
 const GHOST_TRAIL_GAP = 0.15;
-/** Glints thrown by the rare lantern as it lights. */
+/** Glints thrown by the rare lantern as it lights, in place of a lantern's embers. */
 const RARE_SPARKLE = 12;
-/** A lantern's ripple starts at this scale of its frame and spreads to at most the second, room allowing. */
-const RIPPLE_FROM = 0.5;
-const RIPPLE_TO = 2.3;
+/** The win's comet: its three sprites, head first, at these sizes of the trail frame and this far apart along the line (tiles). */
+const COMET_SCALES = [1.7, 1.35, 1] as const;
+const COMET_GAP = 0.3;
 /** The pictures of the lanterns' glows sit in rows of this many in their sheet, this many clear pixels apart. */
 const LIGHTS_PER_ROW = 8;
 const LIGHT_GAP = 2;
@@ -140,11 +175,14 @@ export class BoardLayer {
   private readonly hintBox: Container;
   private readonly topBox: Container;
   private glideX = 0;
-  /** Particle emitters, made the first time they are needed. Each recycles its own particles. */
+  /** The board's scale as it breathes out at the win (1 at rest), about its centre. */
+  private readonly breath = { s: 1 };
+  /**
+   * The embers: particle emitters made the first time they are needed (the glints only for a rare
+   * lantern). Each recycles its own particles, and together they never hold more than MAX_PARTICLES.
+   */
   private sparks: Sparks | null = null;
   private glints: Sparks | null = null;
-  /** 1 normally; below 1 during the win's moment of slow motion. Scales the particles' clock. */
-  private pace = 1;
 
   // The line. Index i of these arrays belongs to the i-th tile of the path.
   private readonly warm: Image[] = [];
@@ -172,6 +210,10 @@ export class BoardLayer {
   private readonly lit: Image[] = [];
   private readonly glow: Image[] = [];
   private readonly ripples: Image[] = [];
+  /** Two flares, taken in turn by the lanterns as they light; the first also brightens over a still head that answers a tap. */
+  private readonly flares: Image[] = [];
+  /** The win's comet, made at the win. */
+  private readonly comet: Image[] = [];
   private readonly mirrors = new Map<number, Image>();
   private readonly fog = new Map<number, Container>();
   /**
@@ -181,6 +223,8 @@ export class BoardLayer {
    */
   private readonly fogMarks = new Map<number, { box: Container; mark: Image }>();
   private readonly head: Image;
+  /** The keeper's cottage, where the line starts. It answers a tap while the line has not left it. */
+  private readonly keeper: Image;
   private readonly chevron: Image;
   private readonly backRing: Image;
   private readonly flash: Image;
@@ -208,6 +252,15 @@ export class BoardLayer {
   private dimFrom = Number.POSITIVE_INFINITY;
   /** True once the board is lit: every tile wears the full warm wash. */
   private allLit = false;
+  /**
+   * Path indices whose stretch of line has been taken off and whose bright core still fades where
+   * it lay (UNDO_FADE_MS), and those whose fade was cut short because the line came back over them:
+   * their core shows at once when they are revealed again.
+   */
+  private readonly fading = new Set<number>();
+  private readonly relit = new Set<number>();
+  /** Tiles whose lantern is to light quietly when the line reaches them: lit into a dead end (H10). */
+  private readonly quiet = new Set<number>();
 
   private readonly nudge = { v: 0, dx: 0, dy: 0 };
   private readonly bob = { v: 0 };
@@ -352,7 +405,7 @@ export class BoardLayer {
         .setVisible(true);
       this.mirrors.set(mirror.cell, bar);
     }
-    this.sprite(this.root, FRAME.keeper).setPosition(this.cx(board.start), this.cy(board.start)).setVisible(true);
+    this.keeper = this.sprite(this.root, FRAME.keeper).setPosition(this.cx(board.start), this.cy(board.start)).setVisible(true);
     for (let i = 0; i < 2; i++) this.ripples.push(this.sprite(this.root, FRAME.ripple));
     const underFog = (cell: number): boolean => board.land[cell] > 0 && board.fog[cell] === 1;
     const litSprite = (cell: number): Image => (this.isRare(cell) ? this.rareSprite(this.root, FRAME.rare) : this.sprite(this.root, FRAME.lantern)).setPosition(this.cx(cell), this.cy(cell));
@@ -378,9 +431,10 @@ export class BoardLayer {
     this.head = this.sprite(this.root, FRAME.head).setVisible(true);
     this.chevron = this.sprite(this.root, FRAME.chevron);
 
-    // 10. On top of everything: the hint's "step back to here" ring and the ghost finger.
+    // 10. On top of everything: a lantern's flare, the hint's "step back to here" ring and the ghost finger.
     this.topBox = new Phaser.GameObjects.Container(scene, 0, 0);
     this.root.add(this.topBox);
+    for (let i = 0; i < 2; i++) this.flares.push(this.sprite(this.topBox, FRAME.preview).setBlendMode(Phaser.BlendModes.ADD));
     this.backRing = this.sprite(this.topBox, FRAME.backRing);
     for (let i = 0; i < GHOST_TRAIL; i++) this.ghostTrail.push(this.sprite(this.topBox, FRAME.trail));
     this.ghost = this.sprite(this.topBox, FRAME.ghost);
@@ -403,8 +457,15 @@ export class BoardLayer {
 
   // --- Following the run ---------------------------------------------------------------------------
 
-  /** The run's line has changed: head for it. */
-  follow(): void {
+  /**
+   * The run's line has changed: head for it. `quietCell`: the step onto that tile lit its lantern
+   * but cut tiles off, so the lantern lights without its ripple, flare and embers (H10); -1 for
+   * none.
+   */
+  follow(quietCell = -1): void {
+    if (quietCell >= 0) this.quiet.add(quietCell);
+    // A tile taken off again before the line reached it keeps no mark for a later step onto it.
+    for (const cell of this.quiet) if (!this.run.line.visited[cell]) this.quiet.delete(cell);
     const path = this.run.line.path;
     let same = 0;
     while (same < this.cells.length && same < path.length && this.cells[same] === path[same]) same++;
@@ -434,7 +495,7 @@ export class BoardLayer {
       this.warm[i].setVisible(on);
       if (on) this.warm[i].setPosition(this.cx(cell), this.cy(cell)).setAlpha(this.warmAlpha());
     }
-    this.drawSegments(1, total - 1);
+    this.drawSegments(1, total - 1, false);
     this.applyDim();
 
     board.level.lanterns.forEach((cell, li) => {
@@ -473,7 +534,7 @@ export class BoardLayer {
   private moveTip(to: number): void {
     const from = this.tip;
     this.tip = to;
-    this.drawSegments(Math.floor(Math.min(from, to)) + 1, Math.ceil(Math.max(from, to)));
+    this.drawSegments(Math.floor(Math.min(from, to)) + 1, Math.ceil(Math.max(from, to)), to < from);
     this.settle();
   }
 
@@ -481,14 +542,23 @@ export class BoardLayer {
   shift(layout: BoardLayout, stage: StageArea): void {
     this.layout = layout;
     this.stage = stage;
-    this.root.setPosition(layout.x + this.glideX, layout.y);
+    this.placeRoot();
     this.paintLights();
   }
 
   /** Offsets and fades the whole board: the glide of a board change. */
   setGlide(dx: number, alpha: number): void {
     this.glideX = dx;
-    this.root.setPosition(this.layout.x + dx, this.layout.y).setAlpha(alpha);
+    this.placeRoot();
+    this.root.setAlpha(alpha);
+  }
+
+  /** Puts the board where its layout and glide say, scaled by its breath about its own centre. */
+  private placeRoot(): void {
+    const s = this.breath.s;
+    const { board } = this.run;
+    const t = this.m.tile;
+    this.root.setScale(s).setPosition(this.layout.x + this.glideX + ((1 - s) * board.w * t) / 2, this.layout.y + ((1 - s) * board.h * t) / 2);
   }
 
   setDepth(depth: number): void {
@@ -498,16 +568,6 @@ export class BoardLayer {
   setInteractive(interactive: boolean): void {
     this.interactive = interactive;
     this.refreshChevron();
-  }
-
-  /**
-   * Slows the particles (1 = normal). The scene slows the tweens itself. The line is never slowed:
-   * the stroke that wins lands at full speed, and then the board holds its breath.
-   */
-  setPace(pace: number): void {
-    this.pace = pace;
-    if (this.sparks) this.sparks.timeScale = pace;
-    if (this.glints) this.glints.timeScale = pace;
   }
 
   // --- Answers to the player -------------------------------------------------------------------------
@@ -551,6 +611,31 @@ export class BoardLayer {
         this.slot(`fog${toCell}`, { targets: mist, alpha: 1, scale: { from: 1.1, to: 1 }, duration: 300, ease: 'Sine.easeOut' });
       }
     }
+  }
+
+  /** After an undo the head settles into its new place (H12). Not with reduced motion. */
+  settleHead(): void {
+    if (this.look.reduceMotion) return;
+    this.head.setScale(HEAD_SETTLE_FROM);
+    this.slot('head', { targets: this.head, scale: 1, duration: HEAD_SETTLE_MS, ease: 'Sine.easeOut' });
+  }
+
+  /**
+   * A tap that changed nothing is answered where the line is (H13): the head pulses, or the
+   * cottage while the line has not left it. With reduced motion nothing moves: a glow over it
+   * brightens and fades instead.
+   */
+  answerTap(): void {
+    const home = this.goal === 0 && this.tip === 0;
+    const mark = home ? this.keeper : this.head;
+    if (this.look.reduceMotion) {
+      const glow = this.flares[0];
+      glow.setPosition(mark.x, mark.y).setScale(this.flareScale(1)).setAlpha(0).setVisible(true);
+      this.slot('flare0', { targets: glow, alpha: NUDGE_GLOW, duration: NUDGE_MS / 2, yoyo: true, ease: 'Sine.easeInOut', onComplete: () => glow.setVisible(false) });
+      return;
+    }
+    mark.setScale(1);
+    this.slot(home ? 'keeper' : 'head', { targets: mark, scale: NUDGE_PULSE, duration: NUDGE_MS / 2, yoyo: true, ease: 'Sine.easeInOut' });
   }
 
   showHint(hint: Hint): void {
@@ -655,27 +740,116 @@ export class BoardLayer {
     this.restHead(fade, 120);
   }
 
-  /** The win's bursts: sparks from every lantern and from the head, never more than MAX_PARTICLES alive. */
-  burstAll(): void {
-    const cells = this.run.level.lanterns.concat(this.run.line.head);
-    const each = burstShare(cells.length, this.aliveParticles());
-    if (each < 1) return;
-    cells.forEach((cell, i) => this.burst(cell, each, i < cells.length - 1 && this.isRare(cell)));
+  /** The winning line has arrived and holds for a breath (HOLD_MS): the head swells and the last tile warms. */
+  hold(): void {
+    this.slot('head', { targets: this.head, scale: HEAD_SWELL, duration: HOLD_MS, ease: 'Sine.easeOut' });
+    const last = this.cells.length - 1;
+    const warm = this.warm[last];
+    if (warm?.visible) this.slot(`warm${last}`, { targets: warm, alpha: LAST_WARM, duration: HOLD_MS, ease: 'Sine.easeOut' });
   }
 
-  /** The win: warmth spreads over the tiles in rings from the last tile of the line. */
-  wash(): void {
+  /**
+   * The win's comet: a warm light runs the player's own line from the keeper, `tileMs` a tile,
+   * and fades into the last tile during its last `tileMs` (juice.ts winPlan). Each tile it reaches
+   * takes the lit board's warmth (the wash), and each lantern it passes rings again (`onLantern`,
+   * with how many it has passed, that one included) while its pool swells for a moment.
+   */
+  sweep(tileMs: number, onLantern: (passed: number) => void): void {
     this.allLit = true;
     const { board } = this.run;
-    const last = this.cells[this.cells.length - 1];
+    const path = this.cells.slice();
+    const last = path.length - 1;
     const target = this.warmAlpha();
-    for (let i = 0; i < this.cells.length && i < this.warm.length; i++) {
-      const cell = this.cells[i];
-      const ring = Math.round(Math.hypot(board.x(cell) - board.x(last), board.y(cell) - board.y(last)));
-      const warm = this.warm[i].setPosition(this.cx(cell), this.cy(cell)).setVisible(true);
-      this.slot(`warm${i}`, { targets: warm, delay: ring * WASH_RING_MS, ...washTween(warm.alpha, target) });
+    const comet = this.cometSprites();
+    let washed = -1;
+    let passed = 0;
+    const reach = (upTo: number): void => {
+      while (washed < upTo) {
+        washed++;
+        const cell = path[washed];
+        const warm = this.warm[washed].setPosition(this.cx(cell), this.cy(cell)).setVisible(true);
+        this.slot(`warm${washed}`, { targets: warm, ...washTween(warm.alpha, target) });
+        const lantern = board.lanternIndex[cell];
+        if (lantern >= 0) {
+          passed++;
+          onLantern(passed);
+          this.swellPool(lantern, POOL_PASS_MS);
+        }
+      }
+    };
+    const at = { v: 0 };
+    const place = (): void => {
+      const fade = Math.min(1, Math.max(0, last + 1 - at.v));
+      comet.forEach((sprite, i) => {
+        const behind = Math.min(last, at.v) - i * COMET_GAP;
+        sprite.setVisible(behind >= 0 && fade > 0).setAlpha(COMET_ALPHAS[i] * fade);
+        if (behind >= 0) this.placeOnRoute(sprite, path, behind);
+      });
+      reach(Math.min(last, Math.floor(at.v)));
+    };
+    place();
+    this.slot('comet', {
+      targets: at,
+      v: last + 1,
+      duration: tileMs * (last + 1),
+      ease: 'Linear',
+      onUpdate: place,
+      onComplete: () => {
+        reach(last);
+        for (const sprite of comet) sprite.setVisible(false);
+      },
+    });
+  }
+
+  /**
+   * The win's resolution (R): embers rise from every lantern and from the last tile, the board
+   * breathes out once, and the head, its work done, fades.
+   */
+  resolve(): void {
+    const cells = this.run.level.lanterns.concat(this.run.line.head);
+    const each = burstShare(cells.length, this.aliveParticles());
+    if (each > 0) cells.forEach((cell, i) => this.burst(cell, each, i < cells.length - 1 && this.isRare(cell)));
+    this.slot('breath', {
+      targets: this.breath,
+      s: BOARD_BREATH,
+      duration: BOARD_BREATH_MS / 2,
+      yoyo: true,
+      ease: 'Sine.easeInOut',
+      onUpdate: () => this.placeRoot(),
+      onComplete: () => {
+        this.breath.s = 1;
+        this.placeRoot();
+      },
+    });
+    this.restHead(true, 0);
+  }
+
+  /** Tonight's puzzle, after its chord: every lit lantern's pool swells together, once (POOL_SWELL_MS). */
+  swellPools(): void {
+    for (let li = 0; li < this.litNow.length; li++) {
+      if (this.litNow[li]) this.swellPool(li, POOL_SWELL_MS);
     }
-    this.restHead(true, 260);
+  }
+
+  /** A lit lantern's pool swells to POOL_SWELL and back over `ms`, then breathes on. Not with reduced motion. */
+  private swellPool(lantern: number, ms: number): void {
+    if (this.look.reduceMotion || !this.litNow[lantern]) return;
+    const glow = this.glow[lantern];
+    const size = this.glowSize();
+    glow.setScale(size).setAlpha(1);
+    this.slot(`glow${lantern}`, { targets: glow, scale: size * POOL_SWELL, duration: ms / 2, yoyo: true, ease: 'Sine.easeInOut', onComplete: () => this.breathe(lantern) });
+  }
+
+  /** The comet's sprites, head first: made the first time a board is won, from the trail's frame, additive. */
+  private cometSprites(): Image[] {
+    if (this.comet.length === 0) {
+      COMET_SCALES.forEach((scale) => {
+        const sprite = new Phaser.GameObjects.Image(this.scene, 0, 0, this.atlas.sheet, FRAME.trail).setScale(scale).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
+        this.topBox.addAt(sprite, 0);
+        this.comet.push(sprite);
+      });
+    }
+    return this.comet;
   }
 
   /**
@@ -751,24 +925,23 @@ export class BoardLayer {
     return group;
   }
 
-  /** Throws `count` particles outward from the centre of a tile. */
+  /** Sends `count` embers up from the centre of a tile (glints in the rare lantern's colour for `rare`). */
   private burst(cell: number, count: number, rare: boolean): void {
     let emitter = rare ? this.glints : this.sparks;
     if (!emitter) {
       const t = this.m.tile;
       emitter = new Phaser.GameObjects.Particles.ParticleEmitter(this.scene, 0, 0, rare ? this.rareSheet() : this.atlas.sheet, {
         frame: rare ? FRAME.glint : FRAME.spark,
-        lifespan: { min: 420, max: 760 },
-        speed: { min: t * 1.1, max: t * 3.4 },
-        angle: { min: 0, max: 360 },
-        scale: { start: 1, end: 0.25 },
-        alpha: { start: 1, end: 0, ease: 'Quad.easeIn' },
-        gravityY: t * 2.4,
+        lifespan: { min: EMBER.life.min, max: EMBER.life.max },
+        speed: { min: t * EMBER.speed.min, max: t * EMBER.speed.max },
+        angle: { min: EMBER.angle.min, max: EMBER.angle.max },
+        scale: { start: EMBER.scale.start, end: EMBER.scale.end },
+        alpha: { start: EMBER.alpha.start, end: EMBER.alpha.end, ease: 'Quad.easeIn' },
+        gravityY: t * EMBER.gravity,
         blendMode: Phaser.BlendModes.ADD,
         emitting: false,
         maxAliveParticles: MAX_PARTICLES,
       });
-      emitter.timeScale = this.pace;
       this.root.add(emitter);
       if (rare) this.glints = emitter;
       else this.sparks = emitter;
@@ -808,18 +981,25 @@ export class BoardLayer {
 
   // --- The line ----------------------------------------------------------------------------------------
 
-  /** Places segment and joint sprites for path indices `from`..`to` according to the tip. */
-  private drawSegments(from: number, to: number): void {
+  /**
+   * Places segment and joint sprites for path indices `from`..`to` according to the tip.
+   * `retracting`: the tip is drawing back. A stretch it leaves keeps its bright core where it lay,
+   * fading (H12, fadeCore); a stretch drawn again while its core still fades shows at once.
+   */
+  private drawSegments(from: number, to: number, retracting: boolean): void {
     const t = this.m.tile;
     const last = Math.min(to, this.seg.length - 1);
     for (let i = Math.max(1, from); i <= last; i++) {
       const drawn = i < this.cells.length ? Math.min(1, Math.max(0, this.tip - (i - 1))) : 0;
       const on = drawn > 0;
       const whole = drawn >= 1;
+      if (retracting && !whole) this.fadeCore(i);
+      else if (!retracting && this.fading.has(i)) this.keepCore(i, on);
+      const fading = this.fading.has(i);
       this.seg[i].setVisible(on);
-      this.segCore[i].setVisible(on);
+      if (!fading) this.segCore[i].setVisible(on);
       this.joint[i].setVisible(whole);
-      this.jointCore[i].setVisible(whole);
+      if (!fading) this.jointCore[i].setVisible(whole);
       if (this.segEdge.length) {
         this.segEdge[i].setVisible(on);
         this.jointEdge[i].setVisible(whole);
@@ -836,9 +1016,11 @@ export class BoardLayer {
       const rotation = Math.atan2(this.cy(b) - ay, this.cx(b) - ax);
       const stretch = (drawn * t) / STRIP_LENGTH;
       this.seg[i].setPosition(ax, ay).setRotation(rotation).setScale(stretch, 1);
-      this.segCore[i].setPosition(ax, ay).setRotation(rotation).setScale(stretch, 1);
       this.joint[i].setPosition(this.cx(b), this.cy(b));
-      this.jointCore[i].setPosition(this.cx(b), this.cy(b));
+      if (!fading) {
+        this.segCore[i].setPosition(ax, ay).setRotation(rotation).setScale(stretch, 1);
+        this.jointCore[i].setPosition(this.cx(b), this.cy(b));
+      }
       if (this.segEdge.length) {
         this.segEdge[i].setPosition(ax, ay).setRotation(rotation).setScale(stretch, 1);
         this.jointEdge[i].setPosition(this.cx(b), this.cy(b));
@@ -848,6 +1030,41 @@ export class BoardLayer {
         this.jointRim[i].setPosition(this.cx(b), this.cy(b));
       }
     }
+  }
+
+  /**
+   * The stretch of line at path index `i` is being taken off: its bright core stays where it lies
+   * and fades over UNDO_FADE_MS instead of being cut (H12). Not with reduced motion, and not for a
+   * core that is not lit (a dimmed tail) or already fading.
+   */
+  private fadeCore(i: number): void {
+    const core = this.segCore[i];
+    if (this.look.reduceMotion || this.fading.has(i) || !core.visible || core.alpha <= 0) return;
+    this.relit.delete(i);
+    this.fading.add(i);
+    const sprites = [core, this.jointCore[i]];
+    this.slot(`core${i}`, {
+      targets: sprites,
+      alpha: 0,
+      duration: UNDO_FADE_MS,
+      ease: 'Sine.easeIn',
+      onComplete: () => {
+        this.fading.delete(i);
+        for (const sprite of sprites) sprite.setVisible(false).setAlpha(1);
+      },
+    });
+  }
+
+  /**
+   * The line came back over a stretch whose core was fading: the fade ends and the core is whole
+   * again at once. When the stretch is drawn (`on`), its reveal leaves the core as it is.
+   */
+  private keepCore(i: number, on: boolean): void {
+    this.drop(`core${i}`);
+    this.fading.delete(i);
+    this.segCore[i].setAlpha(1);
+    this.jointCore[i].setAlpha(1);
+    if (on) this.relit.add(i);
   }
 
   /** After the tip has moved: let tiles answer, redraw the glow, place the head. */
@@ -867,41 +1084,67 @@ export class BoardLayer {
     this.tip = Math.min(this.tip, keep - 1);
     const until = this.cells.length - 1;
     this.cells.length = keep;
-    this.drawSegments(keep, until);
+    this.drawSegments(keep, until, false);
   }
 
+  /**
+   * The line has reached the tile at path index `index`: it takes the light (H9). Its warm overlay
+   * flashes up and settles to the covered tint while it pops to its size, the new stretch of line
+   * brightens behind the finger, and a lantern on it lights.
+   */
   private reveal(index: number, animate: boolean): void {
     const cell = this.cells[index];
     const warm = this.warm[index].setPosition(this.cx(cell), this.cy(cell)).setVisible(true).setScale(1);
     const dim = index >= this.dimFrom;
-    if (animate) {
+    const relit = this.relit.delete(index);
+    this.drop(`pop${index}`);
+    if (animate && this.look.reduceMotion) {
       warm.setAlpha(0);
-      this.slot(`warm${index}`, { targets: warm, alpha: this.warmAlpha(), duration: 200, ease: 'Sine.easeOut' });
-      if (!dim) {
-        // The new stretch of line brightens: its core fades up after the line has arrived.
+      this.slot(`warm${index}`, { targets: warm, alpha: this.warmAlpha(), duration: TILE_QUIET_MS, ease: 'Sine.easeOut' });
+    } else if (animate) {
+      // One rise and one fall, never a strobe: the flash settles from where it got to.
+      warm.setAlpha(0).setScale(TILE_POP_FROM);
+      this.slot(`warm${index}`, {
+        targets: warm,
+        alpha: TILE_FLASH,
+        duration: TILE_FLASH_MS,
+        ease: 'Sine.easeOut',
+        onComplete: () => this.slot(`warm${index}`, { targets: warm, alpha: this.warmAlpha(), duration: TILE_SETTLE_MS, ease: 'Sine.easeOut' }),
+      });
+      this.slot(`pop${index}`, { targets: warm, scale: 1, duration: TILE_POP_MS, ease: 'Back.easeOut', easeParams: [TILE_POP_BACK] });
+    } else {
+      this.drop(`warm${index}`);
+      warm.setAlpha(this.warmAlpha());
+    }
+    if (animate) {
+      if (!dim && !relit) {
+        // The new stretch of line brightens: its core comes up quickly once the line has arrived.
         const core = [this.segCore[index], this.jointCore[index]];
         for (const sprite of core) sprite.setAlpha(0);
-        this.slot(`core${index}`, { targets: core, alpha: 1, duration: 260, ease: 'Sine.easeIn' });
+        this.slot(`core${index}`, { targets: core, alpha: 1, duration: CORE_IN_MS, ease: 'Sine.easeOut' });
       }
       if (!this.look.reduceMotion) {
         this.head.setScale(1.16);
         this.slot('head', { targets: this.head, scale: 1, duration: 180, ease: 'Sine.easeOut' });
       }
-    } else {
-      this.drop(`warm${index}`);
-      warm.setAlpha(this.warmAlpha());
     }
     const lantern = this.run.board.lanternIndex[cell];
-    if (lantern >= 0) this.light(lantern, animate);
+    if (lantern >= 0) this.light(lantern, animate, this.quiet.delete(cell));
   }
 
   private conceal(index: number, animate: boolean): void {
     const warm = this.warm[index];
-    this.drop(`core${index}`);
-    // A tail a hint has dimmed stays dim while it draws back: the mark outlives the tiles that come off.
-    const core = index >= this.dimFrom ? 0 : 1;
-    this.segCore[index].setAlpha(core);
-    this.jointCore[index].setAlpha(core);
+    this.relit.delete(index);
+    this.quiet.delete(this.cells[index]);
+    this.drop(`pop${index}`);
+    warm.setScale(1);
+    if (!this.fading.has(index)) {
+      this.drop(`core${index}`);
+      // A tail a hint has dimmed stays dim while it draws back: the mark outlives the tiles that come off.
+      const core = index >= this.dimFrom ? 0 : 1;
+      this.segCore[index].setAlpha(core);
+      this.jointCore[index].setAlpha(core);
+    }
     if (animate) {
       this.slot(`warm${index}`, { targets: warm, alpha: 0, duration: 140, ease: 'Sine.easeIn', onComplete: () => warm.setVisible(false) });
     } else {
@@ -918,7 +1161,11 @@ export class BoardLayer {
       const dim = i >= this.dimFrom;
       this.seg[i].setFrame(dim ? FRAME.segDim : FRAME.seg);
       this.joint[i].setFrame(dim ? FRAME.jointDim : FRAME.joint);
-      if (dim) this.drop(`core${i}`);
+      if (dim) {
+        // A dimmed tail has no core to fade: a fade still running there ends with the core hidden.
+        this.drop(`core${i}`);
+        this.fading.delete(i);
+      }
       this.segCore[i].setAlpha(dim ? 0 : 1);
       this.jointCore[i].setAlpha(dim ? 0 : 1);
     }
@@ -987,7 +1234,13 @@ export class BoardLayer {
 
   // --- Lanterns and fog ----------------------------------------------------------------------------------
 
-  private light(lantern: number, animate: boolean): void {
+  /**
+   * A lantern lights: it pops alight and its pool spreads over the tiles around it. With motion a
+   * ripple runs out from it, and with full juice a flare reaches past the thumb and a few embers
+   * rise (a rare lantern throws its glints instead); a lantern lit into a dead end (`quiet`) has
+   * none of these (H8, H10).
+   */
+  private light(lantern: number, animate: boolean, quiet = false): void {
     if (this.litNow[lantern]) return;
     this.litNow[lantern] = 1;
     const { board } = this.run;
@@ -1014,19 +1267,12 @@ export class BoardLayer {
         ease: 'Cubic.easeOut',
         onComplete: () => this.breathe(lantern),
       });
-      const ripple = this.ripples[lantern % this.ripples.length];
-      ripple.setPosition(this.cx(cell), this.cy(cell)).setVisible(true).setAlpha(0.9).setScale(RIPPLE_FROM);
-      this.slot(`ripple${lantern % this.ripples.length}`, {
-        targets: ripple,
-        scale: this.rippleReach(cell),
-        alpha: 0,
-        duration: 520,
-        ease: 'Cubic.easeOut',
-        onComplete: () => ripple.setVisible(false),
-      });
-      if (this.isRare(cell) && this.look.juice === 'full') {
+      if (!quiet) this.rippleFrom(lantern, cell);
+      if (!quiet && this.look.juice === 'full') {
+        this.flareFrom(lantern, cell);
         const room = MAX_PARTICLES - this.aliveParticles();
-        if (room > 0) this.burst(cell, Math.min(RARE_SPARKLE, room), true);
+        const rare = this.isRare(cell);
+        if (room > 0) this.burst(cell, Math.min(rare ? RARE_SPARKLE : LANTERN_EMBERS, room), rare);
       }
     } else if (animate) {
       lit.setScale(1).setAlpha(0);
@@ -1062,11 +1308,51 @@ export class BoardLayer {
     }
   }
 
+  /** A ring runs out from a lantern as it lights, and fades as it goes. */
+  private rippleFrom(lantern: number, cell: number): void {
+    const ripple = this.ripples[lantern % this.ripples.length];
+    ripple.setPosition(this.cx(cell), this.cy(cell)).setVisible(true).setAlpha(0.9).setScale(RIPPLE_FROM);
+    this.slot(`ripple${lantern % this.ripples.length}`, {
+      targets: ripple,
+      scale: { value: this.rippleReach(cell), ease: 'Cubic.easeOut' },
+      alpha: { value: 0, ease: 'Quad.easeIn' },
+      duration: RIPPLE_MS,
+      onComplete: () => ripple.setVisible(false),
+    });
+  }
+
+  /** A soft additive flare spreads from a lantern as it lights and is gone within FLARE_FADE_MS: light that reaches past the thumb. */
+  private flareFrom(lantern: number, cell: number): void {
+    const index = lantern % this.flares.length;
+    const flare = this.flares[index];
+    const x = this.cx(cell);
+    const y = this.cy(cell);
+    // Across at most twice the room to the stage's nearest edge, so that it ends inside the stage.
+    const reach = Math.max(FLARE_FROM, Math.min(FLARE_TO, (2 * this.stageRoom(x, y)) / this.m.tile));
+    flare.setPosition(x, y).setVisible(true).setAlpha(FLARE_ALPHA).setScale(this.flareScale(FLARE_FROM));
+    this.slot(`flare${index}`, {
+      targets: flare,
+      scale: { value: this.flareScale(reach), duration: FLARE_GROW_MS, ease: 'Cubic.easeOut' },
+      alpha: { value: 0, duration: FLARE_FADE_MS, ease: 'Quad.easeIn' },
+      onComplete: () => flare.setVisible(false),
+    });
+  }
+
+  /** The flare's scale for a glow `tiles` tiles across. */
+  private flareScale(tiles: number): number {
+    return (tiles * this.m.tile) / Math.max(1, this.flares[0].width);
+  }
+
+  /** Pixels from a point of the board (x, y from the corner of cell 0) to the stage's nearest edge. */
+  private stageRoom(x: number, y: number): number {
+    const sx = this.layout.x + x;
+    const sy = this.layout.y + y;
+    return Math.max(0, Math.min(sx, sy, this.stage.width - sx, this.stage.height - sy));
+  }
+
   /** How far a lantern's ripple may spread, as a scale of its frame: it ends inside the stage. */
   private rippleReach(cell: number): number {
-    const x = this.layout.x + this.cx(cell);
-    const y = this.layout.y + this.cy(cell);
-    const room = Math.min(x, y, this.stage.width - x, this.stage.height - y);
+    const room = this.stageRoom(this.cx(cell), this.cy(cell));
     return Math.max(RIPPLE_FROM, Math.min(RIPPLE_TO, room / (RIPPLE_RADIUS * this.m.tile + this.m.stroke)));
   }
 
@@ -1084,7 +1370,8 @@ export class BoardLayer {
     const { board } = this.run;
     const { layout, stage } = this;
     const bands = edgeBands(layout, stage.width, stage.height, board);
-    const largest = this.glowSize() * GLOW_BREATH;
+    // The largest a pool gets: breathing, or swelling as the win's comet passes it.
+    const largest = this.glowSize() * Math.max(GLOW_BREATH, POOL_SWELL);
     const pitch = GLOW_PX + LIGHT_GAP;
     board.level.lanterns.forEach((cell, li) => {
       const x = layout.x + this.cx(cell);
