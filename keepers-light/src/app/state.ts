@@ -263,6 +263,14 @@ export type Sheet =
       layout: 'first' | 'usual';
       /** One line above the buttons on the first layout: "Night Watch has more islands, as many as you like." */
       watchNote: string | null;
+      /**
+       * The win is played out (H15, H20): when the sheet first opens its stars come one by one with
+       * their bells and the season bar rises. False with reduced motion or in the 'minimal' arm, where
+       * all of it is there at once and nothing rings.
+       */
+      stagger: boolean;
+      /** The sheet rises over tonight's island, which has just said its house (H16): it takes the lighter scrim. */
+      overIsland: boolean;
     }
   | { kind: 'challenge_intro'; title: string; body: string; primary: string }
   | { kind: 'challenge_done'; title: string; stars: Stars; summary: string; shareLabel: string; watchLabel: string; closeLabel: string }

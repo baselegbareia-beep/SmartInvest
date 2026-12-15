@@ -1301,6 +1301,7 @@ export function createApp(deps: AppDeps): App {
       late,
       first,
       houseSaid,
+      stagger: winAnimated(),
       nextAtClock: nextNightClock(slot.night),
     });
     /** The sheet is closed for good: the island gives the stage back, and what the win still had to say is said. */

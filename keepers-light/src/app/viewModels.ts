@@ -446,6 +446,8 @@ export interface DailyDoneInput {
   first: boolean;
   /** The island interlude said the house line already (the sheet rises over the island). */
   houseSaid: boolean;
+  /** The win is played out: neither reduced motion nor the 'minimal' arm (the controller's winAnimated). */
+  stagger: boolean;
   /** When the night after this one begins, on the player's own clock (src/meta/calendar.ts clockTimeText). */
   nextAtClock: string;
 }
@@ -488,6 +490,8 @@ export function dailyDoneSheet(input: DailyDoneInput): Sheet {
     closing: late ? DAILY_DONE.lateClosing(result.night) : dailyClosing(result.night, input.nowMs, input.nextAtClock),
     layout: first ? 'first' : 'usual',
     watchNote: first ? DAILY_DONE.watchNote : null,
+    stagger: input.stagger,
+    overIsland: input.houseSaid,
   };
 }
 

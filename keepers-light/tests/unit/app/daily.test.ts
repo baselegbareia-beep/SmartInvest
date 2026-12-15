@@ -426,6 +426,8 @@ describe('lighting the daily puzzle', () => {
       closing: `The next island arrives at ${nextAt()}, in 12 h.`,
       layout: 'first',
       watchNote: 'Night Watch has more islands, as many as you like.',
+      stagger: true,
+      overIsland: true,
     });
     expect(sheet.season.fillFrom).toBeLessThan(sheet.season.fill);
     expect(world.view.inputEnabled).toBe(false);

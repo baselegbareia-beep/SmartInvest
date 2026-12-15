@@ -228,6 +228,8 @@ const dailyDone: DailyDone = {
   closing: DAILY_DONE.closing('01:00', 'in 5 h 12 min'),
   layout: 'usual',
   watchNote: null,
+  stagger: true,
+  overIsland: false,
 };
 
 /**
@@ -247,6 +249,7 @@ const firstDailyDone: DailyDone = {
   closing: DAILY_DONE.closing('01:00', 'in 7 h'),
   layout: 'first',
   watchNote: DAILY_DONE.watchNote,
+  overIsland: true,
 };
 
 /** The board on the table while tonight's house lights on the island: no counters, the house line, no controls. */
