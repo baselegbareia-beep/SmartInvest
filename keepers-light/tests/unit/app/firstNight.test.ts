@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CAPTIONS, HEADER, ISLAND, PROLOGUE_SHEET, TOASTS } from '../../../src/content/strings';
+import { CAPTIONS, CONTROLS, FIRST_NIGHT_END, HEADER, ISLAND, TOASTS } from '../../../src/content/strings';
 import { PROLOGUE } from '../../../src/content/journal';
 import { GAME } from '../../../src/config/game';
 import { isSolution } from '../../../src/core/rules';
@@ -10,6 +10,7 @@ import {
   fogBoard,
   mirrorBoard,
   mirrorFogBoard,
+  noonOf,
   playFirstNight,
   pondBoard,
   POND_STUCK,
@@ -189,7 +190,7 @@ describe('the first night', () => {
     expect(world.view.inputEnabled).toBe(true);
   });
 
-  it('fires the five steps, with the time since the page was opened', () => {
+  it('fires the six steps, with the time since the page was opened', () => {
     const world = createWorld();
     world.advance(1000);
     world.view.step(1);
@@ -214,23 +215,37 @@ describe('the first night', () => {
     world.view.light();
     expect(world.analytics.count('ftue_step_4')).toBe(1);
     expect(world.view.board.run.level.id).toBe('ftue-3');
-    world.view.playSolution();
+    world.view.light();
+    // The end of the three teaching boards; the fourth is the first real puzzle.
     expect(world.analytics.count('ftue_step_5')).toBe(1);
-    expect(world.analytics.count('ftue_step_1')).toBe(1);
-    expect(world.analytics.count('ftue_step_2')).toBe(1);
-    expect(world.analytics.of('level_start').map((props) => props.id)).toEqual(['ftue-1', 'ftue-2', 'ftue-3']);
-    // The boards are lit; the first night itself is over when the sheet after them is answered.
-    expect(world.save.ftue).toEqual({ boardsDone: 3, done: false, skipped: false, strandedTold: false });
+    expect(world.view.board.run.level.id).toBe('ftue-4');
+
+    world.advance(2000);
+    world.view.playSolution();
+    expect(world.analytics.last('ftue_step_6')).toEqual({ t_ms: 3500 });
+    for (const step of [1, 2, 3, 4, 5, 6] as const) expect(world.analytics.count(`ftue_step_${step}`), `step ${step}`).toBe(1);
+    expect(world.analytics.of('level_start').map((props) => props.id)).toEqual(['ftue-1', 'ftue-2', 'ftue-3', 'ftue-4']);
+    // The boards are lit; the first night itself is over when a way on under the last one is taken.
+    expect(world.save.ftue).toEqual({ boardsDone: 4, done: false, skipped: false, strandedTold: false });
     world.view.celebrate();
-    world.answer('primary');
-    expect(world.save.ftue).toEqual({ boardsDone: 3, done: true, skipped: false, strandedTold: false });
+    expect(world.save.ftue.done).toBe(false);
+    world.press('first_night_next');
+    expect(world.save.ftue).toEqual({ boardsDone: 4, done: true, skipped: false, strandedTold: false });
   });
 
-  it('tells the portal that play begins with the first move on every board and stops when it is lit or a sheet is up', () => {
+  it('the keeper\'s lamp shows the way at once on board one, after a pause on boards two and three, and not on board four', () => {
+    const world = createWorld();
+    for (let board = 1; board <= 3; board++) world.view.light();
+    expect(world.view.boards.map((options) => options.ghost)).toEqual([{ afterIdleMs: 0 }, { afterIdleMs: 5000 }, { afterIdleMs: 5000 }, null]);
+    // Every first-night board holds its win the same short while before the next one comes.
+    expect(world.view.celebrations()).toEqual(['brief', 'brief', 'brief', 'brief']);
+  });
+
+  it('tells the portal that play begins with the first move on every board and stops when it is lit', () => {
     const world = createWorld({ platformId: 'crazygames' });
     const hooks = (): string[] => world.platform.calls.filter((call) => call.startsWith('gameplay') || call === 'happytime');
     expect(hooks()).toEqual([]);
-    for (let board = 1; board <= 3; board++) {
+    for (let board = 1; board <= 4; board++) {
       world.view.step(world.view.run.level.solution[1]!);
       expect(hooks().length, `board ${board}, first move`).toBe(board * 2 - 1);
       expect(hooks()[hooks().length - 1]).toBe('gameplayStart');
@@ -238,16 +253,16 @@ describe('the first night', () => {
       expect(hooks()[hooks().length - 1], `board ${board}, lit`).toBe('gameplayStop');
       world.view.celebrate();
     }
-    // The sheet after the third board: nothing is being played while it is read.
-    world.sheet('prologue');
-    expect(hooks()).toEqual(['gameplayStart', 'gameplayStop', 'gameplayStart', 'gameplayStop', 'gameplayStart', 'gameplayStop']);
+    // The first night's end under the lit fourth board: nothing is being played while it is read.
+    expect(world.state().play.controls.map((control) => control.id)).toEqual(['first_night_later', 'first_night_next']);
+    expect(hooks()).toEqual(['gameplayStart', 'gameplayStop', 'gameplayStart', 'gameplayStop', 'gameplayStart', 'gameplayStop', 'gameplayStart', 'gameplayStop']);
 
-    world.answer('primary');
-    expect(hooks().length).toBe(6);
+    world.press('first_night_next');
+    expect(hooks().length).toBe(8);
     world.view.step(0);
-    expect(hooks().slice(6)).toEqual(['gameplayStart']);
+    expect(hooks().slice(8)).toEqual(['gameplayStart']);
     world.view.play(world.view.run.level.solution.slice(2));
-    expect(hooks().slice(6)).toEqual(['gameplayStart', 'happytime', 'gameplayStop']);
+    expect(hooks().slice(8)).toEqual(['gameplayStart', 'happytime', 'gameplayStop']);
   });
 
   it('a sheet that opens over a board in play stops play for the portal until the next step', () => {
@@ -291,38 +306,90 @@ describe('the first night', () => {
     expect(play.caption.text).toBe('');
   });
 
-  it('ends with the prologue sheet, and stays bare until it is answered', () => {
+  it('board four is the first real puzzle: the counters, Undo, Restart and Hint, its own line, and no ghost', () => {
+    const world = createWorld({ prepare: (fakes) => (fakes.levels.ftue = (n) => (n >= 3 ? pondBoard(`ftue-${n}`) : rowBoard(`ftue-${n}`))) });
+    for (let board = 1; board <= 3; board++) world.view.light();
+    expect(world.view.board).toMatchObject({ ghost: null, entrance: 'next', review: false, celebration: 'brief' });
+    expect(world.state().bare).toBe(true);
+    let play = world.state().play;
+    expect(play.hud).toEqual({ lit: 0, lanterns: 2, covered: 1, total: 6 });
+    expect(play.controls).toEqual([
+      { id: 'undo', label: CONTROLS.undo, style: 'plain', glow: false, disabled: true },
+      { id: 'restart', label: CONTROLS.restart, style: 'plain', glow: false, disabled: true },
+      { id: 'hint', label: CONTROLS.hint, style: 'plain', glow: false, disabled: false },
+    ]);
+    expect(play.caption).toMatchObject({ text: 'This one needs a plan. Undo is free.', tone: 'calm', spoken: false });
+    expect(CAPTIONS.boardFour).toBe('This one needs a plan. Undo is free.');
+
+    // The line is for the start: the first step takes it away.
+    world.view.step(0);
+    expect(world.state().play.caption.text).toBe('');
+    // A stuck line has the first night's own words, and Undo glows.
+    world.press('restart');
+    world.view.play(POND_STUCK);
+    play = world.state().play;
+    expect(play.caption).toMatchObject({ text: CAPTIONS.stuckFirstNight, tone: 'notice', spoken: true });
+    expect(play.controls[0]).toMatchObject({ id: 'undo', glow: true, disabled: false });
+    // The hint is a daily's, and free.
+    world.press('hint');
+    expect(world.view.hints).toHaveLength(1);
+    expect(world.analytics.last('hint_used')).toMatchObject({ mode: 'ftue', id: 'ftue-4', hint_n: 1 });
+  });
+
+  it('ends on the lit fourth board, not on a sheet: the story under it, and two ways on', () => {
     const world = createWorld();
     playFirstNight(world);
-    const sheet = world.sheet('prologue');
-    expect(sheet.title).toBe(PROLOGUE_SHEET.title);
-    // One name for it everywhere: the journal lists the same text under the same label.
-    expect(sheet.page).toEqual({ n: 0, label: 'Prologue', short: PROLOGUE.short, more: PROLOGUE.more, fresh: false });
-    expect(sheet.primary).toBe('One more night');
-    expect(sheet.secondary).toBe('Continue tomorrow');
-    expect(world.state().bare).toBe(true);
-    expect(world.view.inputEnabled).toBe(false);
+    const state = world.state();
+    expect(state.sheet).toBeNull();
+    expect(state.bare).toBe(true);
+    expect(world.view.shown).toBe('board');
+    expect(world.view.board.run.level.id).toBe('ftue-4');
+    expect(world.view.run.complete).toBe(true);
+    expect(state.play).toEqual({
+      hud: null,
+      caption: { text: FIRST_NIGHT_END.story, tone: 'story', spoken: true, said: expect.any(Number) as number },
+      controls: [
+        { id: 'first_night_later', label: 'Continue tomorrow', style: 'quiet', glow: false, disabled: false },
+        { id: 'first_night_next', label: "Tonight's island", style: 'primary', glow: false, disabled: false },
+      ],
+      locked: null,
+      done: null,
+      result: null,
+    });
+    expect(FIRST_NIGHT_END.story).toBe('The last lantern went out at three in the morning. The keeper did not return.');
+    // The page turns as the story appears.
+    expect(world.sfx.sounds.filter((sound) => sound === 'page')).toHaveLength(1);
     // The tab bar is not there yet, and a tab intent from anywhere else changes nothing.
     world.dispatch({ type: 'tab', tab: 'journal' });
     expect(world.state().tab).toBe('tonight');
+    expect(world.state().badges).toEqual([]);
   });
 
-  it('the answer to the sheet is written at once: a page closed the next moment does not come back to the sheet', () => {
-    for (const action of ['primary', 'secondary', 'dismiss'] as const) {
+  it('in the lantern-only arm the end says one plain line, and the journal has nothing new to show', () => {
+    const world = createWorld({ tunables: { daily: { reward: 'lantern' } } });
+    playFirstNight(world);
+    expect(world.state().play.caption).toMatchObject({ text: FIRST_NIGHT_END.plain, tone: 'story', spoken: true });
+    expect(FIRST_NIGHT_END.plain).toBe('Every night brings one new island, the same for everyone.');
+    world.press('first_night_next');
+    expect(world.state().badges).not.toContain('journal');
+  });
+
+  it('each way on is written at once: a page closed the next moment does not come back to the end', () => {
+    for (const id of ['first_night_next', 'first_night_later'] as const) {
       const world = createWorld();
       playFirstNight(world);
       const stored = (): { ftue: { done: boolean } } => JSON.parse(world.store.get(GAME.storage.save) ?? '{}') as { ftue: { done: boolean } };
-      expect(stored().ftue.done, action).toBe(false);
-      world.answer(action);
+      expect(stored().ftue.done, id).toBe(false);
+      world.press(id);
       // No timer has run and the page was not hidden: the write did not wait for either.
-      expect(stored().ftue.done, action).toBe(true);
+      expect(stored().ftue.done, id).toBe(true);
     }
   });
 
-  it('"One more night" opens tonight\'s puzzle', () => {
+  it('"Tonight\'s island" opens tonight\'s puzzle', () => {
     const world = createWorld();
     playFirstNight(world);
-    world.answer('primary');
+    world.press('first_night_next');
     const state = world.state();
     expect(state.sheet).toBeNull();
     expect(state.bare).toBe(false);
@@ -335,28 +402,75 @@ describe('the first night', () => {
     expect(state.play.hud).toEqual({ lit: 0, lanterns: 2, covered: 1, total: 6 });
   });
 
-  it('"Continue tomorrow" and closing the sheet both go to the island, and tonight\'s puzzle waits untouched', () => {
-    for (const action of ['secondary', 'dismiss'] as const) {
-      const world = createWorld();
-      playFirstNight(world);
-      world.answer(action);
-      const state = world.state();
-      expect(state.bare).toBe(false);
-      expect(state.tab).toBe('island');
-      expect(state.island.caption).toBe(ISLAND.captionFirstNight);
-      expect(state.island.caption).toContain('keeps one house');
-      expect(world.view.shown).toBe('island');
-      expect(world.analytics.last('map_view')).toEqual({ houses_lit: 0 });
-      expect(world.save.daily.progress).toBeNull();
-      expect(world.view.loaded()).not.toContain(`daily-${TONIGHT}`);
-
-      world.dispatch({ type: 'tab', tab: 'tonight' });
-      expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
-      expect(world.view.run.line.length).toBe(1);
-    }
+  it('a second tap on the way on, landing before the screen has changed, does nothing more', () => {
+    const world = createWorld();
+    playFirstNight(world);
+    world.press('first_night_next');
+    world.press('first_night_next');
+    world.press('first_night_later');
+    expect(world.view.loaded().filter((id) => id === `daily-${TONIGHT}`)).toHaveLength(1);
+    expect(world.sfx.sounds.filter((sound) => sound === 'tap')).toHaveLength(1);
+    expect(world.state().tab).toBe('tonight');
   });
 
-  it('a reload resumes at the next board, and after the last board at tonight\'s puzzle', () => {
+  it('"Continue tomorrow" goes to the island, and tonight\'s puzzle waits untouched', () => {
+    const world = createWorld();
+    playFirstNight(world);
+    world.press('first_night_later');
+    const state = world.state();
+    expect(state.bare).toBe(false);
+    expect(state.tab).toBe('island');
+    expect(state.island.caption).toBe(ISLAND.captionFirstNight);
+    expect(state.island.caption).toContain('keeps one house');
+    expect(world.view.shown).toBe('island');
+    expect(world.analytics.last('map_view')).toEqual({ houses_lit: 0 });
+    expect(world.save.daily.progress).toBeNull();
+    expect(world.view.loaded()).not.toContain(`daily-${TONIGHT}`);
+
+    world.dispatch({ type: 'tab', tab: 'tonight' });
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
+    expect(world.view.run.line.length).toBe(1);
+  });
+
+  it('the prologue waits in the journal, whose tab says so once the tabs are there', () => {
+    const world = createWorld();
+    playFirstNight(world);
+    world.press('first_night_later');
+    expect(world.state().badges).toContain('journal');
+    expect(world.state().journal.pages.map((page) => page.n)).toEqual([0]);
+    expect(world.state().journal.pages[0]).toMatchObject({ n: 0, label: 'Prologue', short: PROLOGUE.short, more: PROLOGUE.more });
+    world.dispatch({ type: 'tab', tab: 'journal' });
+    expect(world.state().badges).not.toContain('journal');
+  });
+
+  it('when tonight\'s puzzle is lit already, the way on is Night Watch, and neither button is highlighted', () => {
+    const world = createWorld({
+      seed: (save) => {
+        save.ftue.boardsDone = 3;
+        save.daily.results[String(TONIGHT)] = { night: TONIGHT, stars: 3, attempts: 1, undos: 0, hints: 0, timeMs: 9000, lanterns: 2, cells: 6, completedAt: noonOf(TONIGHT) - 60_000 };
+      },
+    });
+    expect(world.view.loaded()).toEqual(['ftue-4']);
+    world.view.light();
+    expect(world.state().play.controls).toEqual([
+      { id: 'first_night_later', label: 'Continue tomorrow', style: 'plain', glow: false, disabled: false },
+      { id: 'first_night_next', label: 'Another island', style: 'plain', glow: false, disabled: false },
+    ]);
+    world.press('first_night_next');
+    expect(world.state().tab).toBe('watch');
+    expect(world.analytics.last('night_watch_start')).toMatchObject({ source: 'ftue' });
+  });
+
+  it('a first night left at the sheet of the old three boards carries on with the fourth (H27)', () => {
+    const world = createWorld({ seed: (save) => (save.ftue.boardsDone = 3) });
+    expect(world.state().bare).toBe(true);
+    expect(world.view.loaded()).toEqual(['ftue-4']);
+    expect(world.view.board).toMatchObject({ entrance: 'first', ghost: null, review: false });
+    expect(world.state().play.caption.text).toBe(CAPTIONS.boardFour);
+    expect(world.analytics.names()).toEqual(['load_time', 'session_start']);
+  });
+
+  it('a reload resumes at the next board, and after the last board at the first night\'s end', () => {
     const first = createWorld();
     first.view.light();
     first.view.step(1);
@@ -368,27 +482,28 @@ describe('the first night', () => {
     expect(second.analytics.count('ftue_step_1')).toBe(0);
     expect(second.analytics.last('session_start')).toMatchObject({ session_n: 2 });
     second.view.light();
+    second.view.light();
     second.view.playSolution();
+    expect(second.analytics.count('ftue_step_6')).toBe(1);
 
-    expect(second.analytics.count('ftue_step_5')).toBe(1);
-
-    // Closed during the last celebration: the sheet that ends the first night still comes, over the lit board.
+    // Closed during the last celebration: the first night's end still comes, under the lit board.
     const third = second.reload();
     expect(third.state().bare).toBe(true);
-    expect(third.view.loaded()).toEqual(['ftue-3']);
+    expect(third.view.loaded()).toEqual(['ftue-4']);
     expect(third.view.board).toMatchObject({ review: true, entrance: 'restore' });
-    expect(third.view.inputEnabled).toBe(false);
-    expect(third.sheet('prologue').page.label).toBe('Prologue');
-    expect(third.state().play.controls).toEqual([]);
+    expect(third.state().sheet).toBeNull();
+    expect(third.state().play.caption).toMatchObject({ text: FIRST_NIGHT_END.story, tone: 'story', spoken: true });
+    expect(third.state().play.controls.map((control) => control.id)).toEqual(['first_night_later', 'first_night_next']);
+    expect(third.sfx.sounds).toContain('page');
     // The boards were lit once and are not reported again.
     expect(third.analytics.names()).toEqual(['load_time', 'session_start']);
-    expect(third.save.ftue).toEqual({ boardsDone: 3, done: false, skipped: false, strandedTold: false });
+    expect(third.save.ftue).toEqual({ boardsDone: 4, done: false, skipped: false, strandedTold: false });
 
-    // Closed again with the sheet open: it comes once more, and answering it ends the first night for good.
+    // Closed again with the end on screen: it comes once more, and a way on ends the first night for good.
     const fourth = third.reload();
-    fourth.sheet('prologue');
-    fourth.answer('primary');
-    expect(fourth.save.ftue).toEqual({ boardsDone: 3, done: true, skipped: false, strandedTold: false });
+    expect(fourth.state().play.controls.map((control) => control.id)).toEqual(['first_night_later', 'first_night_next']);
+    fourth.press('first_night_next');
+    expect(fourth.save.ftue).toEqual({ boardsDone: 4, done: true, skipped: false, strandedTold: false });
     expect(fourth.state().bare).toBe(false);
     expect(fourth.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
     expect(fourth.state().journal.pages.map((page) => page.n)).toEqual([0]);
@@ -398,8 +513,8 @@ describe('the first night', () => {
     expect(fifth.state().bare).toBe(false);
     expect(fifth.view.loaded()).toEqual([`daily-${TONIGHT}`]);
     const all = [first, second, third, fourth, fifth].flatMap((world) => world.analytics.names());
-    expect(all.filter((name) => name === 'ftue_step_5').length).toBe(1);
-    expect(all.filter((name) => name === 'level_complete').length).toBe(3);
+    expect(all.filter((name) => name === 'ftue_step_6').length).toBe(1);
+    expect(all.filter((name) => name === 'level_complete').length).toBe(4);
   });
 
   it('keeps toasts back while only the board is shown', () => {
@@ -408,7 +523,7 @@ describe('the first night', () => {
     expect(world.state().toast).toBeNull();
     playFirstNight(world);
     expect(world.state().toast).toBeNull();
-    world.answer('primary');
+    world.press('first_night_next');
     expect(world.state().toast).toMatchObject({ text: TOASTS.updateReady, action: { label: 'Reload' }, durationMs: 0 });
   });
 

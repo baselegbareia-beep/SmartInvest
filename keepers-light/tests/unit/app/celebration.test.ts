@@ -11,12 +11,12 @@ import { createWorld, threeBoard, TONIGHT, veteran } from './helpers';
 describe('each board is celebrated as its mode asks', () => {
   it('a first-night board: brief', () => {
     const world = createWorld();
-    for (let board = 1; board <= 3; board++) {
+    for (let board = 1; board <= 4; board++) {
       expect(world.view.board.run.level.id).toBe(`ftue-${board}`);
       expect(world.view.board.celebration).toBe('brief');
       world.view.light();
     }
-    expect(world.view.celebrations()).toEqual(['brief', 'brief', 'brief']);
+    expect(world.view.celebrations()).toEqual(['brief', 'brief', 'brief', 'brief']);
   });
 
   it('a lesson: brief', () => {

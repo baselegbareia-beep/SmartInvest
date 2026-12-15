@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { encodeWatchCode } from '../../src/core/watchCode';
-import { CHALLENGE, PROLOGUE_SHEET, TOASTS } from '../../src/content/strings';
+import { CHALLENGE, FIRST_NIGHT_END, TOASTS } from '../../src/content/strings';
 import { ADDRESS } from './helpers/addresses';
 import { expect, test } from './helpers/fixtures';
 import {
@@ -128,7 +128,7 @@ test("the prologue of a newcomer who came by a friend's link offers the friend's
   }
   await sheetShown(page, 'prologue');
   const prologue = await sheet(page);
-  expect(prologue?.kind === 'prologue' && prologue.primary).toBe(PROLOGUE_SHEET.friendsIsland);
+  expect(prologue?.kind === 'prologue' && prologue.primary).toBe(FIRST_NIGHT_END.friendsIsland);
 });
 
 test("a friend's island half-played comes back after a reload, and lighting it brings its own sheet", async ({ page }) => {

@@ -10,7 +10,7 @@ import { CHAPTER_ONE } from './journal';
  * glass list. The app (src/app) picks from here; the interface (src/ui) shows what it is given.
  *
  * House style: calm, plain, brief. No exclamation marks, no urgency, no guilt. A time is only
- * ever information ("the next one arrives at 00:00 UTC"), never pressure.
+ * ever information ("the next island arrives at 01:00, in 7 h"), never pressure.
  */
 
 // --- Small words ------------------------------------------------------------------------------------
@@ -76,6 +76,11 @@ export const HEADER = {
   lesson: (title: string): string => `A small island first · ${title}`,
   watch: (n: number): string => `Night Watch · watch ${n}`,
   watchPlain: 'Night Watch',
+  /**
+   * The name of the lap marks beside a Night Watch subtitle. A lap is five boards
+   * (src/core/recipes.ts watchLapSlot); `at` is this board's place in it, `peak` the harder one.
+   */
+  lapLabel: (at: number, peak: number): string => `Island ${at} of 5 in this lap. Island ${peak} asks a little more.`,
   challenge: "A friend's challenge",
   journal: "The keeper's journal",
   island: 'The island',
@@ -102,7 +107,8 @@ export const CONTROLS = {
   restart: 'Restart',
   hint: 'Hint',
   share: (wording: 'a' | 'b'): string => (wording === 'b' ? 'Send to a friend' : 'Share result'),
-  goWatch: 'Night Watch',
+  /** On tonight's lit puzzle: a plain offer beside Share, never the highlighted action. */
+  goWatch: 'Another island',
   goTonight: "Go to tonight's puzzle",
   nextWatch: 'Next watch',
   ownWatch: 'On to your own watch',
@@ -117,8 +123,12 @@ export const CONTROLS = {
 
 export const CAPTIONS = {
   stuck: 'No way on from here. Step back a tile or two.',
-  /** The third first-night board, where the Undo button has just appeared. */
+  /** The first night's boards 3 and 4: Undo appeared on board 3. */
   stuckFirstNight: 'No way on from here. Undo takes a step back, as often as you like.',
+  /** Under the first night's fourth board while the line is at the keeper: its first real puzzle. */
+  boardFour: 'This one needs a plan. Undo is free.',
+  /** The first time a line cuts tiles off, once per player (save.ftue.strandedTold). */
+  stranded: 'Every tile needs the line. These can no longer be reached.',
   mirror: (must: Dir | null): string =>
     must === null ? 'A mirror turns the line. It cannot go straight on.' : `A mirror turns the line. From here it goes ${WAYS[must]}.`,
   bridgeExit: (must: Dir | null): string =>
@@ -135,7 +145,11 @@ export const CAPTIONS = {
    * enough for two lines at 320 px wide with large text, so the board keeps its size when it goes.
    */
   restingStreak: 'Your streak rests. Light a Night Watch island first to carry it on.',
-  /** Under a lesson island before its first move. `what` stands inside the sentence: 'mirrors'. */
+  /**
+   * Not shown any more: a lesson island opens with its mechanic's teach line (H19). It stays only
+   * because tests/unit/ui/announce.test.ts quotes it as an ordinary calm caption; it goes with that
+   * line of the test (the ui brief, stage 3).
+   */
   lesson: (what: string): string => `This small island is for trying ${what}. Tonight's puzzle follows.`,
   hintForward: 'Follow the glow.',
   hintStepBack: 'This line cannot be finished from here. Step back to the marked tile.',
@@ -145,21 +159,38 @@ export const CAPTIONS = {
 };
 
 export const TONIGHT = {
-  done: "Tonight's island is lit. That is all for tonight.",
+  done: "Tonight's island is lit.",
 };
+
+/**
+ * Under the lit fourth board at the end of the first night, where the prologue page used to open
+ * on a sheet: the story's first lines, and the two ways on. The page itself waits in the journal.
+ */
+export const FIRST_NIGHT_END = {
+  story: 'The last lantern went out at three in the morning. The keeper did not return.',
+  /** The lantern-only arm tells no story. */
+  plain: 'Every night brings one new island, the same for everyone.',
+  tonight: "Tonight's island",
+  friendsIsland: "Open your friend's island",
+  /** When tonight's island is already lit: Night Watch, offered plainly to someone who does not know its name yet. */
+  another: 'Another island',
+  tomorrow: 'Continue tomorrow',
+};
+
+/** How a Night Watch board was lit, in a few words: 'Clean line.', 'Lit with 2 steps back.' */
+function howLit(stars: Stars, result: { undos: number; hints: number }): string {
+  if (stars === 3) return 'Clean line.';
+  return result.hints > 0 ? `Lit with ${count(result.hints, 'hint', 'hints')}.` : `Lit with ${count(result.undos, 'step back', 'steps back')}.`;
+}
 
 export const WATCH = {
   lockedTitle: "Night Watch opens after tonight's puzzle",
   lockedBody: "Light tonight's island first. The watch will be here when you are done.",
-  result: (stars: Stars, result: { undos: number; hints: number }, watchNumber: number): string => {
-    const how =
-      stars === 3
-        ? 'Clean line.'
-        : result.hints > 0
-          ? `Lit with ${count(result.hints, 'hint', 'hints')}.`
-          : `Lit with ${count(result.undos, 'step back', 'steps back')}.`;
-    return `${how} Watch ${watchNumber} kept.`;
-  },
+  result: (stars: Stars, result: { undos: number; hints: number }, watchNumber: number): string =>
+    `${howLit(stars, result)} Watch ${watchNumber} kept.`,
+  /** In place of `result` on the last board of a lap: lap `lap` (1, 2, ...) is done. */
+  lapDone: (stars: Stars, result: { undos: number; hints: number }, lap: number): string =>
+    `${howLit(stars, result)} Lap ${lap} done. A good place to stop, or carry on.`,
   challengeResult: "Your friend's island is lit.",
 };
 
@@ -209,19 +240,8 @@ export const TOASTS = {
 
 // --- Sheets -----------------------------------------------------------------------------------------
 
-export const PROLOGUE_SHEET = {
-  title: "The keeper's journal",
-  oneMoreNight: 'One more night',
-  friendsIsland: "Open your friend's island",
-  tomorrow: 'Continue tomorrow',
-  /** The lantern-only arm shows no story, so the first-night sheet makes no promise of pages. */
-  plainLabel: 'First night',
-  plainText: `Three islands lit. Every night there is one new island, the same for everyone, and each one you light keeps a house alight on ${CHAPTER_ONE.island}. Would you like tonight's?`,
-};
-
 export const DAILY_DONE = {
   title: (night: number): string => `Night ${night} is lit`,
-  streakFirst: 'The first night of a new streak.',
   streakRow: (current: number): string => `${capital(nights(current))} in a row.`,
   streakUnchanged: (current: number): string => `Your streak stays at ${nights(current)}.`,
   freezeEarned: 'A streak freeze has been earned back.',
@@ -230,13 +250,26 @@ export const DAILY_DONE = {
   pageLabel: (n: number): string => `Page ${n}`,
   glass: (name: string): string => `New lamp glass: ${name}. You can wear it in More.`,
   watchOffer: 'One more night in Night Watch',
+  /** The first done sheet: Night Watch named once, for a player who does not know it yet. */
+  watchNote: 'Night Watch has more islands, as many as you like.',
+  /** The first done sheet's offer of Night Watch, as plain as "Done for today" beside it. */
+  another: 'Another island',
   done: 'Done for today',
-  closing: (countdown: string): string =>
-    `That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, ${countdown}.`,
+  /**
+   * `time`: when the next night starts on the player's own clock ('01:00', '4:00 PM'; '00:00 UTC'
+   * where the browser cannot say, src/meta/calendar.ts clockTimeText). `countdown`: 'in 7 h'.
+   */
+  closing: (time: string, countdown: string): string => `The next island arrives at ${time}, ${countdown}.`,
   /** The sheet stayed open past 00:00 UTC: the next puzzle is already waiting under it. */
   closingReady: (night: number): string => `That was the whole of night ${night}'s puzzle. The next one is ready.`,
   lateDone: 'On to tonight',
   lateClosing: (night: number): string => `That was night ${night}, and it counts for its own night. Tonight's puzzle is waiting.`,
+};
+
+/** The island after tonight's win, before the done sheet rises over it. */
+export const INTERLUDE = {
+  /** The name of the layer that takes any tap or key to go on at once. */
+  skip: 'Continue',
 };
 
 export const CHALLENGE = {
@@ -249,8 +282,6 @@ export const CHALLENGE = {
   goWatch: 'Go on to Night Watch',
   close: 'Done',
 };
-
-export const DISCOVERY_SHEET = { primary: 'Begin' };
 
 export const STREAK_REPAIR = {
   title: 'Your streak is resting',

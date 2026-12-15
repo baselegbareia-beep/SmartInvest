@@ -177,7 +177,7 @@ test('tonight\'s puzzle lit before any Night Watch island starts the streak fres
   await solveQuietly(page);
   await sheetShown(page, 'daily_done');
   const done = await sheet(page);
-  expect(done?.kind === 'daily_done' ? done.streakLine : null, "the done-for-today sheet's streak line").toBe(DAILY_DONE.streakFirst);
+  expect(done?.kind === 'daily_done' ? done.streakLine : null, "the done-for-today sheet's streak line").toBeNull();
   expect((await save(page)).streak).toMatchObject({ current: 1, best: 2, broken: null });
   await answerSheet(page, 'primary');
   // The third lit night brings the reminder offer; it is closed unanswered.

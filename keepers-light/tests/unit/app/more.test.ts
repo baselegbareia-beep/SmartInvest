@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { GAME, MS_PER_DAY } from '../../../src/config/game';
-import { ISLAND, JOURNAL, MORE, PROLOGUE_SHEET, REMINDER, TOASTS } from '../../../src/content/strings';
+import { DAILY_DONE, FIRST_NIGHT_END, ISLAND, JOURNAL, MORE, REMINDER, TOASTS } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
-import { createWorld, memoryStore, playFirstNight, TONIGHT, veteran, withDailies, type Fakes, type World, type WorldOptions } from './helpers';
+import { nightStartMs } from '../../../src/meta/calendar';
+import { createWorld, lightTonight, memoryStore, playFirstNight, skipInterlude, TONIGHT, veteran, withDailies, type Fakes, type World, type WorldOptions } from './helpers';
 
 /** Light tonight's puzzle and answer "Done for today": the reminder offer follows when it is due. */
 function toReminderOffer(options: WorldOptions = {}): World {
   const world = createWorld({ seed: withDailies(2), ...options });
-  world.view.light();
+  lightTonight(world);
   world.answer('primary');
   return world;
 }
@@ -44,7 +45,7 @@ describe('the reminder offer', () => {
     world.clock.jump(MS_PER_DAY);
     const next = world.twin();
     expect(next.state().sheet).toBeNull();
-    next.view.light();
+    lightTonight(next);
     next.answer('primary');
     expect(next.state().sheet).toBeNull();
     expect(next.analytics.count('notif_prompt_shown')).toBe(0);
@@ -52,7 +53,7 @@ describe('the reminder offer', () => {
 
   it('is not made before three dailies are lit', () => {
     const world = createWorld({ seed: withDailies(1) });
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     expect(world.state().sheet).toBeNull();
     expect(world.analytics.count('notif_prompt_shown')).toBe(0);
@@ -106,7 +107,7 @@ describe('the reminder offer', () => {
     // The page stays open over midnight, and the next night is lit in the same session.
     world.clock.jump(MS_PER_DAY);
     world.advance(60_000);
-    world.view.light();
+    lightTonight(world);
     world.sheet('daily_done');
     expect(world.analytics.last('daily_complete')).toMatchObject({ day: TONIGHT + 1 });
     world.answer('primary');
@@ -314,7 +315,7 @@ describe('reminders while the browser blocks notifications', () => {
     allow(world);
     world.clock.jump(MS_PER_DAY);
     world.advance(60_000);
-    world.view.light();
+    lightTonight(world);
     world.sheet('daily_done');
     world.answer('primary');
     expect(world.sheet('reminder_prompt')).toEqual({
@@ -352,7 +353,7 @@ describe('reminders while the browser blocks notifications', () => {
     // Allowed in the browser's settings; the next night, in a new visit.
     world.clock.jump(MS_PER_DAY);
     const next = world.reload({ prepare: (fakes) => (fakes.reminders.allowed = 'default') });
-    next.view.light();
+    lightTonight(next);
     next.answer('primary');
     expect(next.sheet('reminder_prompt').note).toBe(REMINDER.note('best_effort'));
     expect(next.save.reminders.promptedAt).toBe(next.clock.now());
@@ -400,7 +401,7 @@ describe('reminders while the browser blocks notifications', () => {
     // Nothing was spent: once they are allowed, the offer comes after tonight's daily.
     allow(world);
     world.dispatch({ type: 'tab', tab: 'tonight' });
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     expect(world.sheet('reminder_prompt').capability).toBe('best_effort');
   });
@@ -507,7 +508,7 @@ describe('wellbeing', () => {
   };
   const toSurvey = (): World => {
     const world = createWorld({ seed: surveyDue, prepare: (fakes) => (fakes.reminders.means = 'none') });
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     return world;
   };
@@ -531,7 +532,7 @@ describe('wellbeing', () => {
         fakes.reminders.allowed = permission;
       },
     });
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     world.sheet('survey');
     world.answer('primary', 'no');
@@ -638,7 +639,7 @@ describe('wellbeing', () => {
     world.clock.jump(MS_PER_DAY);
     const next = world.reload({ prepare: noReminders });
     expect(next.state().sheet).toBeNull();
-    next.view.light();
+    lightTonight(next);
     next.answer('primary');
     expect(next.state().sheet).toBeNull();
     expect(next.analytics.count('wellbeing_survey')).toBe(0);
@@ -647,7 +648,7 @@ describe('wellbeing', () => {
     // A month after it was shown, it is asked again.
     next.clock.jump(29 * MS_PER_DAY);
     const later = next.reload({ prepare: noReminders, tunables: { streak: { mode: 'none' } } });
-    later.view.light();
+    lightTonight(later);
     later.answer('primary');
     later.sheet('survey');
   });
@@ -734,13 +735,14 @@ describe('wellbeing', () => {
 describe('the journal', () => {
   it('lists the prologue and the pages earned, marks unread ones, and looks ahead', () => {
     const world = createWorld({ seed: withDailies(2) });
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     world.answer('dismiss');
-    expect(world.state().badges).toEqual(['journal', 'island']);
+    // The island has no dot: the player saw tonight's house light before the sheet.
+    expect(world.state().badges).toEqual(['journal']);
     world.dispatch({ type: 'tab', tab: 'journal' });
     const journal = world.state().journal;
-    expect(world.state().badges).toEqual(['island']);
+    expect(world.state().badges).toEqual([]);
     expect(world.state().header.subtitle).toBe("The keeper's journal");
     expect(journal.chapter).toBe('The Last Lantern');
     expect(journal.season).toMatchObject({ lit: 3, total: 28, label: '3 of 28 houses lit' });
@@ -769,11 +771,15 @@ describe('the journal', () => {
     expect(world.save.chapter.read).toEqual([0, 2]);
   });
 
-  it('the prologue read on the first-night sheet counts as read', () => {
+  it('the prologue waits in the journal after the first night, new, and reading it there counts', () => {
     const world = createWorld();
     playFirstNight(world);
-    world.dispatch({ type: 'page_read', id: 'prologue', readMs: 3000, expanded: false, source: 'reward' });
-    world.answer('primary');
+    world.press('first_night_later');
+    expect(world.state().badges).toEqual(['journal']);
+    world.dispatch({ type: 'tab', tab: 'journal' });
+    expect(world.state().journal.pages).toMatchObject([{ n: 0, label: 'Prologue', fresh: true }]);
+    world.dispatch({ type: 'page_read', id: 'prologue', readMs: 3000, expanded: false, source: 'journal' });
+    expect(world.analytics.of('journal_page_view')).toEqual([{ id: 'prologue', read_time_s: 3, source: 'journal', expanded: false }]);
     expect(world.save.chapter.read).toEqual([0]);
     expect(world.state().journal.pages).toMatchObject([{ n: 0, fresh: false }]);
   });
@@ -804,12 +810,16 @@ describe('the journal', () => {
 describe('the lantern-only arm', () => {
   const lantern: WorldOptions = { tunables: { daily: { reward: 'lantern' } } };
 
-  it('the first night ends without a promise of pages', () => {
+  it('the first night ends without a promise of pages, and the journal has none to show', () => {
     const world = createWorld(lantern);
     playFirstNight(world);
-    const sheet = world.sheet('prologue');
-    expect(sheet.page).toEqual({ n: 0, label: PROLOGUE_SHEET.plainLabel, short: PROLOGUE_SHEET.plainText, more: '', fresh: false });
-    expect(sheet.page.short).not.toMatch(/page|journal/i);
+    expect(world.state().sheet).toBeNull();
+    expect(world.state().play.caption?.text).toBe(FIRST_NIGHT_END.plain);
+    expect(FIRST_NIGHT_END.plain).not.toMatch(/page|journal/i);
+    world.press('first_night_later');
+    expect(world.state().badges).toEqual([]);
+    expect(world.state().journal.pages).toEqual([]);
+    expect(world.state().journal.emptyNote).toBe(JOURNAL.emptyNoStory);
   });
 
   it('reports no page as read, since it shows none, and still reports a discovery note', () => {
@@ -826,10 +836,13 @@ describe('the lantern-only arm', () => {
   it('a lit daily lights a house and opens no page', () => {
     const world = createWorld({ seed: veteran, ...lantern });
     world.view.light();
+    // The house line is said over the island; the sheet after it does not say it again.
+    expect(world.state().play.caption?.text).toBe('The first house on Skerry Wick is lit.');
+    skipInterlude(world);
     const sheet = world.sheet('daily_done');
     expect(sheet.page).toBeNull();
-    expect(sheet.houseLine).toBe('The first house on Skerry Wick is lit.');
-    expect(world.state().badges).toEqual(['island']);
+    expect(sheet.houseLine).toBeNull();
+    expect(world.state().badges).toEqual([]);
     world.answer('primary');
     const journal = world.state().journal;
     expect(journal.pages).toEqual([]);
@@ -842,11 +855,13 @@ describe('the lantern-only arm', () => {
 });
 
 describe('the island', () => {
-  it('shows the houses lit, and lights the newest one only on the first visit after it', () => {
+  it('shows the houses lit; the house the player saw light after the puzzle is not lit again on the visit', () => {
     const world = createWorld({ seed: withDailies(2) });
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     world.answer('dismiss');
+    // The island after the puzzle was no visit to the tab.
+    expect(world.analytics.count('map_view')).toBe(0);
     world.dispatch({ type: 'tab', tab: 'island' });
     expect(world.view.shown).toBe('island');
     expect(world.analytics.last('map_view')).toEqual({ houses_lit: 3 });
@@ -854,7 +869,7 @@ describe('the island', () => {
       lit: 3,
       total: 28,
       glass: 0xffbf5e,
-      justLit: 3,
+      justLit: null,
       towerLit: false,
       selected: null,
       highContrast: false,
@@ -868,6 +883,25 @@ describe('the island', () => {
     world.dispatch({ type: 'tab', tab: 'island' });
     expect(world.view.island.justLit).toBeNull();
     expect(world.analytics.count('map_view')).toBe(2);
+  });
+
+  it('a house lit with no island after the puzzle (a late night) lights on the first visit after it, and only then', () => {
+    const world = createWorld({ seed: veteran, nowMs: nightStartMs(TONIGHT + 1) - 10_100 });
+    world.view.play([0, 3]);
+    world.advance(20_000);
+    world.view.play([4, 5, 2]);
+    world.view.celebrate();
+    expect(world.state().interlude).toBeNull();
+    expect(world.sheet('daily_done').houseLine).toBe(DAILY_DONE.house(1));
+    expect(world.state().badges).toContain('island');
+    world.answer('primary');
+    world.dispatch({ type: 'tab', tab: 'island' });
+    expect(world.view.island).toMatchObject({ lit: 1, justLit: 1 });
+    expect(world.state().badges).not.toContain('island');
+
+    world.dispatch({ type: 'tab', tab: 'more' });
+    world.dispatch({ type: 'tab', tab: 'island' });
+    expect(world.view.island.justLit).toBeNull();
   });
 
   it('a lit house tells its night, a dark one waits, and a tap on the sea closes the card', () => {
@@ -1013,7 +1047,7 @@ describe('More', () => {
     const world = createWorld({ seed: veteran });
     world.view.step(0);
     world.press('restart');
-    world.view.light();
+    lightTonight(world);
     const sheet = world.sheet('daily_done');
     expect(sheet.stars).toBe(2);
     expect(sheet.summary).toBe('2 tries · 1 step back');
@@ -1272,7 +1306,7 @@ describe('erasing progress', () => {
     world.dispatch({ type: 'erase_progress' });
     expect(world.analytics.sessions).toEqual([1]);
     world.advance(2500);
-    world.view.light();
+    lightTonight(world);
     expect(world.analytics.of('level_start').map((props) => props.id)).toEqual(['ftue-1']);
     expect(world.app.testApi().events().map((event) => [event.name, event.session])).toEqual([
       ['level_start', 1],
@@ -1362,7 +1396,7 @@ describe('erasing progress', () => {
     expect(next.state().bare).toBe(true);
     expect(next.state().toast).toBeNull();
     playFirstNight(next);
-    next.answer('secondary');
+    next.press('first_night_later');
     expect(next.state().bare).toBe(false);
     expect(next.state().tab).toBe('island');
     expect(next.state().toast).toBeNull();

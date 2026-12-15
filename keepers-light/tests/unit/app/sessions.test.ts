@@ -4,7 +4,7 @@ import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { PLANNED_EVENTS, type EventName } from '../../../src/contracts/events';
 import type { SaveData } from '../../../src/contracts/save';
 import { TOASTS } from '../../../src/content/strings';
-import { createWorld, memoryStore, mirrorBoard, playFirstNight, TONIGHT, veteran, type World } from './helpers';
+import { createWorld, lightTonight, memoryStore, mirrorBoard, playFirstNight, skipInterlude, TONIGHT, veteran, type World } from './helpers';
 
 describe('a session', () => {
   it('ends when the page is hidden: the save is written, an unfinished board is reported once, sinks are flushed', () => {
@@ -126,21 +126,67 @@ describe('a session', () => {
     world.dispatch({ type: 'tab', tab: 'journal' });
     world.view.celebrate();
     expect(world.state().sheet).toBeNull();
+    expect(world.state().interlude).toBeNull();
+    // Back on Tonight, the win goes on where it stopped: tonight's house on the island, then the sheet.
     world.dispatch({ type: 'tab', tab: 'tonight' });
+    expect(world.state().interlude).not.toBeNull();
+    expect(world.view.shown).toBe('island');
+    skipInterlude(world);
     expect(world.sheet('daily_done').kind).toBe('daily_done');
     expect(world.analytics.count('done_for_today_shown')).toBe(1);
   });
 
-  it('a finished line that was never recorded is settled when its board comes back', () => {
+  /**
+   * H27: a line kept in the save replays on the board as far as it is legal. On a night that was
+   * made again since it was drawn, it may then cover the whole board: nobody drew that line on this
+   * board, so it is no win. The board starts from the keeper, and nothing is recorded.
+   */
+  it('a kept line that covers the whole board when it comes back is no win: the board starts from the keeper', () => {
     const world = createWorld({
       seed: (save) => {
         veteran(save);
         save.daily.progress = { levelId: `daily-${TONIGHT}`, path: [1, 0, 3, 4, 5, 2], undos: 1, hints: 0, attempts: 1, moves: 7, activeMs: 9000 };
       },
     });
-    expect(world.save.daily.results[String(TONIGHT)]).toMatchObject({ stars: 2, undos: 1 });
-    expect(world.sheet('daily_done').summary).toBe('First try · 1 step back');
-    expect(world.analytics.count('daily_complete')).toBe(1);
+    expect(world.view.board).toMatchObject({ review: false });
+    expect(world.view.run.line.path).toEqual([1]);
+    expect(world.view.run.complete).toBe(false);
+    expect(world.state().sheet).toBeNull();
+    expect(world.state().interlude).toBeNull();
+    expect(world.save.daily.results[String(TONIGHT)]).toBeUndefined();
+    expect(world.analytics.count('daily_complete')).toBe(0);
+    expect(world.analytics.count('level_complete')).toBe(0);
+    // Drawn now, it is a win like any other.
+    world.view.light();
+    expect(world.save.daily.results[String(TONIGHT)]).toMatchObject({ stars: 3 });
+  });
+
+  it("the same for a friend's island and the player's own watch", async () => {
+    const code = 'zz-3-x-s';
+    const challenge = createWorld({
+      seed: (save) => {
+        veteran(save);
+        save.watch.challenge = { code, progress: { levelId: `watch-${code}`, path: [1, 0, 3, 4, 5, 2], undos: 0, hints: 0, attempts: 1, moves: 5, activeMs: 4000 } };
+      },
+    });
+    challenge.dispatch({ type: 'tab', tab: 'watch' });
+    await challenge.settle();
+    expect(challenge.view.board.run.level.id).toBe(`watch-${code}`);
+    expect(challenge.view.run.line.path).toEqual([1]);
+    expect(challenge.analytics.count('level_complete')).toBe(0);
+
+    const own = createWorld({
+      seed: (save) => {
+        veteran(save);
+        save.watch.progress = { levelId: `watch-${code}`, path: [1, 0, 3, 4, 5, 2], undos: 0, hints: 0, attempts: 1, moves: 5, activeMs: 4000 };
+      },
+    });
+    own.dispatch({ type: 'tab', tab: 'watch' });
+    await own.settle();
+    expect(own.view.board.run.level.id).toBe(`watch-${code}`);
+    expect(own.view.run.line.path).toEqual([1]);
+    expect(own.save.watch).toMatchObject({ solved: 0 });
+    expect(own.analytics.count('level_complete')).toBe(0);
   });
 });
 
@@ -453,6 +499,9 @@ describe('debug mode', () => {
     expect(world.view.board.entrance).toBe('restore');
     expect(world.save.daily.results[String(TONIGHT)]).toBeDefined();
     expect(world.analytics.count('daily_complete')).toBe(1);
+    // The house lights on the island, as after a drawn line; then the sheet.
+    expect(world.state().interlude).not.toBeNull();
+    skipInterlude(world);
     expect(world.sheet('daily_done').kind).toBe('daily_done');
     // Solving again has nothing to act on.
     world.dispatch({ type: 'debug', action: 'solve' });
@@ -468,16 +517,17 @@ describe('debug mode', () => {
 
   it('"solve" also carries the first night forward', () => {
     const world = createWorld({ launch: { debug: true } });
-    for (let board = 0; board < 3; board++) world.dispatch({ type: 'debug', action: 'solve' });
-    expect(world.sheet('prologue').kind).toBe('prologue');
+    for (let board = 0; board < 4; board++) world.dispatch({ type: 'debug', action: 'solve' });
+    expect(world.state().play.controls.map((control) => control.id)).toEqual(['first_night_later', 'first_night_next']);
     expect(world.analytics.count('ftue_step_5')).toBe(1);
+    expect(world.analytics.count('ftue_step_6')).toBe(1);
   });
 
   it('"unlock all" opens every page, house, note and glass', () => {
     const world = debug();
     world.dispatch({ type: 'debug', action: 'unlock_all' });
     expect(world.state().journal.pages).toHaveLength(29);
-    expect(world.state().journal.discoveries.map((note) => note.id)).toEqual(['mirror', 'fog', 'bridge']);
+    expect(world.state().journal.discoveries.map((note) => note.id)).toEqual(['fog', 'mirror', 'bridge']);
     expect(world.state().more.glasses.every((glass) => glass.owned)).toBe(true);
     world.dispatch({ type: 'tab', tab: 'island' });
     expect(world.view.island).toMatchObject({ lit: 28, towerLit: true });
@@ -525,6 +575,8 @@ describe('the test hook', () => {
     hook.setDayOffset(2);
     expect(hook.level()?.id).toBe(`daily-${TONIGHT + 2}`);
     hook.solve();
+    expect(hook.state().interlude).not.toBeNull();
+    world.dispatch({ type: 'interlude_skip' });
     expect(hook.state().sheet?.kind).toBe('daily_done');
 
     world.dispatch({ type: 'sheet', action: 'primary' });
@@ -603,7 +655,7 @@ describe('the store', () => {
 
   it('ignores intents that make no sense where the player is', async () => {
     const world = createWorld({ seed: veteran });
-    world.view.light();
+    lightTonight(world);
     // Under a sheet: no tabs, no controls.
     world.dispatch({ type: 'tab', tab: 'more' });
     world.press('share_result');
@@ -654,14 +706,13 @@ describe('every analytics event has a real call site', () => {
       },
     });
     playFirstNight(first);
-    first.dispatch({ type: 'page_read', id: 'prologue', readMs: 2000, expanded: false, source: 'reward' });
-    first.answer('primary');
-    first.answer('primary');
+    first.press('first_night_next');
+    first.dispatch({ type: 'page_read', id: 'prologue', readMs: 2000, expanded: false, source: 'journal' });
     first.view.light();
     first.view.step(1);
     first.press('hint');
     first.press('restart');
-    first.view.light();
+    lightTonight(first);
     // The share sheet, and its copy button.
     first.answer('secondary');
     first.answer('primary');
@@ -710,14 +761,14 @@ describe('every analytics event has a real call site', () => {
     await third.settle();
     third.view.light();
     third.dispatch({ type: 'tab', tab: 'tonight' });
-    third.view.light();
+    lightTonight(third);
     third.answer('primary');
     third.answer('secondary');
     collect(third);
 
     third.clock.jump(MS_PER_DAY);
     const fourth = third.reload();
-    fourth.view.light();
+    lightTonight(fourth);
     fourth.answer('primary');
     fourth.answer('primary', 'unsure');
     collect(fourth);

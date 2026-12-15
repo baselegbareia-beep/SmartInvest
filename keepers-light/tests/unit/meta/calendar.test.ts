@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GAME } from '../../../src/config/game';
 import { weekdayOf } from '../../../src/core/recipes';
 import {
+  clockTimeText,
   formatCountdown,
   formatDuration,
   formatTime,
@@ -254,5 +255,43 @@ describe('formatTime', () => {
         expect(parseTime(formatTime(hour, minute))).toEqual({ hour, minute });
       }
     }
+  });
+});
+
+describe("clockTimeText: the time of day on the player's own clock", () => {
+  /** 00:00 UTC on a December night: the evening before in Los Angeles, one in the morning in Berlin. */
+  const MIDNIGHT_UTC = Date.UTC(2026, 11, 16);
+  /** Some ICU versions write a narrow no-break space before PM: the words are the same. */
+  const spaced = (text: string): string => text.replace(/\s/g, ' ');
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('in Los Angeles with en-US: the twelve-hour clock, the evening before', () => {
+    expect(spaced(clockTimeText(MIDNIGHT_UTC, 'en-US', 'America/Los_Angeles'))).toBe('4:00 PM');
+    expect(spaced(clockTimeText(MIDNIGHT_UTC + 90 * MINUTE, 'en-US', 'America/Los_Angeles'))).toBe('5:30 PM');
+  });
+
+  it('in Berlin with en-GB: the 24-hour clock, the hour in two digits', () => {
+    expect(clockTimeText(MIDNIGHT_UTC, 'en-GB', 'Europe/Berlin')).toBe('01:00');
+    expect(clockTimeText(MIDNIGHT_UTC + 13 * HOUR, 'en-GB', 'Europe/Berlin')).toBe('14:00');
+    expect(clockTimeText(MIDNIGHT_UTC, 'de-DE', 'Europe/Berlin')).toBe('01:00');
+  });
+
+  it("the game names neither: the device's own locale and time zone decide", () => {
+    const device = Intl.DateTimeFormat().resolvedOptions();
+    expect(clockTimeText(MIDNIGHT_UTC)).not.toContain('UTC');
+    expect(clockTimeText(MIDNIGHT_UTC)).toBe(clockTimeText(MIDNIGHT_UTC, device.locale, device.timeZone));
+  });
+
+  it('with no Intl in the browser, the time in UTC', () => {
+    vi.stubGlobal('Intl', undefined);
+    expect(clockTimeText(MIDNIGHT_UTC)).toBe('00:00 UTC');
+    expect(clockTimeText(MIDNIGHT_UTC + 9 * HOUR + 5 * MINUTE)).toBe('09:05 UTC');
+  });
+
+  it('where Intl refuses (a time zone it does not know), the time in UTC', () => {
+    expect(clockTimeText(MIDNIGHT_UTC, 'en-GB', 'Nowhere/Never')).toBe('00:00 UTC');
   });
 });

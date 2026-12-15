@@ -49,7 +49,8 @@ const MAX_LEVEL_ID_LENGTH = 120;
 const MAX_AB_ENTRIES = 64;
 const MAX_AB_TEXT_LENGTH = 64;
 const MAX_REPAIRS_REPORTED = 40;
-const FTUE_BOARDS = 3;
+/** First-night boards; `ftue.boardsDone` counts the lit ones, 0..4. An older save's 3 means board 4 is next. */
+const FTUE_BOARDS = 4;
 
 /** SaveData.firstSource of a save that never recorded one. */
 const DEFAULT_SOURCE = 'direct';

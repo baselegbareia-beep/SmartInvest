@@ -12,7 +12,6 @@ import {
   ISLAND,
   JOURNAL,
   MORE,
-  PROLOGUE_SHEET,
   REMINDER,
   resultSummary,
   STREAK_CHIP,
@@ -20,8 +19,10 @@ import {
   SURVEY,
 } from '../content/strings';
 import type { LevelRef, PlayMode } from '../contracts/events';
+import type { WatchKey } from '../contracts/levels';
 import type { DailyResult, SaveData, Stars, StreakState } from '../contracts/save';
 import type { ReminderCapability } from '../contracts/services';
+import { watchLapSlot } from '../core/recipes';
 import type { Refusal } from '../core/rules';
 import { mechanicsOf } from '../core/rules';
 import type { LevelRun } from '../core/run';
@@ -42,6 +43,7 @@ import type {
   HudVM,
   IslandVM,
   JournalVM,
+  LapVM,
   MoreVM,
   PageVM,
   SeasonVM,
@@ -62,10 +64,16 @@ export function control(id: ControlId, label: string, style: ControlVM['style'] 
   return { id, label, style, glow: flags.glow ?? false, disabled: flags.disabled ?? false };
 }
 
-export function seasonVM(houses: number): SeasonVM {
+/**
+ * The season bar with `houses` lit. `housesBefore`: the houses lit before a house that was lit just
+ * now, so that the bar fills from there (SeasonVM.fillFrom); null when nothing grows.
+ */
+export function seasonVM(houses: number, housesBefore: number | null = null): SeasonVM {
   const total = GAME.chapterLength;
-  const lit = Math.min(total, Math.max(0, houses));
-  return { lit, total, fill: seasonFill(lit, total, GAME.seasonBarHeadStart), fillFrom: null, label: JOURNAL.season(lit, total) };
+  const clamp = (n: number): number => Math.min(total, Math.max(0, n));
+  const fill = (n: number): number => seasonFill(clamp(n), total, GAME.seasonBarHeadStart);
+  const lit = clamp(houses);
+  return { lit, total, fill: fill(lit), fillFrom: housesBefore === null ? null : fill(housesBefore), label: JOURNAL.season(lit, total) };
 }
 
 /** Page `n` of the journal (0 = prologue) as a card, or null past the end of the chapter. */
@@ -80,10 +88,10 @@ export function discoveryVM(mechanic: Mechanic): DiscoveryVM {
   return { id: note.id, title: note.title, text: note.text, rule: note.rule };
 }
 
-/** A lesson island in words: the line under the title, and what the board says before the first move. */
+/** A lesson island in words: the line under the title, and what the board says before the first move (the mechanic's teach line). */
 export function lessonWords(mechanic: Mechanic): { subtitle: string; caption: string } {
   const note = DISCOVERIES[mechanic];
-  return { subtitle: HEADER.lesson(note.title), caption: CAPTIONS.lesson(note.inSentence) };
+  return { subtitle: HEADER.lesson(note.title), caption: note.teach };
 }
 
 export function hudVM(run: LevelRun): HudVM {
@@ -160,6 +168,21 @@ export function celebrationFor(mode: PlayMode): Celebration {
 }
 
 // --- Header -----------------------------------------------------------------------------------------
+
+/** Boards in a Night Watch lap: LapSlot.at counts 1 to 5 (src/core/recipes.ts watchLapSlot). */
+const LAP_BOARDS = 5;
+
+/** The lap marks for the Night Watch board at `index` of a run on `curve`, or null where the board is in no lap. */
+export function lapVM(index: number, curve: WatchKey['curve']): LapVM | null {
+  const slot = watchLapSlot(index, curve);
+  return slot === null ? null : { at: slot.at, peak: slot.peak, label: HEADER.lapLabel(slot.at, slot.peak) };
+}
+
+/** The lap (1, 2, ...) that the Night Watch board at `index` finishes, or null when it is not a lap's last board. */
+export function lapFinished(index: number, curve: WatchKey['curve']): number | null {
+  const slot = watchLapSlot(index, curve);
+  return slot !== null && slot.at === LAP_BOARDS ? Math.floor(index / LAP_BOARDS) + 1 : null;
+}
 
 /** A broken streak that can still be mended, when the streak is shown at all. */
 export function repairPending(streak: StreakState, rules: Tunables['streak']): StreakState['broken'] {
@@ -410,13 +433,6 @@ export function moreVM(input: MoreInput): MoreVM {
 
 // --- Sheets -----------------------------------------------------------------------------------------
 
-export function prologueSheet(tunables: Tunables, primary: string): Sheet {
-  const page: PageVM = storyShown(tunables)
-    ? pageVM(0, false)!
-    : { n: 0, label: PROLOGUE_SHEET.plainLabel, short: PROLOGUE_SHEET.plainText, more: '', fresh: false };
-  return { kind: 'prologue', title: PROLOGUE_SHEET.title, page, primary, secondary: PROLOGUE_SHEET.tomorrow };
-}
-
 export interface DailyDoneInput {
   outcome: DailyOutcome;
   tunables: Tunables;
@@ -426,36 +442,52 @@ export interface DailyDoneInput {
   nowMs: number;
   /** True when this daily belonged to an earlier night and tonight's puzzle is still to come. */
   late: boolean;
+  /** No other night's result is kept: this is the player's first lit daily. */
+  first: boolean;
+  /** The island interlude said the house line already (the sheet rises over the island). */
+  houseSaid: boolean;
+  /** When the night after this one begins, on the player's own clock (src/meta/calendar.ts clockTimeText). */
+  nextAtClock: string;
 }
 
-function streakLine(outcome: DailyOutcome): string {
+/** Null on the night a streak starts: one night is no news, and the sheet stays short. */
+function streakLine(outcome: DailyOutcome): string | null {
   const current = outcome.streakAfter.current;
   if (!outcome.streakCounted) return DAILY_DONE.streakUnchanged(current);
-  const line = current === 1 ? DAILY_DONE.streakFirst : DAILY_DONE.streakRow(current);
+  if (current === 1) return null;
+  const line = DAILY_DONE.streakRow(current);
   return outcome.earnedFreeze ? `${line} ${DAILY_DONE.freezeEarned}` : line;
 }
 
+/**
+ * The done-for-today sheet. The player's first lit daily (not a late one) has the first layout:
+ * "Done for today" and "Another island" side by side and equally plain, one line saying what
+ * Night Watch is, and Share as a quiet line (SheetAction: primary Done, tertiary Another island,
+ * secondary Share). Every other has the usual one.
+ */
 export function dailyDoneSheet(input: DailyDoneInput): Sheet {
   const { outcome, tunables, late } = input;
   const result: DailyResult = outcome.result;
   const story = storyShown(tunables);
+  const first = input.first && !late;
   return {
     kind: 'daily_done',
     title: DAILY_DONE.title(result.night),
     stars: result.stars,
     summary: resultSummary(result),
     streakLine: tunables.streak.mode === 'none' ? null : streakLine(outcome),
-    houseLine: outcome.house === null ? DAILY_DONE.housesAllLit : DAILY_DONE.house(outcome.house),
-    season: seasonVM(input.houses),
+    houseLine: input.houseSaid ? null : outcome.house === null ? DAILY_DONE.housesAllLit : DAILY_DONE.house(outcome.house),
+    // The bar grows to tonight's house from where it stood before it.
+    season: seasonVM(input.houses, outcome.house === null ? null : input.houses - 1),
     page: story && outcome.page !== null ? pageVM(outcome.page, true, DAILY_DONE.pageLabel(outcome.page)) : null,
     unlocks: outcome.glasses.map((id) => DAILY_DONE.glass(glassById(id).name)),
     chapterComplete: outcome.chapterComplete ? CHAPTER_ONE.complete : null,
     shareLabel: CONTROLS.share(tunables.share.wording),
-    watchLabel: late ? null : DAILY_DONE.watchOffer,
+    watchLabel: late ? null : first ? DAILY_DONE.another : DAILY_DONE.watchOffer,
     doneLabel: late ? DAILY_DONE.lateDone : DAILY_DONE.done,
-    closing: late ? DAILY_DONE.lateClosing(result.night) : dailyClosing(result.night, input.nowMs),
-    layout: 'usual',
-    watchNote: null,
+    closing: late ? DAILY_DONE.lateClosing(result.night) : dailyClosing(result.night, input.nowMs, input.nextAtClock),
+    layout: first ? 'first' : 'usual',
+    watchNote: first ? DAILY_DONE.watchNote : null,
   };
 }
 
@@ -464,11 +496,11 @@ export function dailyDoneSheet(input: DailyDoneInput): Sheet {
  * counts to the start of the night after that one, not to the next midnight after now: a sheet
  * left open past 00:00 UTC says the next puzzle is ready, as the Tonight tab's line does
  * (nextPuzzleText, src/ui/lib/time.ts). In whole minutes, rounded up, as that line counts, so the
- * two agree at every minute.
+ * two agree at every minute. `nextAtClock`: that start on the player's own clock ('01:00').
  */
-export function dailyClosing(night: number, nowMs: number): string {
+export function dailyClosing(night: number, nowMs: number, nextAtClock: string): string {
   const left = nightStartMs(night + 1) - nowMs;
-  return left > 0 ? DAILY_DONE.closing(formatCountdown(left)) : DAILY_DONE.closingReady(night);
+  return left > 0 ? DAILY_DONE.closing(nextAtClock, formatCountdown(left)) : DAILY_DONE.closingReady(night);
 }
 
 export function challengeDoneSheet(run: { attempts: number; undos: number; hints: number }, stars: Stars): Sheet {

@@ -1,10 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import type { AppState } from '../../../src/app/state';
+import { GAME } from '../../../src/config/game';
+import { DISCOVERIES } from '../../../src/content/discoveries';
 import { CAPTIONS } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
 import type { LevelRun } from '../../../src/core/run';
 import type { Hint } from '../../../src/core/types';
-import { createWorld, mirrorFogBoard, pondBoard, POND_STUCK, TONIGHT, veteran, type Fakes, type World } from './helpers';
+import {
+  createWorld,
+  mirrorBoard,
+  mirrorFogBoard,
+  pondBoard,
+  POND_STUCK,
+  rowBoard,
+  skipInterlude,
+  TONIGHT,
+  veteran,
+  type Fakes,
+  type World,
+} from './helpers';
 
 /**
  * ui-11, the last piece: PlayVM.caption.said. A live region speaks only when its text changes, so
@@ -155,6 +169,7 @@ describe('a caption said again (ui-11)', () => {
     world.view.emit('refused', { reason: 'fog', cell: 5, must: null });
     expect(caption(world).said).toBe(0);
     world.view.celebrate();
+    skipInterlude(world);
     world.sheet('daily_done');
     world.press('hint');
     world.app.shortcut('hint');
@@ -452,5 +467,179 @@ describe('the step-back mark across a return to its tab (R3-2)', () => {
 describe('the words of a hard first week (playtest-3)', () => {
   it('say that help never runs out, in the decided words', () => {
     expect(CAPTIONS.hardNight).toBe("This is one of the week's harder islands. Undo and hints never run out.");
+  });
+});
+
+describe('the opening line at the keeper (H19)', () => {
+  /** A streak of seven resting after a week away. */
+  const restingStreak = (save: SaveData): void => {
+    veteran(save);
+    save.streak = { current: 7, best: 7, lastNight: TONIGHT - 7, freezes: 2, broken: null };
+  };
+  /** Tonight's puzzle is a hard one with a mirror, and the mirrors' first night carries none: no small island can come first. */
+  const hardMirrorTonight = (fakes: Fakes): void => {
+    const board = mirrorBoard(`daily-${TONIGHT}`);
+    fakes.levels.dailies[TONIGHT] = { ...board, grade: { ...board.grade, tier: 'hard' } };
+    fakes.levels.dailies[GAME.mechanicDebutNight.mirror] = pondBoard(`daily-${GAME.mechanicDebutNight.mirror}`);
+  };
+  const mirrorsOnWatch = (fakes: Fakes): void => {
+    fakes.levels.watchBoard = (_key, id) => mirrorBoard(id);
+  };
+
+  it("on tonight's puzzle: a resting streak first, then the new rule, then the word for a hard night", () => {
+    const resting = createWorld({ seed: restingStreak, prepare: hardMirrorTonight });
+    resting.sheet('streak_repair');
+    resting.answer('dismiss');
+    expect(caption(resting)).toMatchObject({ text: CAPTIONS.restingStreak, tone: 'calm', spoken: false });
+    // The rule is met all the same: its tiles pulse, and its note waits in the journal.
+    expect(resting.view.board.spotlight).toEqual(['mirror']);
+    expect(resting.save.discoveries.mirror).toBeDefined();
+
+    const newRule = createWorld({ seed: veteran, prepare: hardMirrorTonight });
+    expect(caption(newRule)).toMatchObject({ text: DISCOVERIES.mirror.teach, tone: 'calm', spoken: false });
+
+    const known = createWorld({
+      seed: (save) => {
+        veteran(save);
+        save.discoveries.mirror = 1;
+      },
+      prepare: hardMirrorTonight,
+    });
+    expect(caption(known)).toMatchObject({ text: CAPTIONS.hardNight, tone: 'calm', spoken: false });
+  });
+
+  it('on Night Watch: the word that this island mends a resting streak first, then the new rule', async () => {
+    const resting = createWorld({ seed: restingStreak, prepare: mirrorsOnWatch });
+    resting.answer('dismiss');
+    resting.dispatch({ type: 'tab', tab: 'watch' });
+    await resting.settle();
+    expect(caption(resting)).toMatchObject({ text: CAPTIONS.mendHere, tone: 'calm' });
+
+    const plain = createWorld({ seed: veteran, prepare: mirrorsOnWatch });
+    plain.dispatch({ type: 'tab', tab: 'watch' });
+    await plain.settle();
+    expect(caption(plain)).toMatchObject({ text: DISCOVERIES.mirror.teach, tone: 'calm' });
+  });
+
+  it('the rule goes with the first move and comes back with the line at the keeper; on the next visit it is no longer new', () => {
+    const world = createWorld({ seed: veteran, prepare: hardMirrorTonight });
+    world.view.step(1);
+    expect(caption(world).text).toBe('');
+    world.press('undo');
+    expect(caption(world).text).toBe(DISCOVERIES.mirror.teach);
+    const again = world.reload({ prepare: hardMirrorTonight });
+    expect(again.view.board.spotlight).toEqual([]);
+    expect(caption(again).text).toBe(CAPTIONS.hardNight);
+  });
+});
+
+/**
+ * H21: the first time a line cuts tiles off where a board can be lost, the board says so; Undo
+ * glows whenever tiles are cut off. The fake board does not count them itself: a test reports the
+ * count with strand(), as the real board does when it changes. On the pond (0 K 2 / 3 4 5) the
+ * line K 4 3 cuts 2 and 5 off; K 4 3 0 is stuck as well.
+ */
+describe('tiles cut off by the line (H21)', () => {
+  const strandedWords = { text: CAPTIONS.stranded, tone: 'notice', spoken: true };
+  const undoGlows = (world: World): boolean => world.state().play.controls.find((control) => control.id === 'undo')?.glow === true;
+  const toldInStore = (world: World): boolean => (JSON.parse(world.store.get(GAME.storage.save) ?? '{}') as SaveData).ftue.strandedTold;
+
+  it('the first time, the board says why and Undo glows; the save keeps at once that it was said', () => {
+    const world = createWorld({ seed: veteran });
+    world.view.play([4, 3]);
+    expect(undoGlows(world)).toBe(false);
+    world.view.strand(2);
+    expect(caption(world)).toMatchObject(strandedWords);
+    expect(undoGlows(world)).toBe(true);
+    // Written at once, not with the next timed save: the page may be gone a moment later.
+    expect(toldInStore(world)).toBe(true);
+
+    // Reached again: no words, no glow.
+    world.press('undo');
+    world.view.strand(0);
+    expect(caption(world).text).toBe('');
+    expect(undoGlows(world)).toBe(false);
+
+    // Cut off again on this board: the words are this board's for as long as tiles are cut off here.
+    world.view.step(3);
+    world.view.strand(2);
+    expect(caption(world)).toMatchObject(strandedWords);
+  });
+
+  it('said once per player: on another board, and on a later visit, Undo glows without words', async () => {
+    const world = createWorld({ seed: veteran });
+    world.view.play([4, 3]);
+    world.view.strand(2);
+    expect(caption(world).text).toBe(CAPTIONS.stranded);
+
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    world.view.play([4, 3]);
+    world.view.strand(2);
+    expect(caption(world).text).toBe('');
+    expect(undoGlows(world)).toBe(true);
+
+    const later = world.reload();
+    later.press('restart');
+    later.view.play([4, 3]);
+    later.view.strand(2);
+    expect(caption(later).text).toBe('');
+    expect(undoGlows(later)).toBe(true);
+  });
+
+  it('a stuck line says so first; one step back, the tiles still cut off get the words', () => {
+    const world = createWorld({ seed: veteran });
+    world.view.play(POND_STUCK);
+    world.view.strand(2);
+    expect(caption(world).text).toBe(CAPTIONS.stuck);
+    expect(world.save.ftue.strandedTold).toBe(false);
+    world.press('undo');
+    expect(caption(world)).toMatchObject(strandedWords);
+    expect(undoGlows(world)).toBe(true);
+    expect(world.save.ftue.strandedTold).toBe(true);
+  });
+
+  it('a count the board gives before the step that made it waits behind the words already up, and is kept as said once on screen', () => {
+    const world = createWorld({ seed: veteran });
+    world.view.step(4);
+    world.view.emit('refused', { reason: 'mirror', cell: 0, must: null });
+    // The board counts as it applies the step, before it reports the step itself.
+    world.view.strand(2);
+    expect(caption(world).text).toBe(CAPTIONS.mirror(null));
+    expect(world.save.ftue.strandedTold).toBe(false);
+    world.view.step(3);
+    expect(caption(world)).toMatchObject(strandedWords);
+    expect(toldInStore(world)).toBe(true);
+  });
+
+  it("the first night's teaching boards never say it, though Undo glows on the third; the fourth board does", () => {
+    const world = createWorld({ prepare: (fakes) => (fakes.levels.ftue = (n) => (n >= 3 ? pondBoard(`ftue-${n}`) : rowBoard(`ftue-${n}`))) });
+    world.view.light();
+    world.view.light();
+    expect(world.view.board.run.level.id).toBe('ftue-3');
+    world.view.play([4, 3]);
+    world.view.strand(2);
+    expect(caption(world).text).toBe('');
+    expect(undoGlows(world)).toBe(true);
+    expect(world.save.ftue.strandedTold).toBe(false);
+
+    world.press('undo');
+    world.press('undo');
+    world.view.strand(0);
+    world.view.light();
+    expect(world.view.board.run.level.id).toBe('ftue-4');
+    world.view.play([4, 3]);
+    world.view.strand(2);
+    expect(caption(world)).toMatchObject(strandedWords);
+    expect(undoGlows(world)).toBe(true);
+    expect(world.save.ftue.strandedTold).toBe(true);
+  });
+
+  it('a count from a board that is no longer played is not taken: a lit board says nothing of it', () => {
+    const world = createWorld({ seed: veteran });
+    world.view.playSolution();
+    world.view.strand(1);
+    expect(world.save.ftue.strandedTold).toBe(false);
+    expect(world.state().play.controls).toEqual([]);
   });
 });

@@ -57,7 +57,7 @@ async function lessonComes(page: Page, mechanic: Mechanic): Promise<void> {
   const now = await snapshot(page);
   expect(now.subtitle).toBe(HEADER.lesson(DISCOVERIES[mechanic].title));
   expect(now.controls).toContain('skip_lesson');
-  expect(now.caption).toBe(CAPTIONS.lesson(DISCOVERIES[mechanic].inSentence));
+  expect(now.caption).toBe(DISCOVERIES[mechanic].teach);
 }
 
 test('a newcomer on night 35 gets the mirror, fog and bridge lessons in order, then tonight', async ({ page, context }) => {

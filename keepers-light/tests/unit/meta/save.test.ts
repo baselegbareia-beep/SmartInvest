@@ -324,6 +324,31 @@ describe('parseSave: the fields added after the first release', () => {
   });
 });
 
+describe('parseSave: ftue.boardsDone counts the four boards of the first night', () => {
+  it.each([[0], [3], [4]])('a stored %j is kept', (value) => {
+    const result = parse(withValue('ftue.boardsDone', value));
+    expect(result.repairs).toEqual([]);
+    expect(result.save.ftue.boardsDone).toBe(value);
+  });
+
+  it('a save of the three-board first night, left after its third board, loads as it was: the fourth board is next', () => {
+    const stored = JSON.parse(JSON.stringify(busySave())) as { ftue: Record<string, unknown> };
+    stored.ftue = { boardsDone: 3, done: false, skipped: false };
+    const result = parse(stored);
+    expect(result).toMatchObject({ fresh: false, repaired: false, future: false, repairs: [] });
+    expect(result.save.ftue).toEqual({ boardsDone: 3, done: false, skipped: false, strandedTold: false });
+    expect(result.save.v).toBe(1);
+  });
+
+  it('the very save the v14 build (9af33a3) stored at its prologue sheet loads as it was, with nothing repaired: the fourth board is next', () => {
+    // As localStorage held it after that build's three first-night boards (H27).
+    const stored = '{"v":1,"playerId":"ae56e99650e3819c5028ccb7ce6f4779","createdAt":1797298575152,"lastSeenAt":1797298575152,"firstSource":"direct","ftue":{"boardsDone":3,"done":false,"skipped":false},"daily":{"results":{},"progress":null,"lastLine":null},"streak":{"current":0,"best":0,"lastNight":null,"freezes":2,"broken":null},"chapter":{"pages":0,"houses":0,"read":[]},"discoveries":{},"watch":{"seedBase":1726945830,"level":0,"solved":0,"clean":0,"progress":null,"challenge":null},"cosmetics":{"owned":["amber"],"equipped":"amber"},"settings":{"sound":true,"ambience":true,"haptics":true,"contrast":"normal","textSize":"standard","reduceMotion":null,"analytics":true,"reminders":{"enabled":false,"hour":20,"minute":0}},"reminders":{"promptedAt":null,"decision":null,"lastNotifiedNight":null},"stats":{"playMs":0,"sessions":1,"levelsCompleted":0,"cleanLines":0,"undos":0,"hints":0,"daysPlayed":[],"playMsByDay":{}},"wellbeing":{"lastSurveyAt":null,"answers":[]},"ab":{}}';
+    const result = parseSave(stored, NOW, seededRandom(99));
+    expect(result).toMatchObject({ fresh: false, repaired: false, future: false, repairs: [] });
+    expect(result.save).toEqual({ ...(JSON.parse(stored) as SaveData), ftue: { boardsDone: 3, done: false, skipped: false, strandedTold: false } });
+  });
+});
+
 describe('parseSave: ftue.strandedTold, added without a version bump', () => {
   /** The busy save as a build before the field wrote it. */
   function withoutField(): Record<string, unknown> {
@@ -404,7 +429,7 @@ describe('parseSave: one damaged field falls back alone', () => {
     ['firstSource', 'a'.repeat(25), 'direct'],
     ['firstSource', ['share_daily'], 'direct'],
     // first night
-    ['ftue.boardsDone', 4, 0],
+    ['ftue.boardsDone', 5, 0],
     ['ftue.boardsDone', -1, 0],
     ['ftue.boardsDone', 1.5, 0],
     ['ftue.boardsDone', '2', 0],

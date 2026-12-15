@@ -47,6 +47,13 @@ const MAX_TEXTURE_SIDE = 2048;
  * covers the last frame.
  */
 const LIGHTING_MS = 840;
+/**
+ * The house's window warms from WINDOW_WARM_FROM_MS into its lighting and is fully lit
+ * WINDOW_WARM_MS later, at WINDOW_LIT_MS: the moment the scene reports the house lit (onHouseLit).
+ */
+const WINDOW_WARM_FROM_MS = 230;
+const WINDOW_WARM_MS = 410;
+const WINDOW_LIT_MS = WINDOW_WARM_FROM_MS + WINDOW_WARM_MS;
 /** One full turn of the tower's beam, milliseconds. */
 const BEAM_TURN_MS = 18000;
 /** A tap may wander this far between press and release, CSS pixels; further is a drag and picks nothing. */
@@ -67,8 +74,16 @@ const SPARKS: readonly (readonly [number, number])[] = [
 
 interface Lighting {
   house: number;
-  /** performance.now() when the lighting began. */
-  startedAt: number;
+  /**
+   * The game's frame (Phaser's step counter) in which the lighting began. That frame paints and
+   * uploads the whole picture, which takes a while on a slow device, so the lighting's clock
+   * starts on a later one: timed from inside it, the path's growth would be over before it is seen.
+   */
+  frame: number;
+  /** performance.now() at the lighting's first update after that frame (its time zero), or null before it. */
+  startedAt: number | null;
+  /** Whether onHouseLit has been called for this lighting: once, whether it runs to its end or is cut short. */
+  told: boolean;
   image: Phaser.GameObjects.Image;
   halo: Phaser.GameObjects.Image;
   sparks: Phaser.GameObjects.Image[];
@@ -104,8 +119,10 @@ export class IslandScene extends Phaser.Scene {
 
   onHouse: ((house: number | null) => void) | null = null;
   /**
-   * For the window of IslandModel.justLit's house when it is fully lit, with that house's 1-based
-   * number. Nothing in this scene calls it in this build.
+   * Called once for each house the scene lights (IslandModel.justLit), with its 1-based number,
+   * when its window is fully lit: WINDOW_LIT_MS into the lighting; at once when the house is
+   * painted lit without one (reduced motion); or when a lighting is cut short before then (a new
+   * size or model), since the picture then shows the house lit.
    */
   onHouseLit: ((house: number) => void) | null = null;
 
@@ -208,7 +225,14 @@ export class IslandScene extends Phaser.Scene {
     const size = this.scale.gameSize;
     const resized = this.layout === null || this.layout.width !== size.width || this.layout.height !== size.height;
     if (this.stale || resized || this.measureCssPx() !== this.cssPx) this.refresh();
-    if (this.lighting) this.stepLighting(performance.now() - this.lighting.startedAt);
+    const lighting = this.lighting;
+    if (!lighting) return;
+    if (lighting.startedAt === null) {
+      // The frame that began it has not been drawn yet: see Lighting.frame.
+      if (this.game.loop.frame <= lighting.frame) return;
+      lighting.startedAt = performance.now();
+    }
+    this.stepLighting(performance.now() - lighting.startedAt);
   }
 
   // --- Building the picture -----------------------------------------------------------------------
@@ -268,12 +292,14 @@ export class IslandScene extends Phaser.Scene {
 
     // Decide whether the house lit a moment ago still has its animation to play.
     const just = this.model.justLit;
+    let litAtOnce: number | null = null;
     if (just === null) {
       this.animated = null;
     } else if (just !== this.animated) {
       this.animated = just;
       const valid = Number.isInteger(just) && just >= 1 && just <= this.litCount();
       if (valid && !this.model.reduceMotion) this.beginLighting(just, kindle);
+      else if (valid) litAtOnce = just;
     }
 
     this.paintPicture();
@@ -282,6 +308,8 @@ export class IslandScene extends Phaser.Scene {
     this.dress();
     if (kindle && !this.lighting) this.kindleTower();
     this.placeRing(false);
+    // Without its animation the house is painted lit at once: it is lit now that it is on the picture.
+    if (litAtOnce !== null) this.onHouseLit?.(litAtOnce);
   }
 
   /**
@@ -523,7 +551,7 @@ export class IslandScene extends Phaser.Scene {
         )
       : null;
 
-    this.lighting = { house: n, startedAt: performance.now(), image, halo, sparks, growth, kindle };
+    this.lighting = { house: n, frame: this.game.loop.frame, startedAt: null, told: false, image, halo, sparks, growth, kindle };
   }
 
   /**
@@ -547,11 +575,12 @@ export class IslandScene extends Phaser.Scene {
     return { from, to, image, x, y, done: false };
   }
 
-  /** One frame of the lighting, `ms` after its start. Ends it when its time is up. */
+  /** One frame of the lighting, `ms` after its start. Reports the house lit once its window is, and ends the lighting when its time is up. */
   private stepLighting(ms: number): void {
     const lighting = this.lighting;
     const layout = this.layout;
     if (!lighting || !layout) return;
+    if (ms >= WINDOW_LIT_MS) this.tellLit(lighting);
     if (ms >= LIGHTING_MS) {
       this.endLighting(true);
       return;
@@ -575,7 +604,7 @@ export class IslandScene extends Phaser.Scene {
       growth.done = reach >= 1;
     }
 
-    const warm = easeOut(clamp01((ms - 230) / 410));
+    const warm = easeOut(clamp01((ms - WINDOW_WARM_FROM_MS) / WINDOW_WARM_MS));
     lighting.image.setAlpha(warm);
 
     const swell = clamp01((ms - 230) / 610);
@@ -592,7 +621,11 @@ export class IslandScene extends Phaser.Scene {
     });
   }
 
-  /** Ends a lighting, finished or not. `repaint` redraws the picture with the house lit. */
+  /**
+   * Ends a lighting, finished or not. `repaint` redraws the picture with the house lit; without it
+   * the caller repaints (refresh). Either way the house is lit in the picture now, so a lighting cut
+   * short before its window was lit reports the house here.
+   */
   private endLighting(repaint: boolean): void {
     const lighting = this.lighting;
     if (!lighting) return;
@@ -609,6 +642,14 @@ export class IslandScene extends Phaser.Scene {
       this.dress();
       if (lighting.kindle) this.kindleTower();
     }
+    this.tellLit(lighting);
+  }
+
+  /** Calls onHouseLit for the lighting's house, the first time only. */
+  private tellLit(lighting: Lighting): void {
+    if (lighting.told) return;
+    lighting.told = true;
+    this.onHouseLit?.(lighting.house);
   }
 
   // --- Picking --------------------------------------------------------------------------------------

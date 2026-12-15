@@ -70,6 +70,30 @@ export function formatCountdown(ms: number): string {
 }
 
 /**
+ * The time of day of `ms` on the player's own clock, in their own way of writing it: '01:00' in
+ * Berlin, '4:00 PM' in Los Angeles, for 00:00 UTC in December. The game passes only `ms`, so the
+ * device's locale and time zone decide; `locale` and `timeZone` let a test pin both. A 24-hour
+ * clock writes the hour with two digits, as clocks there do ('01:00'; newer Intl data gives '1:00'
+ * for a numeric hour), a 12-hour clock with as many as it needs ('4:00 PM'). Where the browser has
+ * no Intl, or it refuses (an unknown locale or zone, a time out of range), the time is said in
+ * UTC: '00:00 UTC'.
+ */
+export function clockTimeText(ms: number, locale?: string, timeZone?: string): string {
+  if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+    try {
+      const numeric = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZone });
+      const cycle = numeric.resolvedOptions().hourCycle;
+      if (cycle !== 'h23' && cycle !== 'h24') return numeric.format(ms);
+      return new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', timeZone }).format(ms);
+    } catch {
+      // Refused: fall through to UTC, which needs nothing from the browser.
+    }
+  }
+  const at = new Date(ms);
+  return `${formatTime(at.getUTCHours(), at.getUTCMinutes())} UTC`;
+}
+
+/**
  * A length of time for the stats screen: '1 h 05 min', '12 min', '45 s'. Rounded down. Minutes
  * are always shown, two digits wide, once there are hours, so a column of values lines up.
  */

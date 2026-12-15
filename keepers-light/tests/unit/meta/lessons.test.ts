@@ -5,7 +5,7 @@ import type { SaveData } from '../../../src/contracts/save';
 import { createLevelSource } from '../../../src/core/levelSource';
 import { mechanicsOf } from '../../../src/core/rules';
 import type { Level } from '../../../src/core/types';
-import { lessonNight, lessonsDue } from '../../../src/meta/lessons';
+import { lessonCap, lessonNight, lessonsDue, MAX_LESSONS_AFTER_FIRST_NIGHT, MAX_LESSONS_BEFORE_PUZZLE } from '../../../src/meta/lessons';
 import { discover, recordDaily } from '../../../src/meta/progress';
 import { newSave } from '../../../src/meta/save';
 import { DAY, seededRandom } from './helpers';
@@ -161,5 +161,13 @@ describe('lessonNight', () => {
       expect(level.w * level.h, mechanic).toBeLessThanOrEqual(20);
       expect(level.grade.tier, mechanic).not.toBe('hard');
     }
+  });
+});
+
+describe('lessonCap: how many small islands one visit gives before the puzzle', () => {
+  it('one in the visit that played the first night, two in a later one', () => {
+    expect(lessonCap(true)).toBe(1);
+    expect(lessonCap(false)).toBe(2);
+    expect([MAX_LESSONS_AFTER_FIRST_NIGHT, MAX_LESSONS_BEFORE_PUZZLE]).toEqual([1, 2]);
   });
 });

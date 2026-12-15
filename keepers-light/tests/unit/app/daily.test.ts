@@ -1,12 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { PAGES } from '../../../src/content/journal';
+import { DISCOVERIES } from '../../../src/content/discoveries';
 import { CAPTIONS, DAILY_DONE, TOASTS, TONIGHT as TONIGHT_TEXT } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
-import { nightStartMs } from '../../../src/meta/calendar';
+import { clockTimeText, nightStartMs } from '../../../src/meta/calendar';
 import type { Level } from '../../../src/core/types';
+import { seasonVM } from '../../../src/app/viewModels';
 import { nextPuzzleText } from '../../../src/ui/lib/time';
-import { createWorld, mirrorFogBoard, noonOf, pondBoard, POND_STUCK, TONIGHT, veteran, type World } from './helpers';
+import { createWorld, lightTonight, mirrorFogBoard, noonOf, pondBoard, POND_STUCK, skipInterlude, TONIGHT, veteran, type World } from './helpers';
+
+/**
+ * When the next night begins, on the clock of the machine the tests run on (the game passes no
+ * locale or time zone: the player's own are used). The night after TONIGHT unless another is named.
+ */
+function nextAt(night = TONIGHT): string {
+  return clockTimeText(nightStartMs(night + 1));
+}
 
 /** A lit daily for `night`, as recordDaily would have stored it. */
 function litNight(save: SaveData, night: number): void {
@@ -199,56 +209,285 @@ describe('lighting the daily puzzle', () => {
     expect(world.analytics.count('done_for_today_shown')).toBe(0);
   });
 
-  it('after the celebration the done sheet says everything, plainly', () => {
+  it("after the celebration the island takes the stage: tonight's house lights, and the sheet rises over it 1.6 s after its window", () => {
+    const world = start();
+    world.view.playSolution();
+    expect(world.state().badges).toEqual(['journal', 'island']);
+    world.view.celebrate();
+    let state = world.state();
+    expect(state.interlude).toEqual({ text: 'The first house on Skerry Wick is lit.', skipLabel: 'Continue' });
+    expect(state.sheet).toBeNull();
+    expect(state.tab).toBe('tonight');
+    expect(world.view.shown).toBe('island');
+    expect(world.view.island).toMatchObject({ lit: 1, justLit: 1, selected: null, reduceMotion: false });
+    // Under the island, the house's words, spoken; no counters and no buttons.
+    expect(state.play).toMatchObject({ hud: null, caption: { text: DAILY_DONE.house(1), tone: 'calm', spoken: true }, controls: [], done: null });
+    // The player sees the house now: the island tab has nothing new to show for it. The journal's page still waits.
+    expect(state.badges).toEqual(['journal']);
+    expect(state.island.selected).toBeNull();
+    expect(world.analytics.count('done_for_today_shown')).toBe(0);
+    expect(world.analytics.count('map_view')).toBe(0);
+    expect(world.sfx.bells).toEqual([]);
+
+    // The island scene says the window is lit: the house's bells, and the sheet a moment later.
+    world.advance(640);
+    world.view.houseLit(1);
+    expect(world.sfx.bells).toEqual(['house']);
+    world.advance(1599);
+    expect(world.state().sheet).toBeNull();
+    world.advance(1);
+    state = world.state();
+    expect(state.interlude).toBeNull();
+    expect(state.sheet?.kind).toBe('daily_done');
+    expect(world.view.shown).toBe('island');
+    expect(world.analytics.last('done_for_today_shown')).toEqual({ day: TONIGHT, streak: 1 });
+    // The stars ring in one by one as the sheet shows them (H15).
+    expect(world.sfx.bells).toEqual(['house', 'star:1']);
+    world.advance(359);
+    expect(world.sfx.bells).toEqual(['house', 'star:1', 'star:2']);
+    world.advance(1);
+    expect(world.sfx.bells).toEqual(['house', 'star:1', 'star:2', 'star:3']);
+    // The safety wait went with the window: nothing opens a second sheet.
+    world.advance(5000);
+    expect(world.analytics.count('done_for_today_shown')).toBe(1);
+  });
+
+  it('a tap during the island opens the sheet at once, and nothing that was waiting opens it again', () => {
     const world = start();
     world.view.light();
+    world.dispatch({ type: 'interlude_skip' });
+    expect(world.state().interlude).toBeNull();
+    expect(world.sheet('daily_done').houseLine).toBeNull();
+    expect(world.analytics.count('done_for_today_shown')).toBe(1);
+    // The window lights under the sheet: it rings nothing, and no timer opens the sheet again.
+    world.view.houseLit(1);
+    world.advance(5000);
+    expect(world.analytics.count('done_for_today_shown')).toBe(1);
+    expect(world.sfx.bells).toEqual(['star:1', 'star:2', 'star:3']);
+    world.dispatch({ type: 'interlude_skip' });
+    expect(world.analytics.count('done_for_today_shown')).toBe(1);
+    expect(world.sheet('daily_done').kind).toBe('daily_done');
+  });
+
+  it('an island that never says its window is lit (a hidden page, a canvas that failed): the sheet opens 3 s after the island came', () => {
+    const world = start();
+    world.view.light();
+    world.advance(2999);
+    expect(world.state().sheet).toBeNull();
+    expect(world.state().interlude).not.toBeNull();
+    world.advance(1);
+    expect(world.state().interlude).toBeNull();
+    expect(world.sheet('daily_done').houseLine).toBeNull();
+    // A window reported after that rings nothing.
+    world.view.houseLit(1);
+    expect(world.sfx.bells).not.toContain('house');
+  });
+
+  it('only the window of tonight\'s house counts, and only once', () => {
+    const world = start();
+    world.view.light();
+    world.view.houseLit(2);
+    world.advance(1600);
+    expect(world.state().sheet).toBeNull();
+    expect(world.sfx.bells).toEqual([]);
+    world.view.houseLit(1);
+    world.view.houseLit(1);
+    expect(world.sfx.bells).toEqual(['house']);
+    world.advance(1599);
+    expect(world.state().sheet).toBeNull();
+    world.advance(1);
+    world.sheet('daily_done');
+  });
+
+  it('progress erased while the island shows tonight\'s house (the debug panel can): no sheet follows, and the new first night has the stage', () => {
+    const world = start();
+    world.view.light();
+    world.dispatch({ type: 'erase_progress' });
+    expect(world.state().interlude).toBeNull();
+    expect(world.state().bare).toBe(true);
+    expect(world.view.shown).toBe('board');
+    expect(world.view.board.run.level.id).toBe('ftue-1');
+    // The old island says its window is lit, and the waits run out: nothing of the erased win comes back.
+    world.view.houseLit(1);
+    world.advance(5000);
+    expect(world.state().sheet).toBeNull();
+    expect(world.state().interlude).toBeNull();
+    expect(world.sfx.bells).toEqual([]);
+  });
+
+  it('progress erased while the done sheet\'s stars ring: the bells stop and the new glass is not announced', () => {
+    const world = start(regular(6));
+    lightTonight(world);
+    expect(world.sheet('daily_done').unlocks).toHaveLength(1);
+    expect(world.sfx.bells).toEqual(['star:1']);
+    world.dispatch({ type: 'erase_progress' });
+    world.advance(5000);
+    expect(world.sfx.bells).toEqual(['star:1']);
+    expect(world.sfx.sounds).not.toContain('unlock');
+    expect(world.state().sheet).toBeNull();
+  });
+
+  it('the tabs wait while the island shows tonight\'s house', () => {
+    const world = start();
+    world.view.light();
+    for (const tab of ['island', 'journal', 'watch', 'more'] as const) world.dispatch({ type: 'tab', tab });
+    expect(world.state().tab).toBe('tonight');
+    expect(world.view.shown).toBe('island');
+    expect(world.state().interlude).not.toBeNull();
+    expect(world.analytics.count('map_view')).toBe(0);
+  });
+
+  it('a page sent to the background during the island comes back to the island, and to the sheet over it once that is due', () => {
+    const world = start();
+    world.view.light();
+    world.app.pageHidden();
+    expect(world.view.shown).toBe('none');
+    world.app.pageVisible();
+    expect(world.view.shown).toBe('island');
+    expect(world.state().interlude).not.toBeNull();
+    // Away past the safety wait: a hidden island says nothing, so the sheet opened meanwhile, over the island.
+    world.app.pageHidden();
+    world.advance(3000);
+    expect(world.state().interlude).toBeNull();
+    world.app.pageVisible();
+    expect(world.view.shown).toBe('island');
+    expect(world.sheet('daily_done').houseLine).toBeNull();
+    world.answer('primary');
+    expect(world.view.shown).toBe('board');
+  });
+
+  it('with reduced motion the house is shown lit at once; its bells ring as the island says so, and the sheet comes 1.6 s later, without star bells', () => {
+    const world = start((save) => {
+      veteran(save);
+      save.settings.reduceMotion = true;
+    });
+    world.view.light();
+    expect(world.view.island).toMatchObject({ justLit: 1, reduceMotion: true });
+    expect(world.state().interlude).not.toBeNull();
+    world.view.houseLit(1);
+    expect(world.sfx.bells).toEqual(['house']);
+    world.advance(1600);
+    world.sheet('daily_done');
+    world.advance(1000);
+    expect(world.sfx.bells).toEqual(['house']);
+  });
+
+  it("in the 'minimal' arm the island shows the house lit at once, as with reduced motion, and only for the interlude", () => {
+    const world = start(veteran, { tunables: { juice: 'minimal' } });
+    world.view.light();
+    expect(world.view.island).toMatchObject({ justLit: 1, reduceMotion: true });
+    skipInterlude(world);
+    world.answer('primary');
+    world.dispatch({ type: 'tab', tab: 'island' });
+    expect(world.view.island.reduceMotion).toBe(false);
+  });
+
+  it('"Done for today" gives the stage back to the lit board under the lighthouse', () => {
+    const world = start();
+    lightTonight(world);
+    expect(world.view.shown).toBe('island');
+    world.answer('primary');
+    expect(world.state().sheet).toBeNull();
+    expect(world.view.shown).toBe('board');
+    expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
+    expect(world.state().play.done?.text).toBe(TONIGHT_TEXT.done);
+  });
+
+  it('"Share result" opens the share sheet over the done sheet, which is there again when it closes', () => {
+    const world = start();
+    lightTonight(world);
+    world.answer('secondary');
+    world.sheet('share');
+    world.answer('dismiss');
+    expect(world.sheet('daily_done').layout).toBe('first');
+    expect(world.view.shown).toBe('island');
+  });
+
+  it("the first lit daily's sheet: Done for today and Another island side by side, neither highlighted, one line on Night Watch, and Share quiet", () => {
+    const world = start();
+    lightTonight(world);
     const sheet = world.sheet('daily_done');
-    expect(world.analytics.last('done_for_today_shown')).toEqual({ day: TONIGHT, streak: 1 });
     expect(sheet).toEqual({
       kind: 'daily_done',
       title: `Night ${TONIGHT} is lit`,
       stars: 3,
       summary: 'First try · clean line',
-      streakLine: 'The first night of a new streak.',
-      houseLine: 'The first house on Skerry Wick is lit.',
-      season: { lit: 1, total: 28, fill: world.state().journal.season.fill, fillFrom: null, label: '1 of 28 houses lit' },
+      // A streak of one says nothing yet.
+      streakLine: null,
+      // The island said it.
+      houseLine: null,
+      season: { lit: 1, total: 28, fill: world.state().journal.season.fill, fillFrom: seasonVM(0).fill, label: '1 of 28 houses lit' },
       page: { n: 1, label: 'Page 1', short: PAGES[0]!.short, more: PAGES[0]!.more, fresh: true },
       unlocks: [],
       chapterComplete: null,
       shareLabel: 'Share result',
-      watchLabel: 'One more night in Night Watch',
+      watchLabel: 'Another island',
       doneLabel: 'Done for today',
-      closing: "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 12 h.",
+      closing: `The next island arrives at ${nextAt()}, in 12 h.`,
+      layout: 'first',
+      watchNote: 'Night Watch has more islands, as many as you like.',
+    });
+    expect(sheet.season.fillFrom).toBeLessThan(sheet.season.fill);
+    expect(world.view.inputEnabled).toBe(false);
+  });
+
+  it('the first sheet says it all in under 45 words, outside the journal page', () => {
+    const world = start();
+    lightTonight(world);
+    const { page: _page, kind: _kind, stars: _stars, layout: _layout, season, ...said } = world.sheet('daily_done');
+    const texts = [...Object.values(said).flat(), season.label].filter((text): text is string => typeof text === 'string');
+    const words = texts.join(' ').split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
+    expect(words.length).toBeLessThan(45);
+  });
+
+  it('every later sheet is laid out as before: Share and Done, and Night Watch as a quiet offer', () => {
+    const world = start(regular(2));
+    lightTonight(world);
+    expect(world.sheet('daily_done')).toMatchObject({
+      streakLine: '3 nights in a row.',
+      houseLine: null,
+      season: { lit: 3, fillFrom: seasonVM(2).fill, fill: seasonVM(3).fill },
+      watchLabel: 'One more night in Night Watch',
       layout: 'usual',
       watchNote: null,
+      closing: `The next island arrives at ${nextAt()}, in 12 h.`,
     });
-    expect(sheet.season.fill).toBeGreaterThan(0);
-    expect(world.view.inputEnabled).toBe(false);
+  });
+
+  it('a first lit daily that is late keeps its own sheet, laid out as before', () => {
+    const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 10_100 });
+    world.view.play([0, 3]);
+    world.advance(20_000);
+    world.view.play([4, 5, 2]);
+    world.view.celebrate();
+    expect(world.state().interlude).toBeNull();
+    expect(world.sheet('daily_done')).toMatchObject({ layout: 'usual', watchLabel: null, watchNote: null, houseLine: DAILY_DONE.house(1), closing: DAILY_DONE.lateClosing(TONIGHT) });
   });
 
   it('left open across a minute, the sheet says the time left as the Tonight tab behind it does', () => {
     const world = start();
-    world.view.light();
-    const said = (): { sheet: string; tab: string } => {
-      const done = world.state().play.done;
-      if (!done) throw new Error('Tonight shows no done note');
-      // The interface reads the real clock (src/ui/view/play.ts); this world's clock has no debug offset.
-      return { sheet: world.sheet('daily_done').closing, tab: nextPuzzleText(done.nextAtMs, world.clock.now()) };
-    };
-    expect(said()).toEqual({ sheet: "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 12 h.", tab: 'Next puzzle in 12 h' });
+    lightTonight(world);
+    // The sheet's line, and what the Tonight tab says under the lit board once the sheet is closed
+    // (until then the island is behind the sheet). The interface reads the real clock
+    // (src/ui/view/play.ts); this world's clock has no debug offset.
+    const said = (): { sheet: string; tab: string } => ({
+      sheet: world.sheet('daily_done').closing,
+      tab: nextPuzzleText(nightStartMs(TONIGHT + 1), world.clock.now()),
+    });
+    expect(said()).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 12 h.`, tab: 'Next puzzle in 12 h' });
 
     // Just over a minute later the tab's note has moved on; the sheet's line moves with it.
     world.advance(61_000);
-    expect(said()).toEqual({
-      sheet: "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 11 h 59 min.",
-      tab: 'Next puzzle in 11 h 59 min',
-    });
+    expect(said()).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 11 h 59 min.`, tab: 'Next puzzle in 11 h 59 min' });
     // Once per change, not on every tick.
     const published = world.states.length;
     world.advance(10_000);
     expect(world.states.length).toBe(published);
     world.advance(55_000);
     expect(said().sheet).toContain('in 11 h 58 min.');
+    // The tab counts to the same moment.
+    world.answer('primary');
+    expect(world.state().play.done?.nextAtMs).toBe(nightStartMs(TONIGHT + 1));
   });
 
   /**
@@ -259,19 +498,21 @@ describe('lighting the daily puzzle', () => {
   describe('left open across 00:00 UTC', () => {
     const MINUTE = 60_000;
 
-    /** The sheet's line and the tab's note now; the interface reads the real clock, without the debug offset. */
+    /**
+     * The sheet's line, and the note the Tonight tab shows under the lit board once the sheet is
+     * closed (its nextAtMs is checked in '"Done for today" closes the sheet...'); the interface
+     * reads the real clock, without the debug offset.
+     */
     function said(world: World): { sheet: string; tab: string } {
-      const done = world.state().play.done;
-      if (!done) throw new Error('Tonight shows no done note');
       const realNow = world.clock.now() - world.clock.dayOffset() * MS_PER_DAY;
-      return { sheet: world.sheet('daily_done').closing, tab: nextPuzzleText(done.nextAtMs, realNow) };
+      return { sheet: world.sheet('daily_done').closing, tab: nextPuzzleText(nightStartMs(TONIGHT + 1), realNow) };
     }
 
     /** The sheet says what the tab says: the same time left, or both that the next puzzle is ready. */
     function agree(world: World, night: number): void {
       const { sheet, tab } = said(world);
       if (tab === 'The next puzzle is ready') expect(sheet).toBe(DAILY_DONE.closingReady(night));
-      else expect(sheet).toBe(DAILY_DONE.closing(tab.replace(/^Next puzzle /, '')));
+      else expect(sheet).toBe(DAILY_DONE.closing(nextAt(), tab.replace(/^Next puzzle /, '')));
       expect(`${sheet} ${tab}`).not.toContain('24 h');
     }
 
@@ -279,11 +520,9 @@ describe('lighting the daily puzzle', () => {
     function acrossMidnight(dayOffset: number): void {
       const night = TONIGHT + dayOffset;
       const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 5 * MINUTE + 20_000, dayOffset });
-      world.view.light();
-      expect(said(world)).toEqual({
-        sheet: "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 5 min.",
-        tab: 'Next puzzle in 5 min',
-      });
+      lightTonight(world);
+      // The next night's start on the real clock: the debug days are not added to it.
+      expect(said(world)).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 5 min.`, tab: 'Next puzzle in 5 min' });
       // Every quarter minute up to midnight and two minutes past it.
       for (let step = 0; step < 4 * 7; step++) {
         world.advance(MINUTE / 4);
@@ -308,9 +547,9 @@ describe('lighting the daily puzzle', () => {
 
     it('the exact moment of midnight is ready, a tick before it is the last minute', () => {
       const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 30_000 });
-      world.view.light();
+      lightTonight(world);
       world.advance(30_000 - 250);
-      expect(said(world)).toEqual({ sheet: "That is the whole of tonight's puzzle. The next one arrives at 00:00 UTC, in 1 min.", tab: 'Next puzzle in 1 min' });
+      expect(said(world)).toEqual({ sheet: `The next island arrives at ${nextAt()}, in 1 min.`, tab: 'Next puzzle in 1 min' });
       world.advance(250);
       expect(said(world)).toEqual({ sheet: DAILY_DONE.closingReady(TONIGHT), tab: 'The next puzzle is ready' });
     });
@@ -323,16 +562,23 @@ describe('lighting the daily puzzle', () => {
     world.press('undo');
     world.press('restart');
     world.view.light();
+    expect(world.state().interlude?.text).toBe('The seventh house on Skerry Wick is lit.');
+    skipInterlude(world);
     const sheet = world.sheet('daily_done');
     expect(sheet.stars).toBe(2);
     expect(sheet.summary).toBe('2 tries · 3 steps back');
     // Seven in a row, with both freezes still unused: nothing is earned back.
     expect(sheet.streakLine).toBe('7 nights in a row.');
-    expect(sheet.houseLine).toBe('The seventh house on Skerry Wick is lit.');
+    expect(sheet.houseLine).toBeNull();
     expect(sheet.unlocks).toEqual(['New lamp glass: Harbour green. You can wear it in More.']);
     expect(world.analytics.last('cosmetic_unlock')).toEqual({ id: 'harbour', source: 'milestone' });
-    expect(world.sfx.sounds).toContain('unlock');
     expect(world.save.cosmetics.owned).toContain('harbour');
+    // The glass's figure follows the sheet's star bells (H29), 600 ms after the sheet opened.
+    expect(world.sfx.sounds).not.toContain('unlock');
+    world.advance(599);
+    expect(world.sfx.sounds).not.toContain('unlock');
+    world.advance(1);
+    expect(world.sfx.sounds.filter((sound) => sound === 'unlock')).toHaveLength(1);
   });
 
   it('a freeze earned back is mentioned in the streak line', () => {
@@ -340,7 +586,7 @@ describe('lighting the daily puzzle', () => {
       regular(6)(save);
       save.streak.freezes = 1;
     });
-    world.view.light();
+    lightTonight(world);
     expect(world.sheet('daily_done').streakLine).toBe('7 nights in a row. A streak freeze has been earned back.');
   });
 
@@ -351,10 +597,13 @@ describe('lighting the daily puzzle', () => {
       save.chapter.houses = 27;
     });
     world.view.light();
+    expect(world.state().interlude?.text).toBe('The twenty-eighth house on Skerry Wick is lit.');
+    expect(world.view.island).toMatchObject({ lit: 28, justLit: 28, towerLit: true });
+    skipInterlude(world);
     const sheet = world.sheet('daily_done');
     expect(sheet.page).toMatchObject({ n: 28, label: 'Page 28' });
     expect(sheet.chapterComplete).toContain('Chapter One is complete');
-    expect(sheet.houseLine).toBe('The twenty-eighth house on Skerry Wick is lit.');
+    expect(sheet.houseLine).toBeNull();
 
     const after = start((save) => {
       veteran(save);
@@ -362,6 +611,9 @@ describe('lighting the daily puzzle', () => {
       save.chapter.houses = 28;
     });
     after.view.light();
+    // No house is lit: no island, and the sheet comes at once.
+    expect(after.state().interlude).toBeNull();
+    expect(after.view.shown).toBe('board');
     const later = after.sheet('daily_done');
     expect(later.page).toBeNull();
     expect(later.chapterComplete).toBeNull();
@@ -371,14 +623,16 @@ describe('lighting the daily puzzle', () => {
 
   it('"Done for today" closes the sheet and leaves the lit board with its quiet note', () => {
     const world = start();
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     const state = world.state();
     expect(state.sheet).toBeNull();
-    expect(state.play.done).toEqual({ text: TONIGHT_TEXT.done, nextAtMs: nightStartMs(TONIGHT + 1), nextAtClock: '00:00 UTC' });
+    expect(state.play.done).toEqual({ text: "Tonight's island is lit.", nextAtMs: nightStartMs(TONIGHT + 1), nextAtClock: nextAt() });
+    expect(TONIGHT_TEXT.done).toBe("Tonight's island is lit.");
+    // Both plain: Night Watch is an offer beside Share, never the highlighted way on.
     expect(state.play.controls.map((control) => [control.id, control.label, control.style])).toEqual([
       ['share_result', 'Share result', 'plain'],
-      ['go_watch', 'Night Watch', 'quiet'],
+      ['go_watch', 'Another island', 'plain'],
     ]);
     expect(state.play.hud).toEqual({ lit: 2, lanterns: 2, covered: 6, total: 6 });
     expect(state.header.streak).toMatchObject({ nights: 1, cold: false });
@@ -386,7 +640,7 @@ describe('lighting the daily puzzle', () => {
 
   it('the Night Watch offer on the sheet goes there', () => {
     const world = start();
-    world.view.light();
+    lightTonight(world);
     world.answer('tertiary');
     expect(world.state().sheet).toBeNull();
     expect(world.state().tab).toBe('watch');
@@ -397,6 +651,7 @@ describe('lighting the daily puzzle', () => {
     const first = start();
     first.view.play([2, 5, 4, 3, 0]);
     first.view.celebrate();
+    skipInterlude(first);
     first.answer('dismiss');
 
     const second = first.reload({ dayOffset: 0 });
@@ -417,9 +672,29 @@ describe('lighting the daily puzzle', () => {
   it('the time of the next puzzle is given in real time, whatever the debug clock says', () => {
     const world = start(veteran, { dayOffset: 3 });
     expect(world.state().header.subtitle).toContain(`Night ${TONIGHT + 3}`);
-    world.view.light();
+    lightTonight(world);
+    expect(world.sheet('daily_done').closing).toBe(`The next island arrives at ${nextAt()}, in 12 h.`);
     world.answer('primary');
     expect(world.state().play.done?.nextAtMs).toBe(nightStartMs(TONIGHT + 1));
+    expect(world.state().play.done?.nextAtClock).toBe(nextAt());
+  });
+
+  it('debug days that reach another season do not move the hour: the wall clock says when the next island arrives', () => {
+    // In Los Angeles 00:00 UTC is 4:00 PM in winter and 5:00 PM in summer.
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      const summer = clockTimeText(nightStartMs(TONIGHT + 201));
+      expect(nextAt()).not.toBe(summer);
+      const world = start(veteran, { dayOffset: 200 });
+      lightTonight(world);
+      expect(world.sheet('daily_done').closing).toBe(`The next island arrives at ${nextAt()}, in 12 h.`);
+      world.answer('primary');
+      expect(world.state().play.done?.nextAtClock).toBe(nextAt());
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 });
 
@@ -431,7 +706,7 @@ describe('after "Done for today"', () => {
 
   it('offers the reminder first, and never the monthly question in the same session', async () => {
     const world = start(due);
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     expect(world.sheet('reminder_prompt').kind).toBe('reminder_prompt');
     world.answer('secondary');
@@ -442,21 +717,21 @@ describe('after "Done for today"', () => {
 
   it('asks the monthly question when no reminder offer is due', () => {
     const world = start(due, { prepare: (fakes) => (fakes.reminders.means = 'none') });
-    world.view.light();
+    lightTonight(world);
     world.answer('dismiss');
     expect(world.sheet('survey').question).toBe("Does Keeper's Light make your day a little better?");
   });
 
   it('shows nothing more when neither is due', () => {
     const world = start(regular(1));
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     expect(world.state().sheet).toBeNull();
   });
 
   it('does not follow the Night Watch offer or a share with a question', () => {
     const world = start(due);
-    world.view.light();
+    lightTonight(world);
     world.answer('tertiary');
     expect(world.state().sheet).toBeNull();
     expect(world.analytics.count('notif_prompt_shown')).toBe(0);
@@ -483,7 +758,7 @@ describe('a new night', () => {
 
   it('replaces a finished board', () => {
     const world = start();
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     toNextNight(world);
     expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT + 1}`);
@@ -632,7 +907,7 @@ describe('the new night comes when the night turns', () => {
   for (const past of [1_000, 5_000, 30_000, 39_000]) {
     it(`a board lit at 23:59:40 whose sheet is answered ${past / 1000} s past midnight: the new night's board at once`, () => {
       const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 20_000 });
-      world.view.light();
+      lightTonight(world);
       world.advance(20_000 + past);
       // The sheet already says the next puzzle is ready; the lit board waits under it.
       expect(world.sheet('daily_done').closing).toBe(DAILY_DONE.closingReady(TONIGHT));
@@ -645,13 +920,13 @@ describe('the new night comes when the night turns', () => {
 
   it('however the sheet is closed', () => {
     const closed = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 20_000 });
-    closed.view.light();
+    lightTonight(closed);
     closed.advance(25_000);
     closed.answer('dismiss');
     newNightOnTable(closed);
 
     const toWatch = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 20_000 });
-    toWatch.view.light();
+    lightTonight(toWatch);
     toWatch.advance(25_000);
     toWatch.answer('tertiary');
     expect(toWatch.state().tab).toBe('watch');
@@ -665,7 +940,7 @@ describe('the new night comes when the night turns', () => {
       // Midnight falls 100 ms after a tick: the next tick comes 150 ms past 00:00 UTC.
       const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 10_100 });
       if (lit) {
-        world.view.light();
+        lightTonight(world);
         world.answer('primary');
         expect(world.state().play.done?.nextAtMs).toBe(nightStartMs(TONIGHT + 1));
       }
@@ -712,7 +987,7 @@ describe('a celebration that crosses 00:00 UTC', () => {
   const toastIds = (world: World, text: string): number =>
     new Set(world.states.flatMap((state) => (state.toast?.text === text ? [state.toast.id] : []))).size;
 
-  it('the last tile at 23:59:59.7: the done sheet opens when the celebration is over, then closing it brings the new night', () => {
+  it('the last tile at 23:59:59.7: the island, then the done sheet, and closing it brings the new night', () => {
     const world = start(veteran, { nowMs: nightStartMs(TONIGHT + 1) - 300 });
     world.view.playSolution();
     // The ticks pass 00:00 UTC while the lighting still plays.
@@ -721,7 +996,13 @@ describe('a celebration that crosses 00:00 UTC', () => {
     expect(world.state().header.subtitle).toBe(`Night ${TONIGHT} · Friday`);
     expect(world.state().toast).toBeNull();
 
+    // The island's interlude holds the new night back too.
     world.view.celebrate();
+    expect(world.state().interlude).not.toBeNull();
+    world.advance(640);
+    world.view.houseLit(1);
+    world.advance(1_600);
+    expect(world.state().header.subtitle).toBe(`Night ${TONIGHT} · Friday`);
     const sheet = world.sheet('daily_done');
     expect(sheet.title).toBe(`Night ${TONIGHT} is lit`);
     expect(sheet.closing).toBe(DAILY_DONE.closingReady(TONIGHT));
@@ -977,55 +1258,57 @@ describe('a line left over from an earlier night', () => {
   });
 });
 
-describe('discoveries', () => {
+describe('new rules are taught on the board (H19)', () => {
   // The night fog first appears, before mirrors: the daily puzzle is itself where a mechanic is
-  // met, so its notes come straight before it. (On a later night a player who has not met a
-  // mechanic is given a small island first: lessons.test.ts.)
+  // met. (On a later night a player who has not met a mechanic is given a small island first:
+  // lessons.test.ts.)
   const DEBUT = GAME.mechanicDebutNight.fog;
   const onDebut: Parameters<typeof createWorld>[0] = {
     nowMs: noonOf(DEBUT),
     prepare: (fakes) => (fakes.levels.dailies[DEBUT] = mirrorFogBoard(`daily-${DEBUT}`)),
   };
 
-  it('each new mechanic gets one note before the board takes input, in order, once', () => {
+  it('a board with mechanics the player has not met opens at once, its new tiles pulsing, with one line on the first of them', () => {
     const first = start(veteran, onDebut);
     expect(first.view.loaded()).toEqual([`daily-${DEBUT}`]);
-    expect(first.view.board.spotlight).toEqual(['mirror', 'fog']);
-    expect(first.view.inputEnabled).toBe(false);
-    const mirror = first.sheet('discovery');
-    expect(mirror.discovery.id).toBe('mirror');
-    expect(mirror.primary).toBe('Begin');
-    expect(mirror.discovery.rule.length).toBeGreaterThan(10);
-
-    first.answer('primary');
-    expect(first.analytics.last('discovery')).toEqual({ id: 'mirror', mode: 'daily' });
-    expect(first.sheet('discovery').discovery.id).toBe('fog');
-    expect(first.view.inputEnabled).toBe(false);
-
-    first.answer('dismiss');
     expect(first.state().sheet).toBeNull();
     expect(first.view.inputEnabled).toBe(true);
+    expect(first.view.board.spotlight).toEqual(['mirror', 'fog']);
+    // Fog came first on the calendar: its line is the one under the board.
+    expect(first.state().play.caption).toMatchObject({ text: DISCOVERIES.fog.teach, tone: 'calm' });
+    expect(DISCOVERIES.fog.teach).toBe('Fog: you cannot step into it. A lit lantern clears the fog around it.');
+
+    // Both are met now: recorded and reported as the board opens, in the order they first
+    // appeared, and the keeper's notes on them wait in the journal.
     expect(first.analytics.of('discovery')).toEqual([
-      { id: 'mirror', mode: 'daily' },
       { id: 'fog', mode: 'daily' },
+      { id: 'mirror', mode: 'daily' },
     ]);
     expect(Object.keys(first.save.discoveries).sort()).toEqual(['fog', 'mirror']);
-    expect(first.state().journal.discoveries.map((note) => note.id)).toEqual(['mirror', 'fog']);
+    expect(first.state().journal.discoveries.map((note) => note.id)).toEqual(['fog', 'mirror']);
+    expect(first.state().badges).toEqual(['journal']);
+
+    // The line is for the start.
     first.view.step(1);
+    expect(first.state().play.caption.text).toBe('');
     expect(first.analytics.last('level_start')).toMatchObject({ mechanics: 'fog+mirror' });
 
+    // Met once, met for good: the board comes back with nothing to teach.
     const second = first.reload(onDebut);
     expect(second.state().sheet).toBeNull();
     expect(second.view.board.spotlight).toEqual([]);
+    second.press('restart');
+    expect(second.state().play.caption.text).toBe('');
+    expect(second.analytics.count('discovery')).toBe(0);
     expect(second.state().more.howToPlay.length).toBe(first.state().more.howToPlay.length);
   });
 
-  it('a note that was not answered comes back with the board', () => {
+  it('a board closed before its first move does not teach again: the mechanic was met when it opened', () => {
     const first = start(veteran, onDebut);
-    first.answer('primary');
     const second = first.reload(onDebut);
     expect(second.view.loaded()).toEqual([`daily-${DEBUT}`]);
-    expect(second.sheet('discovery').discovery.id).toBe('fog');
-    expect(second.view.board.spotlight).toEqual(['fog']);
+    expect(second.view.board.spotlight).toEqual([]);
+    expect(second.state().play.caption.text).toBe('');
+    expect(second.analytics.count('discovery')).toBe(0);
   });
 });

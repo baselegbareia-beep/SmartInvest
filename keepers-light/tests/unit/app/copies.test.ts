@@ -3,7 +3,7 @@ import { GAME, MS_PER_DAY } from '../../../src/config/game';
 import { REMINDER, TOASTS } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
 import { readEventLog } from '../../../src/services/analytics/core';
-import { createWorld, memoryStore, TONIGHT, veteran, withDailies, type World, type WorldOptions } from './helpers';
+import { createWorld, lightTonight, memoryStore, TONIGHT, veteran, withDailies, type World, type WorldOptions } from './helpers';
 
 /**
  * Two copies of the game on one device (two tabs, or a tab and the installed app) share one stored
@@ -17,7 +17,7 @@ const text = (world: World): string | null => world.store.get(GAME.storage.save)
 
 /** The second copy lights tonight's puzzle, answers "Done for today" and is put away. */
 function lightTonightIn(copy: World): void {
-  copy.view.light();
+  lightTonight(copy);
   copy.answer('primary');
   copy.app.pageHidden();
 }
@@ -166,7 +166,7 @@ describe('two copies on screen side by side', () => {
   it('the one that fell behind says so with a toast that stays, does not reload by itself, and saves nothing', () => {
     const b = createWorld({ seed: veteran });
     const a = b.twin();
-    a.view.light();
+    lightTonight(a);
     a.answer('primary');
     a.app.pageHidden();
     const afterA = text(a);
@@ -177,7 +177,7 @@ describe('two copies on screen side by side', () => {
     expect(b.state().toast).toMatchObject(STALE_TOAST);
 
     // Whatever is played here now is not saved, which is what the toast says.
-    b.view.light();
+    lightTonight(b);
     b.answer('primary');
     b.advance(30_000);
     b.app.pageHidden();
@@ -274,7 +274,7 @@ describe('the notice that this copy fell behind', () => {
   it('is shown during the first night too, where no other toast is', () => {
     const b = createWorld();
     const a = b.twin();
-    a.view.light();
+    lightTonight(a);
     a.app.pageHidden();
     expect(b.state().bare).toBe(true);
     b.app.storageChanged(GAME.storage.save);
@@ -290,7 +290,7 @@ describe('the notice that this copy fell behind', () => {
     b.dispatch({ type: 'toast_dismiss' });
     expect(b.state().toast).toBeNull();
 
-    b.view.light();
+    lightTonight(b);
     expect(b.state().toast).toMatchObject(STALE_TOAST);
     expect(stored(b).daily.results[String(TONIGHT)]).toBeUndefined();
   });
@@ -382,7 +382,7 @@ describe('a copy that another copy has saved over leaves the reminder alone', ()
     // A's first save is written, so B opens on the same player.
     a.advance(1000);
     const b = a.twin();
-    b.view.light();
+    lightTonight(b);
     b.answer('primary');
     b.dispatch({ type: 'reminder_toggle', on: true });
     await b.settle();
@@ -421,7 +421,7 @@ describe('a copy that another copy has saved over leaves the reminder alone', ()
   it('syncs nothing when a board is lit in it', async () => {
     const { a } = await behindB();
     const synced = a.reminders.synced.length;
-    a.view.light();
+    lightTonight(a);
     a.sheet('daily_done');
     a.answer('primary');
     expect(a.reminders.synced.slice(synced)).toEqual([]);
@@ -488,7 +488,7 @@ describe('a copy that another copy has saved over leaves the reminder alone', ()
 
   it('an offer that was on screen when the other copy saved: "Remind me" changes nothing and brings the notice back', async () => {
     const a = createWorld({ seed: withDailies(2) });
-    a.view.light();
+    lightTonight(a);
     a.answer('primary');
     a.sheet('reminder_prompt');
     const b = a.twin();
@@ -532,12 +532,12 @@ describe('a copy that another copy has saved over leaves the reminder alone', ()
     it('no reminder offer after the third daily, where it would be due', () => {
       // In a copy that is not behind, the same night brings the offer.
       const current = createWorld({ seed: withDailies(2) });
-      current.view.light();
+      lightTonight(current);
       current.answer('primary');
       expect(current.sheet('reminder_prompt').capability).toBe('best_effort');
 
       const a = staleWith(withDailies(2));
-      a.view.light();
+      lightTonight(a);
       a.answer('primary');
       expect(a.state().sheet).toBeNull();
       expect(a.analytics.count('notif_prompt_shown')).toBe(0);
@@ -547,12 +547,12 @@ describe('a copy that another copy has saved over leaves the reminder alone', ()
 
     it('no monthly question where it is due', () => {
       const current = createWorld({ seed: monthOld, prepare: noReminders });
-      current.view.light();
+      lightTonight(current);
       current.answer('primary');
       current.sheet('survey');
 
       const a = staleWith(monthOld, noReminders);
-      a.view.light();
+      lightTonight(a);
       a.answer('primary');
       expect(a.state().sheet).toBeNull();
       expect(a.analytics.count('wellbeing_survey')).toBe(0);
@@ -597,7 +597,7 @@ describe('the monthly question, open when another copy saves', () => {
    */
   function questionOpenInStaleCopy(): { a: World; shownAt: number } {
     const a = createWorld({ seed: monthOld, prepare: noReminders });
-    a.view.light();
+    lightTonight(a);
     a.answer('primary');
     a.sheet('survey');
     const shownAt = a.clock.now();
@@ -637,12 +637,12 @@ describe('the monthly question, open when another copy saves', () => {
 
   it('a page stopped with it open, before its next scheduled write, does not bring it back the next night', () => {
     const a = createWorld({ seed: monthOld, prepare: noReminders });
-    a.view.light();
+    lightTonight(a);
     a.answer('primary');
     a.sheet('survey');
     // The browser stops the page without hiding it first (a phone that needs the memory): no last write.
     const c = createWorld({ store: a.store, nowMs: a.clock.now() + MS_PER_DAY, prepare: noReminders });
-    c.view.light();
+    lightTonight(c);
     c.answer('primary');
     expect(c.state().sheet).toBeNull();
     expect(c.analytics.count('wellbeing_survey')).toBe(0);
@@ -656,7 +656,7 @@ describe('the monthly question, open when another copy saves', () => {
     // The player goes on in a copy opened the next night.
     const c = createWorld({ store: a.store, nowMs: a.clock.now() + MS_PER_DAY, prepare: noReminders });
     expect(c.saves.isStale()).toBe(false);
-    c.view.light();
+    lightTonight(c);
     expect(c.save.daily.results[String(TONIGHT + 1)]).toMatchObject({ night: TONIGHT + 1 });
     c.answer('primary');
     expect(c.state().sheet).toBeNull();
@@ -667,7 +667,7 @@ describe('the monthly question, open when another copy saves', () => {
     const a = createWorld({ seed: monthOld, prepare: noReminders });
     a.advance(1000);
     const b = a.twin({ prepare: noReminders });
-    b.view.light();
+    lightTonight(b);
     b.answer('primary');
     b.sheet('survey');
     a.app.storageChanged(GAME.storage.save);

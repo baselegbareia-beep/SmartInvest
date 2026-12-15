@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { GAME, MS_PER_DAY } from '../../../src/config/game';
-import { CAPTIONS, CHALLENGE, MORE, STREAK_CHIP, STREAK_REPAIR, TOASTS, WATCH } from '../../../src/content/strings';
+import { DISCOVERIES } from '../../../src/content/discoveries';
+import { CAPTIONS, CHALLENGE, FIRST_NIGHT_END, HEADER, MORE, STREAK_CHIP, STREAK_REPAIR, TOASTS, WATCH } from '../../../src/content/strings';
 import type { SaveData } from '../../../src/contracts/save';
 import type { Level } from '../../../src/core/types';
 import {
   createWorld,
+  lightTonight,
   memoryStore,
   mirrorBoard,
   mirrorFogBoard,
@@ -113,11 +115,14 @@ describe('the streak', () => {
     expect(world.save.streak).toMatchObject({ current: 5, broken: null, lastNight: TONIGHT - 1 });
     expect(world.state().toast).toBeNull();
     world.view.celebrate();
+    // The word comes once the beam has passed (H29).
+    expect(world.state().toast).toBeNull();
+    world.advance(1000);
     expect(world.state().toast?.text).toBe("Your streak is mended: 5 nights. Tonight's puzzle carries it on.");
     expect(world.state().header.streak).toMatchObject({ nights: 5, cold: false });
 
     world.dispatch({ type: 'tab', tab: 'tonight' });
-    world.view.light();
+    lightTonight(world);
     expect(world.sheet('daily_done').streakLine).toBe('6 nights in a row.');
   });
 
@@ -156,7 +161,7 @@ describe('the streak', () => {
     expect(quiet.state().header.streak).toBeNull();
     expect(quiet.state().toast).toBeNull();
     expect(quiet.analytics.last('streak_freeze_used')).toEqual({ count: 1, streak: 5, freezes_left: 1 });
-    quiet.view.light();
+    lightTonight(quiet);
     expect(quiet.sheet('daily_done').streakLine).toBeNull();
     expect(quiet.analytics.last('daily_complete')).toMatchObject({ streak: 6 });
     expect(quiet.save.streak.current).toBe(6);
@@ -195,7 +200,7 @@ describe('the way to mend a resting streak', () => {
     await world.settle();
     world.view.light();
     world.dispatch({ type: 'tab', tab: 'tonight' });
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     world.clock.jump(7 * MS_PER_DAY);
     world.advance(60_000);
@@ -378,8 +383,9 @@ describe('a resting streak says until when it can be mended', () => {
 
   it('and they are true: tonight\'s puzzle lit first starts afresh, and a Night Watch island then mends nothing', async () => {
     const world = resting();
-    world.view.light();
-    expect(world.sheet('daily_done').streakLine).toBe('The first night of a new streak.');
+    lightTonight(world);
+    // A streak of one has no line of its own (H20).
+    expect(world.sheet('daily_done').streakLine).toBeNull();
     expect(world.save.streak).toMatchObject({ current: 1, best: 7, broken: null });
     world.answer('primary');
     world.dispatch({ type: 'tab', tab: 'watch' });
@@ -478,13 +484,11 @@ describe('a resting streak says until when it can be mended', () => {
         fakes.levels.dailies[TONIGHT] = mirrorBoard(`daily-${TONIGHT}`);
       },
     });
-    // The lesson's discovery note first; the offer to mend waits for a quiet moment and follows it.
-    expect(world.sheet('discovery').discovery.id).toBe('mirror');
-    world.answer('primary');
+    // The offer to mend comes over the lesson, which teaches its mechanic on the board.
     world.sheet('streak_repair');
     world.answer('dismiss');
     expect(world.view.board.run.level.id).toBe(`daily-${GAME_MIRROR_NIGHT}`);
-    expect(world.state().play.caption).toMatchObject({ text: CAPTIONS.lesson('mirrors'), tone: 'calm' });
+    expect(world.state().play.caption).toMatchObject({ text: DISCOVERIES.mirror.teach, tone: 'calm' });
 
     world.view.light();
     expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
@@ -522,7 +526,13 @@ describe('Night Watch', () => {
     world.view.celebrate();
     const play = world.state().play;
     expect(world.state().sheet).toBeNull();
-    expect(play.result).toEqual({ stars: 3, text: 'Clean line. Watch 1 kept.', stagger: false });
+    // The stars come one by one, each with its bell (H15).
+    expect(play.result).toEqual({ stars: 3, text: 'Clean line. Watch 1 kept.', stagger: true });
+    expect(world.sfx.bells).toEqual(['star:1']);
+    world.advance(180);
+    expect(world.sfx.bells).toEqual(['star:1', 'star:2']);
+    world.advance(180);
+    expect(world.sfx.bells).toEqual(['star:1', 'star:2', 'star:3']);
     expect(play.controls.map((control) => [control.id, control.label, control.style])).toEqual([
       ['challenge_friend', 'Challenge a friend', 'plain'],
       ['next_watch', 'Next watch', 'primary'],
@@ -539,13 +549,39 @@ describe('Night Watch', () => {
     expect(world.levels.prefetched.map((key) => key.index)).toEqual([0, 1, 2]);
   });
 
+  it("back on the tab, a lit board's stars are simply there, and no bell rings again", async () => {
+    const world = await openWatch();
+    world.view.light();
+    world.advance(1000);
+    expect(world.state().play.result?.stagger).toBe(true);
+    world.dispatch({ type: 'tab', tab: 'journal' });
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    world.advance(1000);
+    expect(world.state().play.result).toEqual({ stars: 3, text: 'Clean line. Watch 1 kept.', stagger: false });
+    expect(world.sfx.bells).toEqual(['star:1', 'star:2', 'star:3']);
+  });
+
+  it('a board left while its win is still being played out shows its stars one by one when it is back', async () => {
+    const world = await openWatch();
+    world.view.playSolution();
+    world.dispatch({ type: 'tab', tab: 'journal' });
+    world.view.celebrate();
+    expect(world.sfx.bells).toEqual([]);
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    await world.settle();
+    expect(world.state().play.result?.stagger).toBe(true);
+    world.advance(360);
+    expect(world.sfx.bells).toEqual(['star:1', 'star:2', 'star:3']);
+  });
+
   it('the result line says how the board was lit', async () => {
     const world = await openWatch();
     world.view.step(0);
     world.press('undo');
     world.press('hint');
     world.view.light();
-    expect(world.state().play.result).toEqual({ stars: 1, text: 'Lit with 1 hint. Watch 1 kept.', stagger: false });
+    expect(world.state().play.result).toEqual({ stars: 1, text: 'Lit with 1 hint. Watch 1 kept.', stagger: true });
     expect(WATCH.result(2, { undos: 2, hints: 0 }, 4)).toBe('Lit with 2 steps back. Watch 4 kept.');
   });
 
@@ -639,10 +675,64 @@ describe('Night Watch', () => {
     expect(world.save.cosmetics.owned).toContain('seaglass');
     expect(world.save.cosmetics.equipped).toBe('amber');
     world.view.celebrate();
+    // Neither the word nor the glass's figure is heard over the win: both come once the beam has passed (H29).
+    expect(world.state().toast).toBeNull();
+    expect(world.sfx.sounds).not.toContain('unlock');
+    world.advance(999);
+    expect(world.state().toast).toBeNull();
+    world.advance(1);
     expect(world.state().toast?.text).toBe('A rare lantern. Its glass is yours now: Sea glass. You can wear it in More.');
-    expect(world.sfx.sounds).toContain('unlock');
+    expect(world.sfx.sounds.filter((sound) => sound === 'unlock')).toHaveLength(1);
     expect(world.state().more.glasses.find((glass) => glass.id === 'seaglass')).toMatchObject({ owned: true, equipped: false });
   });
+
+  const rareEvery: WorldOptions['tunables'] = { watch: { rareLanternChance: 1, rareLanternMinSolved: 0 } };
+  const rareGlassWords = 'A rare lantern. Its glass is yours now: Sea glass. You can wear it in More.';
+  const unlocks = (world: World): number => world.sfx.sounds.filter((sound) => sound === 'unlock').length;
+
+  it('a board left before the beam has passed says what came with it as it goes, and its bells stop', async () => {
+    const world = await openWatch({ tunables: rareEvery });
+    world.view.light();
+    world.advance(200);
+    expect(world.state().toast).toBeNull();
+    expect(world.sfx.bells).toEqual(['star:1', 'star:2']);
+
+    // Next watch, tapped at once: nothing is lost, and nothing rings over the next board.
+    world.press('next_watch');
+    expect(world.state().toast?.text).toBe(rareGlassWords);
+    expect(unlocks(world)).toBe(1);
+    await world.settle();
+    world.advance(2000);
+    expect(world.sfx.bells).toEqual(['star:1', 'star:2']);
+    expect(unlocks(world)).toBe(1);
+    expect(new Set(world.states.flatMap((state) => (state.toast?.text === rareGlassWords ? [state.toast.id] : []))).size).toBe(1);
+  });
+
+  for (const [arm, options] of [
+    [
+      'with reduced motion',
+      {
+        seed: (save: SaveData) => {
+          veteran(save);
+          save.settings.reduceMotion = true;
+        },
+        tunables: rareEvery,
+      },
+    ],
+    ["in the 'minimal' arm", { tunables: { ...rareEvery, juice: 'minimal' } }],
+  ] as const) {
+    it(`${arm} the stars are shown at once, without bells, and what came with the win is said at once`, async () => {
+      const world = await openWatch(options as WorldOptions);
+      world.view.light();
+      expect(world.state().play.result).toEqual({ stars: 3, text: 'Clean line. Watch 1 kept.', stagger: false });
+      expect(world.sfx.bells).toEqual([]);
+      expect(world.state().toast?.text).toBe(rareGlassWords);
+      expect(unlocks(world)).toBe(1);
+      world.advance(2000);
+      expect(world.sfx.bells).toEqual([]);
+      expect(unlocks(world)).toBe(1);
+    });
+  }
 
   it('"Challenge a friend" shares a link that opens the same board', async () => {
     const world = await openWatch();
@@ -670,6 +760,83 @@ describe('Night Watch', () => {
   });
 });
 
+describe('laps of five (H25)', () => {
+  /** A player whose next Night Watch board is number `board`. */
+  const atBoard =
+    (board: number) =>
+    (save: SaveData): void => {
+      veteran(save);
+      save.watch.level = board - 1;
+    };
+
+  it('the header marks where each board stands in its lap; the fifth board ends the lap in words', async () => {
+    const world = await openWatch();
+    const results: string[] = [];
+    for (let board = 1; board <= 6; board++) {
+      const at = ((board - 1) % 5) + 1;
+      expect(world.state().header, `watch ${board}`).toMatchObject({
+        subtitle: `Night Watch · watch ${board}`,
+        lap: { at, peak: 4, label: HEADER.lapLabel(at, 4) },
+      });
+      world.view.light();
+      results.push(world.state().play.result?.text ?? '');
+      world.press('next_watch');
+      await world.settle();
+    }
+    expect(results).toEqual([
+      'Clean line. Watch 1 kept.',
+      'Clean line. Watch 2 kept.',
+      'Clean line. Watch 3 kept.',
+      'Clean line. Watch 4 kept.',
+      'Clean line. Lap 1 done. A good place to stop, or carry on.',
+      'Clean line. Watch 6 kept.',
+    ]);
+    expect(HEADER.lapLabel(2, 4)).toBe('Island 2 of 5 in this lap. Island 4 asks a little more.');
+    expect(WATCH.lapDone(2, { undos: 2, hints: 0 }, 3)).toBe('Lit with 2 steps back. Lap 3 done. A good place to stop, or carry on.');
+  });
+
+  it('a skipped fifth board ends no lap in words, and the next lap starts at its first mark', async () => {
+    const world = await openWatch({ seed: atBoard(5) });
+    expect(world.state().header.lap).toMatchObject({ at: 5 });
+    world.press('skip_watch');
+    await world.settle();
+    expect(world.state().header).toMatchObject({ subtitle: 'Night Watch · watch 6', lap: { at: 1 } });
+    world.view.light();
+    expect(world.state().play.result?.text).toBe('Clean line. Watch 6 kept.');
+  });
+
+  it('no marks on the other tabs, before the first board has come, on a friend\'s island, or past the pack on the steady curve', async () => {
+    const world = createWorld({ seed: veteran });
+    expect(world.state().header.lap).toBeNull();
+    world.dispatch({ type: 'tab', tab: 'watch' });
+    // Asked for, not yet there: the marks of the board on its way.
+    expect(world.state().header.lap).toMatchObject({ at: 1 });
+    await world.settle();
+    expect(world.state().header.lap).toMatchObject({ at: 1 });
+    for (const other of ['tonight', 'journal', 'island', 'more'] as const) {
+      world.dispatch({ type: 'tab', tab: other });
+      expect(world.state().header.lap, other).toBeNull();
+    }
+
+    // A friend's island on its way has no marks either, and none once it is there.
+    const friend = createWorld({ seed: veteran, launch: { watchCode: 'zz-3-x-s' }, prepare: (fakes) => (fakes.levels.hold = true) });
+    await friend.settle();
+    expect(friend.state().header).toMatchObject({ subtitle: HEADER.challenge, lap: null });
+    friend.levels.deliver();
+    await friend.settle();
+    friend.answer('primary');
+    expect(friend.state().header).toMatchObject({ subtitle: HEADER.challenge, lap: null });
+    friend.view.light();
+    expect(friend.state().play.result?.text).toBe(WATCH.challengeResult);
+
+    const steady = await openWatch({ seed: atBoard(26), tunables: { watch: { curve: 'linear' } } });
+    expect(steady.state().header).toMatchObject({ subtitle: 'Night Watch · watch 26', lap: null });
+    // Within the pack the steady curve plays the same laps.
+    const early = await openWatch({ seed: atBoard(4), tunables: { watch: { curve: 'linear' } } });
+    expect(early.state().header.lap).toMatchObject({ at: 4, peak: 4 });
+  });
+});
+
 describe('Night Watch after the daily (the locked arm)', () => {
   const locked: WorldOptions = { tunables: { watch: { access: 'afterDaily' } } };
 
@@ -692,7 +859,7 @@ describe('Night Watch after the daily (the locked arm)', () => {
     expect(world.state().tab).toBe('tonight');
     expect(world.view.shown).toBe('board');
 
-    world.view.light();
+    lightTonight(world);
     world.answer('tertiary');
     await world.settle();
     expect(world.state().play.locked).toBeNull();
@@ -710,7 +877,7 @@ describe('Night Watch after the daily (the locked arm)', () => {
 
   it('a new night closes it again until tonight is lit, and a board on the table waits with its line', async () => {
     const world = createWorld({ seed: veteran, ...locked });
-    world.view.light();
+    lightTonight(world);
     world.answer('tertiary');
     await world.settle();
     const board = world.view.board.run.level.id;
@@ -734,7 +901,7 @@ describe('Night Watch after the daily (the locked arm)', () => {
 
     world.press('go_tonight');
     expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT + 1}`);
-    world.view.light();
+    lightTonight(world);
     world.answer('tertiary');
     await world.settle();
     expect(world.state().play.locked).toBeNull();
@@ -744,7 +911,7 @@ describe('Night Watch after the daily (the locked arm)', () => {
 
   it('closes behind the player too: a watch left on its tab is locked when they come back on a new night', async () => {
     const world = createWorld({ seed: veteran, ...locked });
-    world.view.light();
+    lightTonight(world);
     world.answer('tertiary');
     await world.settle();
     world.view.play([0, 3]);
@@ -761,7 +928,7 @@ describe('Night Watch after the daily (the locked arm)', () => {
 
   it('a board whose celebration is running is not taken away by midnight: the lock comes with the next step', async () => {
     const world = createWorld({ seed: veteran, ...locked });
-    world.view.light();
+    lightTonight(world);
     world.answer('tertiary');
     await world.settle();
     world.view.playSolution();
@@ -801,7 +968,7 @@ describe('Night Watch after the daily (the locked arm)', () => {
 
   it('a friend\'s island that is waiting keeps the watch open through a new night, and the line on the table stays', async () => {
     const world = createWorld({ seed: veteran, ...locked });
-    world.view.light();
+    lightTonight(world);
     world.answer('tertiary');
     await world.settle();
     const board = world.view.board.run.level.id;
@@ -915,7 +1082,7 @@ describe("a friend's challenge", () => {
     world.view.light();
     world.answer('primary');
     const play = world.state().play;
-    expect(play.result).toEqual({ stars: 3, text: WATCH.challengeResult, stagger: false });
+    expect(play.result).toEqual({ stars: 3, text: WATCH.challengeResult, stagger: true });
     expect(play.controls.map((control) => [control.id, control.label])).toEqual([['next_watch', 'On to your own watch']]);
   });
 
@@ -929,13 +1096,18 @@ describe("a friend's challenge", () => {
     expect(world.analytics.count('night_watch_start')).toBe(0);
   });
 
-  it('a new player gets the first night first, and the prologue then offers the friend\'s island', async () => {
+  it("a new player gets the first night first, and its end then offers the friend's island", async () => {
     const world = createWorld({ launch: { watchCode: code } });
     expect(world.state().bare).toBe(true);
     expect(world.view.loaded()).toEqual(['ftue-1']);
     playFirstNight(world);
-    expect(world.sheet('prologue').primary).toBe("Open your friend's island");
-    world.answer('primary');
+    // The first night ends under its last board, and its way on names the friend's island.
+    expect(world.state().sheet).toBeNull();
+    expect(world.state().play.controls).toEqual([
+      { id: 'first_night_later', label: 'Continue tomorrow', style: 'quiet', glow: false, disabled: false },
+      { id: 'first_night_next', label: "Open your friend's island", style: 'primary', glow: false, disabled: false },
+    ]);
+    world.press('first_night_next');
     await world.settle();
     expect(world.state().bare).toBe(false);
     expect(world.state().tab).toBe('watch');
@@ -944,7 +1116,7 @@ describe("a friend's challenge", () => {
     expect(world.view.board.entrance).toBe('next');
   });
 
-  it('a board with a mechanic the player has not met explains it after the note', async () => {
+  it('a board with a mechanic the player has not met teaches it on the board, after the note', async () => {
     const world = createWorld({
       seed: veteran,
       launch: { watchCode: code },
@@ -952,10 +1124,11 @@ describe("a friend's challenge", () => {
     });
     await world.settle();
     expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
+    expect(world.analytics.of('discovery')).toEqual([{ id: 'mirror', mode: 'challenge' }]);
     world.answer('primary');
-    expect(world.sheet('discovery').discovery.id).toBe('mirror');
-    world.answer('primary');
-    expect(world.analytics.last('discovery')).toEqual({ id: 'mirror', mode: 'challenge' });
+    expect(world.state().sheet).toBeNull();
+    expect(world.view.board.spotlight).toEqual(['mirror']);
+    expect(world.state().play.caption).toMatchObject({ text: DISCOVERIES.mirror.teach, tone: 'calm' });
     expect(world.view.inputEnabled).toBe(true);
   });
 
@@ -1035,7 +1208,7 @@ describe("a friend's challenge", () => {
     expect(world.save.watch.progress).toMatchObject({ levelId: own, path: [1, 0, 3] });
   });
 
-  it('a link followed during the first night waits for the sheet at its end, and one that cannot be read says so', async () => {
+  it("a link followed during the first night waits for the night's end, and one that cannot be read says so", async () => {
     const world = createWorld();
     world.platform.launch = { ...world.platform.launch, watchCode: code };
     world.app.linkChanged();
@@ -1043,8 +1216,7 @@ describe("a friend's challenge", () => {
     expect(world.state().bare).toBe(true);
     expect(world.view.loaded()).toEqual(['ftue-1']);
     playFirstNight(world);
-    expect(world.sheet('prologue').primary).toBe("Open your friend's island");
-    expect(world.sheet('prologue').secondary).toBe('Continue tomorrow');
+    expect(world.state().play.controls.map((control) => control.label)).toEqual(['Continue tomorrow', "Open your friend's island"]);
 
     const regular = createWorld({ seed: veteran });
     regular.platform.launch = { ...regular.platform.launch, watchCode: 'nonsense' };
@@ -1055,7 +1227,7 @@ describe("a friend's challenge", () => {
   });
 
   it('a link followed during the first night sets no badge and queues no word: nothing of it shows then, or once the first night is over', async () => {
-    for (const action of ['primary', 'secondary'] as const) {
+    for (const action of ['first_night_next', 'first_night_later'] as const) {
       const world = createWorld();
       world.view.light();
       world.platform.launch = { ...world.platform.launch, watchCode: code };
@@ -1065,51 +1237,54 @@ describe("a friend's challenge", () => {
       expect(world.state().toast, action).toBeNull();
       world.view.light();
       world.view.light();
+      world.view.light();
       expect(world.state().badges, action).toEqual([]);
 
-      world.answer(action);
+      world.press(action);
       await world.settle();
       expect(world.state().bare, action).toBe(false);
-      expect(world.state().badges, action).toEqual([]);
+      // Only the prologue's page, waiting in the journal (H18).
+      expect(world.state().badges, action).toEqual(['journal']);
       expect(world.state().toast, action).toBeNull();
-      expect(world.state().tab, action).toBe(action === 'primary' ? 'watch' : 'island');
+      expect(world.state().tab, action).toBe(action === 'first_night_next' ? 'watch' : 'island');
     }
   });
 
-  it('a link that arrives while the sheet after the first night is open: the button says what it now opens, and opens it', async () => {
+  it("a link that arrives while the first night's end is on screen: the button says what it now opens, and opens it", async () => {
     const world = createWorld();
     playFirstNight(world);
-    expect(world.sheet('prologue').primary).toBe('One more night');
-    const before = world.sheet('prologue');
+    const before = world.state().play;
+    expect(before.controls[1]).toMatchObject({ id: 'first_night_next', label: "Tonight's island", style: 'primary' });
     const published = world.states.length;
 
     world.platform.launch = { ...world.platform.launch, watchCode: code };
     world.app.linkChanged();
-    const after = world.sheet('prologue');
-    expect(after.primary).toBe("Open your friend's island");
-    expect(after).toEqual({ ...before, primary: "Open your friend's island" });
+    const after = world.state().play;
+    expect(after.controls[1]).toMatchObject({ id: 'first_night_next', label: "Open your friend's island", style: 'primary' });
+    expect(after.caption).toEqual(before.caption);
+    expect(after.caption.text).toBe(FIRST_NIGHT_END.story);
     // The interface is told: a new state went out with the new words.
     expect(world.states.length).toBe(published + 1);
     expect(world.state().bare).toBe(true);
     expect(world.state().badges).toEqual([]);
     expect(world.state().toast).toBeNull();
 
-    world.answer('primary');
+    world.press('first_night_next');
     await world.settle();
     expect(world.state().tab).toBe('watch');
     expect(world.sheet('challenge_intro').kind).toBe('challenge_intro');
     expect(world.view.board.run.level.id).toBe(`watch-${code}`);
   });
 
-  it('a link that cannot be read leaves the open sheet after the first night as it is', () => {
+  it("a link that cannot be read leaves the first night's end as it is", () => {
     const world = createWorld();
     playFirstNight(world);
     const published = world.states.length;
     world.platform.launch = { ...world.platform.launch, watchCode: 'nonsense' };
     world.app.linkChanged();
-    expect(world.sheet('prologue').primary).toBe('One more night');
+    expect(world.state().play.controls[1]).toMatchObject({ id: 'first_night_next', label: "Tonight's island" });
     expect(world.states.length).toBe(published);
-    world.answer('primary');
+    world.press('first_night_next');
     expect(world.view.board.run.level.id).toBe(`daily-${TONIGHT}`);
     expect(world.state().toast).toBeNull();
   });
@@ -1157,6 +1332,7 @@ describe('a Night Watch board that could not be made', () => {
     expect(world.state().toast?.text).toBe('The next island could not be prepared. Please try once more.');
     expect(world.view.shown).toBe('board');
     expect(world.view.board.run.level.id).toBe(lit);
+    // Its stars have appeared already: they are simply there.
     expect(world.state().play.result).toEqual({ stars: 3, text: 'Clean line. Watch 1 kept.', stagger: false });
     expect(world.state().play.controls.map((control) => control.id)).toEqual(['challenge_friend', 'next_watch']);
     expect(world.state().header.subtitle).toBe('Night Watch · watch 1');
@@ -1558,7 +1734,7 @@ describe('a board on the table gives way only when the next one has taken its pl
     await world.settle();
     world.answer('primary');
     world.dispatch({ type: 'tab', tab: 'tonight' });
-    world.view.light();
+    lightTonight(world);
     world.answer('primary');
     world.dispatch({ type: 'tab', tab: 'watch' });
     expect(world.view.board.run.level.id).toBe(`watch-${A}`);
@@ -1644,7 +1820,7 @@ describe('a board on the table gives way only when the next one has taken its pl
         },
         tunables: { watch: { access: 'afterDaily' } },
       });
-      world.view.light();
+      lightTonight(world);
       world.answer('primary');
       world.dispatch({ type: 'tab', tab: 'watch' });
       await world.settle();
@@ -1665,7 +1841,7 @@ describe('a board on the table gives way only when the next one has taken its pl
       expect(world.state().play.locked?.title).toBe(WATCH.lockedTitle);
 
       world.dispatch({ type: 'tab', tab: 'tonight' });
-      world.view.light();
+      lightTonight(world);
       world.answer('primary');
       world.dispatch({ type: 'tab', tab: 'watch' });
       await world.settle();

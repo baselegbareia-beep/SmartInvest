@@ -16,7 +16,7 @@ import {
 import { GAME } from '../../../src/config/game';
 import { count, MORE, ordinal, resultSummary } from '../../../src/content/strings';
 import { LevelRun } from '../../../src/core/run';
-import { bridgeBoard, createWorld, mirrorBoard, mirrorFogBoard, playFirstNight, pondBoard, rowBoard, TONIGHT } from './helpers';
+import { bridgeBoard, createWorld, mirrorBoard, mirrorFogBoard, playFirstNight, pondBoard, rowBoard, skipInterlude, TONIGHT } from './helpers';
 
 describe('the address after a challenge link is read', () => {
   it('loses the invitation and keeps everything else', () => {
@@ -142,18 +142,18 @@ describe('view models', () => {
     expect(mechanicsLabel(bridgeBoard('b'))).toBe('bridge');
   });
 
-  it('words a lesson island: its line in the header and its caption, the mechanic named as it stands in a sentence', () => {
+  it("words a lesson island: its line in the header, and the mechanic's teach line as its caption (H19)", () => {
     expect(lessonWords('mirror')).toEqual({
       subtitle: 'A small island first · Mirrors',
-      caption: "This small island is for trying mirrors. Tonight's puzzle follows.",
+      caption: 'A mirror turns your line: leave it by the side it reflects you to.',
     });
     expect(lessonWords('fog')).toEqual({
       subtitle: 'A small island first · Fog',
-      caption: "This small island is for trying fog. Tonight's puzzle follows.",
+      caption: 'Fog: you cannot step into it. A lit lantern clears the fog around it.',
     });
     expect(lessonWords('bridge')).toEqual({
       subtitle: 'A small island first · Bridges',
-      caption: "This small island is for trying bridges. Tonight's puzzle follows.",
+      caption: 'A bridge is crossed straight: on at one end, off at the other.',
     });
   });
 
@@ -364,8 +364,7 @@ describe('wording', () => {
   it('nothing a player is shown across a first night, a daily, a Night Watch and every tab shouts', async () => {
     const world = createWorld({ prepare: (fakes) => (fakes.levels.dailies[TONIGHT] = mirrorBoard(`daily-${TONIGHT}`)) });
     playFirstNight(world);
-    world.answer('primary');
-    world.answer('primary');
+    world.press('first_night_next');
     // The small island for mirrors comes first, then tonight's puzzle.
     world.view.step(1);
     world.press('hint');
@@ -374,6 +373,9 @@ describe('wording', () => {
     world.view.step(1);
     world.press('hint');
     world.view.light();
+    // Tonight's house on the island, then the sheet.
+    expect(world.state().interlude?.text.length).toBeGreaterThan(0);
+    skipInterlude(world);
     expect(world.sheet('daily_done').title.length).toBeGreaterThan(0);
     // The share sheet, with copying refused once so that its note is among the words, then allowed.
     world.port.copyAnswer = false;

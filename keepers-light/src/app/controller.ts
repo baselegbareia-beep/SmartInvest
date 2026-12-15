@@ -1,13 +1,15 @@
 import { GAME, MS_PER_DAY, type Mechanic } from '../config/game';
 import { GLASSES, glassById } from '../content/cosmetics';
+import { DISCOVERIES } from '../content/discoveries';
 import {
   CAPTIONS,
   CHALLENGE,
   CONTROLS,
+  DAILY_DONE,
   DEBUG,
-  DISCOVERY_SHEET,
+  FIRST_NIGHT_END,
   HEADER,
-  PROLOGUE_SHEET,
+  INTERLUDE,
   REMINDER,
   SHARE,
   TOASTS,
@@ -22,8 +24,8 @@ import { mechanicsOf } from '../core/rules';
 import { LevelRun } from '../core/run';
 import type { Hint, Level } from '../core/types';
 import type { BoardOptions, GameView, GameViewEvents } from '../game/contract';
-import { formatTime, nightAt, nightStartMs, parseTime, weekdayName, weekdayOfNight } from '../meta/calendar';
-import { lessonNight, lessonsDue } from '../meta/lessons';
+import { clockTimeText, formatTime, nightAt, nightStartMs, parseTime, weekdayName, weekdayOfNight } from '../meta/calendar';
+import { lessonCap, lessonNight, lessonsDue } from '../meta/lessons';
 import type { DailyOutcome } from '../meta/progress';
 import {
   addPlayTime,
@@ -50,10 +52,12 @@ import type { App, AppDeps, Shortcut, TestApi } from './ports';
 import type {
   AppState,
   ControlId,
+  ControlVM,
   DebugAction,
   DebugVM,
   HeaderVM,
   Intent,
+  LapVM,
   PlayVM,
   SettingKey,
   Sheet,
@@ -68,17 +72,18 @@ import {
   control,
   dailyClosing,
   dailyDoneSheet,
-  discoveryVM,
+  effectiveReduceMotion,
   hudVM,
   islandVM,
   journalVM,
+  lapFinished,
+  lapVM,
   lessonWords,
   levelRef,
   licencesVM,
   lookVM,
   moreVM,
   progressPct,
-  prologueSheet,
   refusalCaption,
   reminderSheet,
   repairPending,
@@ -109,7 +114,20 @@ const PLAY_COMMIT_MS = 10_000;
 const DEBUG_REFRESH_MS = 1_000;
 /** A Night Watch board that takes longer than this to arrive gets a quiet caption. */
 const WATCH_WAIT_CAPTION_MS = 150;
-const FTUE_BOARDS = 3;
+/** The first night's boards. The last is its first real puzzle, with the controls of a daily. */
+const FTUE_BOARDS = 4;
+/** The first-night board that brings Undo, and words for a stuck line. Before it there is nothing but the board. */
+const FTUE_UNDO_BOARD = 3;
+/** The star bells of a lit board ring one by one, this far apart (H15), as the interface shows the stars. */
+const STAR_GAP_MS = 180;
+/** After tonight's house is lit on the island, the done sheet rises this much later (H16). */
+const INTERLUDE_HOLD_MS = 1_600;
+/** The island interlude ends by itself this long after it began if the house never reported itself lit (a hidden page, a canvas that failed). */
+const INTERLUDE_SAFETY_MS = 3_000;
+/** Toasts that come with a Night Watch win wait this long after `celebrated`, until the lighthouse's beam has passed (H29). */
+const WATCH_NOTES_AFTER_MS = 1_000;
+/** Toasts that come with tonight's puzzle wait this long after its done sheet opens, after the sheet's star bells (H29). */
+const DAILY_NOTES_AFTER_MS = 600;
 /** Until this many dailies are lit, a hard daily says before its first move that it is one. */
 const NEWCOMER_DAILIES = 3;
 const ERROR_MESSAGE_MAX = 120;
@@ -152,7 +170,7 @@ interface Slot {
   eventId: string;
   /** Daily: the night this puzzle belongs to. */
   night: number;
-  /** First night: board 1..3. */
+  /** First night: board 1..4. */
   board: number;
   /** Night Watch and challenges. */
   key: WatchKey | null;
@@ -164,9 +182,18 @@ interface Slot {
   ghost: BoardOptions['ghost'];
   review: boolean;
   spotlight: Mechanic[];
+  /**
+   * The mechanic this board teaches in its opening line: the first, in the order they debuted, of
+   * those on it that the player had not met when it first came on screen (they are met from then).
+   */
+  teach: Mechanic | null;
   phase: 'playing' | 'lit' | 'done';
-  /** False until the board has been on screen once: the challenge note and discovery notes come then. */
+  /** False until the board has been on screen once: the challenge note comes then, and its new mechanics are met. */
   introduced: boolean;
+  /** Tiles the line has cut off, as the board last reported them (GameViewEvents.stranded). */
+  stranded: number;
+  /** The words for cut-off tiles were first shown on this board: they stay its words while tiles are cut off (H21). */
+  strandedTold: boolean;
   /** A refusal or a way on, shown until the line next changes. */
   caption: Caption | null;
   /**
@@ -178,9 +205,9 @@ interface Slot {
   stepBack: StepBack | null;
   result: PlayVM['result'];
   outcome: DailyOutcome | null;
-  /** Toasts held back until the celebration ends. */
+  /** Toasts held back until the win is over (sayNotes). */
   notes: string[];
-  /** A lamp glass was won on this board. */
+  /** A lamp glass was won on this board, and the figure that goes with it has not sounded yet. */
   glassWon: boolean;
   /** The "a new night has begun, this one still counts" toast was shown for this board. */
   toldOfNewNight: boolean;
@@ -205,6 +232,10 @@ interface Session {
   breakNoteShown: boolean;
   /** "Skip to tonight's puzzle" was chosen: no lesson is offered again in this session. */
   lessonsSkipped: boolean;
+  /** Lessons begun in this session: at most lessonCap(firstNightThisVisit) of them. */
+  lessonsStarted: number;
+  /** The first night ended in this session: one lesson at most follows it. */
+  firstNightThisVisit: boolean;
   errors: number;
 }
 
@@ -327,6 +358,19 @@ export function createApp(deps: AppDeps): App {
   let islandJustLit: number | null = null;
   /** The island caption after "Continue tomorrow" mentions that tonight's puzzle is waiting. */
   let firstNightCaption = false;
+  /**
+   * Tonight's island on the stage after the daily's win (H16), from `celebrated` until the done
+   * sheet that rises over it is closed. `waiting`: the interlude is running and the sheet has not
+   * opened; `lit`: the island has reported the house's window lit; `cancel` stops the timer that
+   * opens the sheet. Null otherwise.
+   */
+  let islandStage: { slot: Slot; house: number; waiting: boolean; lit: boolean; cancel: () => void } | null = null;
+  /** The notes of a won board that wait for the end of its win (H29), and the timer that will say them. */
+  let heldNotes: { slot: Slot; cancel: () => void } | null = null;
+  /** Stops the star bells of the last lit board that have not rung yet (H15). */
+  let stopBells: (() => void) | null = null;
+  /** clockTimeText of the last night start asked for: it is composed with every state of the Tonight tab's end screen. */
+  let clockMemo: { ms: number; text: string } | null = null;
   let repairOfferDue = false;
   let portalMuted = false;
   let ftueFirstMoveSent = false;
@@ -389,6 +433,8 @@ export function createApp(deps: AppDeps): App {
       followUpShown: false,
       breakNoteShown: false,
       lessonsSkipped: false,
+      lessonsStarted: 0,
+      firstNightThisVisit: false,
       errors: 0,
     };
   }
@@ -406,6 +452,7 @@ export function createApp(deps: AppDeps): App {
   let stale = true;
   let header: HeaderVM = { subtitle: '', streak: null, lap: null };
   let play: PlayVM = composePlay();
+  let interlude: AppState['interlude'] = null;
   let journal = journalVM(save, tunables, currentNight);
   let island = islandVM(save, tunables, null, false);
   let more = composeMore();
@@ -441,6 +488,7 @@ export function createApp(deps: AppDeps): App {
   function compose(): AppState {
     header = keep(header, composeHeader());
     play = keep(play, composePlay());
+    interlude = keep(interlude, islandStage !== null && islandStage.waiting ? { text: DAILY_DONE.house(islandStage.house), skipLabel: INTERLUDE.skip } : null);
     if (stale) {
       stale = false;
       journal = keep(journal, journalVM(save, tunables, currentNight));
@@ -459,7 +507,7 @@ export function createApp(deps: AppDeps): App {
       island,
       more,
       sheet: top ? top.sheet : null,
-      interlude: null,
+      interlude,
       // Nothing but the board during the first-night boards: toasts wait until they are over,
       // except the one that says this copy no longer saves.
       toast: ready && toasts[0] && (!bare || toasts[0].urgent) ? toasts[0].vm : null,
@@ -503,7 +551,15 @@ export function createApp(deps: AppDeps): App {
   // --- Composing the header and the play screen ------------------------------------------------------
 
   function composeHeader(): HeaderVM {
-    return { subtitle: subtitle(), streak: bare || !showsStreak ? null : streakChipVM(save.streak), lap: null };
+    return { subtitle: subtitle(), streak: bare || !showsStreak ? null : streakChipVM(save.streak), lap: lapHeader() };
+  }
+
+  /** The lap marks of the player's own Night Watch board, beside its subtitle (H25). A friend's island is in no lap. */
+  function lapHeader(): LapVM | null {
+    if (bare || tab !== 'watch') return null;
+    if (watchSlot) return watchSlot.mode === 'watch' && watchSlot.key ? lapVM(watchSlot.key.index, watchSlot.key.curve) : null;
+    if (watchPending === 'challenge' || watchLocked()) return null;
+    return lapVM(save.watch.level, tunables.watch.curve);
   }
 
   function subtitle(): string {
@@ -549,11 +605,12 @@ export function createApp(deps: AppDeps): App {
     const playing = slot.phase === 'playing';
     const atKeeper = run.line.length <= 1;
     const stuck = playing && run.stuck;
-    const undo = control('undo', CONTROLS.undo, 'plain', { glow: stuck, disabled: atKeeper });
+    // Stepping back is the way on from a stuck line, and from one that has cut tiles off (H21).
+    const undo = control('undo', CONTROLS.undo, 'plain', { glow: stuck || (playing && slot.stranded > 0), disabled: atKeeper });
 
-    if (slot.mode === 'ftue') {
+    if (slot.mode === 'ftue' && slot.board < FTUE_BOARDS) {
       // Boards one and two show nothing but the board. The third brings Undo, and a word when the line is stuck.
-      if (slot.board < FTUE_BOARDS || !playing) return EMPTY_PLAY;
+      if (slot.board < FTUE_UNDO_BOARD || !playing) return EMPTY_PLAY;
       return { ...EMPTY_PLAY, caption: stuck ? notice(CAPTIONS.stuckFirstNight) : NO_CAPTION, controls: [undo] };
     }
 
@@ -562,14 +619,21 @@ export function createApp(deps: AppDeps): App {
     if (slot.phase === 'lit' || (slot.mode === 'lesson' && slot.phase === 'done')) return base;
 
     if (slot.phase === 'done') {
+      if (slot.mode === 'ftue') return firstNightEnd();
       if (slot.mode === 'daily') {
+        // The island is on the stage (H16): the words under it are the house's.
+        if (islandStage !== null && islandStage.slot === slot) {
+          return { ...EMPTY_PLAY, caption: { ...calm(DAILY_DONE.house(islandStage.house)), spoken: true } };
+        }
+        // The puzzle after this board's night, not the next midnight after now: past 00:00 UTC it
+        // is already waiting. The interface shows "next puzzle in ..." against the real clock, so
+        // the debug offset comes off.
+        const nextAtMs = nightStartMs(slot.night + 1) - clock.dayOffset() * MS_PER_DAY;
         return {
           ...base,
-          // The puzzle after this board's night, not the next midnight after now: past 00:00 UTC it
-          // is already waiting. The interface shows "next puzzle in ..." against the real clock, so
-          // the debug offset comes off.
-          done: { text: TONIGHT.done, nextAtMs: nightStartMs(slot.night + 1) - clock.dayOffset() * MS_PER_DAY, nextAtClock: '00:00 UTC' },
-          controls: [control('share_result', CONTROLS.share(tunables.share.wording)), control('go_watch', CONTROLS.goWatch, 'quiet')],
+          done: { text: TONIGHT.done, nextAtMs, nextAtClock: clockText(nextAtMs) },
+          // Both plain: Night Watch is an offer beside Share, never the highlighted way on.
+          controls: [control('share_result', CONTROLS.share(tunables.share.wording)), control('go_watch', CONTROLS.goWatch)],
         };
       }
       if (slot.mode === 'challenge') return { ...base, result: slot.result, controls: [control('next_watch', CONTROLS.ownWatch, 'primary')] };
@@ -592,9 +656,56 @@ export function createApp(deps: AppDeps): App {
       ...(slot.mode === 'lesson' ? [control('skip_lesson', CONTROLS.skipLesson, 'quiet')] : []),
       ...(slot.mode === 'challenge' ? [control('leave_challenge', CONTROLS.leaveChallenge, 'quiet')] : []),
     ];
-    const caption =
-      slot.caption ?? (slot.stepBack !== null ? notice(CAPTIONS.hintStepBack) : stuck ? notice(CAPTIONS.stuck) : openingCaption(slot, atKeeper));
-    return { ...base, caption, controls };
+    return { ...base, caption: boardCaption(slot).caption, controls };
+  }
+
+  /**
+   * The first night's end, under its lit fourth board (H18): the story's first lines (in the
+   * lantern-only arm one plain line) and the two ways on. The main one names what comes next: a
+   * friend's island when one waits, else tonight's island while it is dark. When tonight's is lit
+   * already the way on is Night Watch, and then neither button is highlighted.
+   */
+  function firstNightEnd(): PlayDraft {
+    const caption: Caption = { text: storyShown(tunables) ? FIRST_NIGHT_END.story : FIRST_NIGHT_END.plain, tone: 'story', spoken: true };
+    let next: ControlVM;
+    let laterStyle: ControlVM['style'] = 'quiet';
+    if (pendingChallenge) {
+      next = control('first_night_next', FIRST_NIGHT_END.friendsIsland, 'primary');
+    } else if (dailyResult(save, currentNight) !== null) {
+      next = control('first_night_next', FIRST_NIGHT_END.another);
+      laterStyle = 'plain';
+    } else {
+      next = control('first_night_next', FIRST_NIGHT_END.tonight, 'primary');
+    }
+    return { ...EMPTY_PLAY, caption, controls: [control('first_night_later', FIRST_NIGHT_END.tomorrow, laterStyle), next] };
+  }
+
+  /**
+   * What the board says under it while it is played, first match: the answer to a refused move or
+   * a hint, the words of a step-back mark, a stuck line, tiles cut off (where those words belong to
+   * this board, H21), the opening line. `stranded`: the words for cut-off tiles are the ones shown.
+   */
+  function boardCaption(slot: Slot): { caption: Caption; stranded: boolean } {
+    if (slot.caption !== null) return { caption: slot.caption, stranded: false };
+    if (slot.stepBack !== null) return { caption: notice(CAPTIONS.hintStepBack), stranded: false };
+    if (slot.run.stuck) return { caption: notice(slot.mode === 'ftue' ? CAPTIONS.stuckFirstNight : CAPTIONS.stuck), stranded: false };
+    if (slot.stranded > 0 && strandedWordsHere(slot)) return { caption: notice(CAPTIONS.stranded), stranded: true };
+    return { caption: openingCaption(slot, slot.run.line.length <= 1), stranded: false };
+  }
+
+  /**
+   * The words for cut-off tiles are said once per player, and then belong to the board they were
+   * said on, for as long as tiles are cut off there. The first night's teaching boards never say them.
+   */
+  function strandedWordsHere(slot: Slot): boolean {
+    if (slot.strandedTold) return true;
+    return !save.ftue.strandedTold && !(slot.mode === 'ftue' && slot.board < FTUE_BOARDS);
+  }
+
+  /** The time of day of `ms` on the player's own clock (clockTimeText): kept for the next asking, which is mostly for the same moment. */
+  function clockText(ms: number): string {
+    if (clockMemo === null || clockMemo.ms !== ms) clockMemo = { ms, text: clockTimeText(ms) };
+    return clockMemo.text;
   }
 
   /**
@@ -607,14 +718,18 @@ export function createApp(deps: AppDeps): App {
   }
 
   /**
-   * What a board says before the line leaves the keeper.
+   * What a board says before the line leaves the keeper, first match.
    *
-   * A lesson says what it is: a small island for trying the new thing, with tonight's puzzle after it.
+   * A lesson teaches its mechanic in one line. The first night's fourth board, its first real
+   * puzzle, says that it needs a plan and that Undo is free.
    *
    * While a streak rests, a Night Watch island says that lighting it mends the streak, and the
    * daily puzzle says that a Night Watch island comes first: lighting the puzzle first starts a
-   * fresh streak and ends the offer to mend (src/meta/streak.ts completeDaily). Of the two lines a
-   * daily can open with, that is the one the player can act on, so it takes the hard night's place.
+   * fresh streak and ends the offer to mend (src/meta/streak.ts completeDaily). It is the one line
+   * the player must act on before drawing, so it comes before any other.
+   *
+   * Then a board that carries a mechanic the player had not met teaches it (Slot.teach): the
+   * refusal captions teach the rest in place, when a move is refused.
    *
    * The puzzle is the same for everyone, so a player who arrives at a weekend meets the hardest
    * islands of the week straight after the first night. They are told so, once the board is in
@@ -623,11 +738,13 @@ export function createApp(deps: AppDeps): App {
   function openingCaption(slot: Slot, atKeeper: boolean): Caption {
     if (!atKeeper) return NO_CAPTION;
     if (slot.mechanic !== null) return calm(lessonWords(slot.mechanic).caption);
+    if (slot.mode === 'ftue') return calm(CAPTIONS.boardFour);
     const resting = repairPending(save.streak, tunables.streak) !== null;
     // Any lit Night Watch island mends a streak that is waiting (recordWatchSolved): this one would.
     if ((slot.mode === 'watch' || slot.mode === 'challenge') && resting) return calm(CAPTIONS.mendHere);
+    if (slot.mode === 'daily' && resting) return calm(CAPTIONS.restingStreak);
+    if (slot.teach !== null) return calm(DISCOVERIES[slot.teach].teach);
     if (slot.mode !== 'daily') return NO_CAPTION;
-    if (resting) return calm(CAPTIONS.restingStreak);
     const tier = slot.run.level.grade.tier;
     if (tier !== 'hard' && tier !== 'expert') return NO_CAPTION;
     return Object.keys(save.daily.results).length < NEWCOMER_DAILIES ? calm(CAPTIONS.hardNight) : NO_CAPTION;
@@ -739,8 +856,11 @@ export function createApp(deps: AppDeps): App {
       ghost: null,
       review: false,
       spotlight: [],
+      teach: null,
       phase: 'playing',
       introduced: false,
+      stranded: 0,
+      strandedTold: false,
       caption: null,
       stepBack: null,
       result: null,
@@ -803,7 +923,7 @@ export function createApp(deps: AppDeps): App {
     if (debugMode) refreshDebug();
   }
 
-  /** Put a tab's board on screen. The first time, the notes that belong before it come with it. */
+  /** Put a tab's board on screen. The first time, what belongs before it comes with it: a friend's note, and its new mechanics are met. */
   function present(slot: Slot, entrance: Entrance): void {
     showBoard(slot, entrance);
     if (slot.introduced) {
@@ -812,37 +932,34 @@ export function createApp(deps: AppDeps): App {
       return;
     }
     slot.introduced = true;
-    if (slot.phase === 'playing' && slot.run.complete) {
-      // A finished line that was never recorded (the page closed on the very last step).
-      settleCompleted(slot);
-      return;
-    }
-    const fresh = slot.review ? [] : undiscovered(save, mechanicsOf(slot.level));
+    if (!slot.review) meetMechanics(slot);
     const code = slot.code;
     // An island the player has already begun (it is the one in the save) comes back without its note.
     if (slot.mode === 'challenge' && code !== null && save.watch.challenge?.code !== code) {
       const intro: Sheet = { kind: 'challenge_intro', title: CHALLENGE.introTitle, body: CHALLENGE.introBody, primary: CHALLENGE.introPrimary };
       openSheet(intro, () => {
         keepChallenge(code);
-        closeSheet(() => showDiscoveries(slot, fresh));
+        closeSheet();
       });
-    } else {
-      showDiscoveries(slot, fresh);
     }
   }
 
-  /** One sheet per mechanic the player has not met, in order, before the board takes input. */
-  function showDiscoveries(slot: Slot, mechanics: Mechanic[]): void {
-    const mechanic = mechanics[0];
-    if (mechanic === undefined) return;
-    openSheet({ kind: 'discovery', discovery: discoveryVM(mechanic), primary: DISCOVERY_SHEET.primary }, () => {
-      saves.update((s) => {
-        discover(s, mechanic, clock.now());
-      });
-      track('discovery', { id: mechanic, mode: slot.mode });
-      invalidate();
-      closeSheet(() => showDiscoveries(slot, mechanics.slice(1)));
+  /**
+   * The board on screen carries mechanics the player has not met (H19). They are met now, with no
+   * sheet before the board: the first of them in the order they debuted is taught by the board's
+   * opening line (Slot.teach), the new tiles pulse until the first move (Slot.spotlight), a refused
+   * move explains itself, and the keeper's note on each waits in the journal.
+   */
+  function meetMechanics(slot: Slot): void {
+    const fresh = undiscovered(save, mechanicsOf(slot.level)).sort((a, b) => GAME.mechanicDebutNight[a] - GAME.mechanicDebutNight[b]);
+    if (fresh.length === 0) return;
+    slot.teach = fresh[0] ?? null;
+    saves.update((s) => {
+      for (const mechanic of fresh) discover(s, mechanic, clock.now());
     });
+    for (const mechanic of fresh) track('discovery', { id: mechanic, mode: slot.mode });
+    badges = Array.from(new Set<TabId>([...badges, 'journal']));
+    invalidate();
   }
 
   /**
@@ -914,10 +1031,12 @@ export function createApp(deps: AppDeps): App {
   // --- The first night -------------------------------------------------------------------------------
 
   function startFtue(board: number, entrance: Entrance): void {
-    const level = levels.ftue(board as 1 | 2 | 3);
+    const level = levels.ftue(board as 1 | 2 | 3 | 4);
     const slot = newSlot('ftue', level, new LevelRun(level), `ftue-${board}`);
     slot.board = board;
-    slot.ghost = { afterIdleMs: board === 1 ? 0 : tunables.ftue.idleHintMs };
+    // The keeper's lamp shows the way on the first board at once, on the next two after a pause;
+    // the fourth is the first real puzzle, with the hint of a daily instead.
+    slot.ghost = board === 1 ? { afterIdleMs: 0 } : board < FTUE_BOARDS ? { afterIdleMs: tunables.ftue.idleHintMs } : null;
     tonightSlot = slot;
     present(slot, entrance);
     if (board === 1) whenReady(() => track('ftue_step_1', { t_ms: sinceOpenMs() }));
@@ -925,9 +1044,9 @@ export function createApp(deps: AppDeps): App {
   }
 
   /**
-   * A first-night board is lit. The first night itself is done only when the sheet that follows
-   * the third board has been answered (openPrologue): a page closed during the last celebration,
-   * or with the sheet open, comes back to that sheet (resumePrologue).
+   * A first-night board is lit. The first night itself is done only when one of the two ways on
+   * under the lit fourth board is taken (finishFirstNight): a page closed during the last
+   * celebration, or with the first night's end on screen, comes back to that end (resumeFirstNightEnd).
    */
   function completeFtue(slot: Slot): void {
     saves.update((s) => {
@@ -936,13 +1055,20 @@ export function createApp(deps: AppDeps): App {
     const t_ms = sinceOpenMs();
     if (slot.board === 1) track('ftue_step_3', { t_ms });
     else if (slot.board === 2) track('ftue_step_4', { t_ms });
-    else track('ftue_step_5', { t_ms });
+    else if (slot.board === 3) track('ftue_step_5', { t_ms });
+    else track('ftue_step_6', { t_ms });
     stopGameplay();
     saves.flush();
   }
 
-  /** All three boards were lit on an earlier visit and the sheet after them was never answered: show the last one, lit. */
-  function resumePrologue(entrance: Entrance): void {
+  /** The lit fourth board stays, and under it the first night ends (firstNightEnd): no sheet. */
+  function endFirstNight(slot: Slot): void {
+    slot.review = true;
+    sfx.ui('page');
+  }
+
+  /** Every first-night board was lit on an earlier visit and neither way on was taken: the end again, under the last board, lit. */
+  function resumeFirstNightEnd(entrance: Entrance): void {
     const level = levels.ftue(FTUE_BOARDS);
     const slot = newSlot('ftue', level, LevelRun.finished(level, null), `ftue-${FTUE_BOARDS}`);
     slot.board = FTUE_BOARDS;
@@ -950,41 +1076,37 @@ export function createApp(deps: AppDeps): App {
     slot.phase = 'done';
     tonightSlot = slot;
     present(slot, entrance === 'first' ? 'restore' : entrance);
+    sfx.ui('page');
   }
 
   /**
-   * The sheet after the last first-night board. Its main button opens what comes next, and says
-   * so: a friend's island when one is waiting, also one whose link arrives while the sheet is
-   * open (followChallengeLink composes the sheet again).
+   * One of the two ways on under the first night's end. Either one ends the first night; then
+   * `next` opens what the button named (a friend's island, tonight's puzzle, or Night Watch when
+   * tonight's is lit already), and "Continue tomorrow" goes to the island, whose caption says that
+   * tonight's puzzle is waiting. The prologue's page waits in the journal, whose tab says so.
    */
-  function composePrologue(): Sheet {
-    return prologueSheet(tunables, pendingChallenge ? PROLOGUE_SHEET.friendsIsland : PROLOGUE_SHEET.oneMoreNight);
-  }
-
-  function openPrologue(): void {
-    const tonightLit = dailyResult(save, currentNight) !== null;
-    invalidate();
-    sfx.ui('page');
-    openSheet(composePrologue(), (action) => {
-      saves.update((s) => {
-        s.ftue.done = true;
-      });
-      saves.flush();
-      bare = false;
-      tonightSlot = null;
-      invalidate();
-      if (action === 'primary') {
-        closeSheet(() => {
-          if (pendingChallenge) beginChallenge('next');
-          // Tonight's puzzle is normally still dark on a first night; if it is not, the watch is the next island.
-          else if (tonightLit) goTab('watch', 'ftue');
-          else loadTonight('next');
-        });
-      } else {
-        firstNightCaption = true;
-        closeSheet(() => goTab('island'));
-      }
+  function finishFirstNight(next: boolean): void {
+    saves.update((s) => {
+      s.ftue.done = true;
     });
+    saves.flush();
+    bare = false;
+    tonightSlot = null;
+    session.firstNightThisVisit = true;
+    if (storyShown(tunables) && !save.chapter.read.includes(0)) badges = Array.from(new Set<TabId>([...badges, 'journal']));
+    invalidate();
+    if (!next) {
+      firstNightCaption = true;
+      goTab('island');
+    } else if (pendingChallenge) {
+      sfx.ui('tap');
+      beginChallenge('next');
+    } else if (dailyResult(save, currentNight) !== null) {
+      goTab('watch', 'ftue');
+    } else {
+      sfx.ui('tap');
+      loadTonight('next');
+    }
   }
 
   // --- Tonight ---------------------------------------------------------------------------------------
@@ -1034,7 +1156,7 @@ export function createApp(deps: AppDeps): App {
     }
     const lit = dailyResult(save, night) !== null;
     const ownLine = save.daily.lastLine && save.daily.lastLine.night === night ? save.daily.lastLine.path : null;
-    const run = lit ? LevelRun.finished(level, ownLine) : new LevelRun(level, snapshot);
+    const run = lit ? LevelRun.finished(level, ownLine) : restoredRun(level, snapshot);
     const slot = newSlot('daily', level, run, `daily-${night}`);
     slot.night = night;
     if (lit) {
@@ -1048,19 +1170,31 @@ export function createApp(deps: AppDeps): App {
     publish();
   }
 
+  /**
+   * A board with the line the save keeps for it. On a night that was made again since the line was
+   * drawn, the line replays as far as it is legal (LevelRun) and may then cover the whole board:
+   * nobody drew that line on this board, so it is no win. The board starts from the keeper instead.
+   */
+  function restoredRun(level: Level, snapshot: RunSnapshot | null): LevelRun {
+    if (snapshot === null) return new LevelRun(level);
+    const run = new LevelRun(level, snapshot);
+    return run.complete ? new LevelRun(level) : run;
+  }
+
   // --- Lessons: a late joiner meets one mechanic at a time ---------------------------------------------
 
   /**
    * The lesson that comes before this daily puzzle, if any: the first mechanic on it that the
    * player has not met (meta/lessons), and the small island that mechanic first appeared on.
    * Asked whenever tonight's board is loaded, so a lesson that is lit leads to the next one, or
-   * to the puzzle itself. None once "Skip to tonight's puzzle" was chosen in this session.
+   * to the puzzle itself. None once "Skip to tonight's puzzle" was chosen in this session, and
+   * none past the session's few (lessonCap): tonight's board teaches the next mechanic itself.
    */
   function lessonBefore(puzzle: Level, night: number): { mechanic: Mechanic; level: Level } | null {
-    if (session.lessonsSkipped) return null;
+    if (session.lessonsSkipped || session.lessonsStarted >= lessonCap(session.firstNightThisVisit)) return null;
     for (const mechanic of lessonsDue(save, puzzle, night)) {
       const level = levels.daily(lessonNight(mechanic));
-      // The sheet that makes a mechanic met comes with a board that carries it. A board without it teaches nothing.
+      // A lesson teaches a mechanic on a board that carries it. A board without it teaches nothing.
       if (mechanicsOf(level).includes(mechanic)) return { mechanic, level };
     }
     return null;
@@ -1069,12 +1203,13 @@ export function createApp(deps: AppDeps): App {
   /**
    * A lesson is a board on the Tonight tab like a first-night board: it is followed at once by
    * the next one. It is not a daily puzzle: nothing of it is kept in the save but the discovery
-   * its sheet records, so it lights no house, opens no page and counts for no streak.
+   * made when it comes on screen, so it lights no house, opens no page and counts for no streak.
    */
   function startLesson(lesson: { mechanic: Mechanic; level: Level }, entrance: Entrance): void {
     const slot = newSlot('lesson', lesson.level, new LevelRun(lesson.level), `lesson-${lesson.mechanic}`);
     slot.mechanic = lesson.mechanic;
     slot.spotlight = undiscovered(save, mechanicsOf(lesson.level));
+    session.lessonsStarted += 1;
     tonightSlot = slot;
     present(slot, entrance);
     publish();
@@ -1139,7 +1274,13 @@ export function createApp(deps: AppDeps): App {
     badges = Array.from(new Set([...badges, ...fresh]));
   }
 
-  function openDailyDone(slot: Slot): void {
+  /**
+   * The done-for-today sheet. `houseSaid`: it rises over the island, whose interlude said the
+   * house line (H16). Its stars ring in one by one as the interface shows them, and the toasts that
+   * came with the win follow its bells (H29). Closed, it leaves the island for the lit board, or for
+   * Night Watch; sharing keeps it open over the island.
+   */
+  function openDailyDone(slot: Slot, houseSaid: boolean): void {
     const outcome = slot.outcome;
     if (!outcome) return;
     const late = slot.night < currentNight;
@@ -1151,22 +1292,52 @@ export function createApp(deps: AppDeps): App {
     }
     track('done_for_today_shown', { day: slot.night, streak: outcome.streakAfter.current });
     if (outcome.page !== null && storyShown(tunables)) sfx.ui('page');
-    const sheet = dailyDoneSheet({ outcome, tunables, houses: save.chapter.houses, nowMs: clock.now(), late });
+    const first = Object.keys(save.daily.results).every((key) => key === String(slot.night));
+    const sheet = dailyDoneSheet({
+      outcome,
+      tunables,
+      houses: save.chapter.houses,
+      nowMs: clock.now(),
+      late,
+      first,
+      houseSaid,
+      nextAtClock: nextNightClock(slot.night),
+    });
+    /** The sheet is closed for good: the island gives the stage back, and what the win still had to say is said. */
+    const leave = (): void => {
+      leaveWin();
+      islandStage = null;
+    };
     openSheet(
       sheet,
       (action) => {
         if (action === 'secondary') {
           shareDaily(slot.night);
         } else if (late) {
+          leave();
           closeSheet(() => afterLateDaily());
         } else if (action === 'tertiary') {
+          leave();
           closeSheet(() => goTab('watch', 'done_screen'));
         } else {
+          const onIsland = islandStage !== null;
+          leave();
+          // Tonight's lit board under the burning lighthouse.
+          if (onIsland) view?.show('board');
           closeSheet(() => followUp());
         }
       },
       late ? undefined : slot.night,
     );
+    if (winAnimated()) {
+      ringStars(outcome.result.stars);
+      holdNotes(slot, DAILY_NOTES_AFTER_MS);
+    }
+  }
+
+  /** When the night after `night` begins, on the player's own clock, as the wall clock shows it (the debug offset taken off). */
+  function nextNightClock(night: number): string {
+    return clockText(nightStartMs(night + 1) - clock.dayOffset() * MS_PER_DAY);
   }
 
   /**
@@ -1178,7 +1349,7 @@ export function createApp(deps: AppDeps): App {
   function refreshClosing(): void {
     const open = sheets[sheets.length - 1];
     if (!open || open.closingNight === undefined || open.sheet.kind !== 'daily_done') return;
-    const closing = dailyClosing(open.closingNight, clock.now());
+    const closing = dailyClosing(open.closingNight, clock.now(), nextNightClock(open.closingNight));
     if (closing === open.sheet.closing) return;
     open.sheet = { ...open.sheet, closing };
     publish();
@@ -1248,6 +1419,7 @@ export function createApp(deps: AppDeps): App {
     watchRetry = null;
     const ownBoard = watchSlot !== null && watchSlot.mode === 'watch' && watchSlot.phase !== 'lit';
     if (!ownBoard && watchPending !== 'watch') return;
+    leaveWin();
     watchTicket += 1;
     // A board set aside for one that will now never come does not come back either: it has given way.
     depart();
@@ -1371,7 +1543,7 @@ export function createApp(deps: AppDeps): App {
       key,
       'watch',
       (level) => {
-        const slot = newSlot('watch', level, new LevelRun(level, snapshot), `watch-${key.index + 1}`);
+        const slot = newSlot('watch', level, restoredRun(level, snapshot), `watch-${key.index + 1}`);
         slot.key = key;
         slot.spotlight = undiscovered(save, mechanicsOf(level));
         slot.rare = rareLanternFor(save, key, level.lanterns, tunables.watch);
@@ -1433,6 +1605,7 @@ export function createApp(deps: AppDeps): App {
    * the table (onControl), so that board's giveWay writes the skip, here as everywhere, once.
    */
   function nextWatch(skipping = false, leave?: GiveWay): void {
+    leaveWin();
     const giveWay: GiveWay | undefined = skipping ? skipBoard : leave;
     if (watchLocked()) {
       if (watchSlot) giveWay?.(watchSlot);
@@ -1484,8 +1657,11 @@ export function createApp(deps: AppDeps): App {
       repairOfferDue = false;
     }
     stopGameplay();
-    slot.result =
-      own ? { stars, text: WATCH.result(stars, run, watchNumber(slot)), stagger: false } : { stars, text: WATCH.challengeResult, stagger: false };
+    // The lap's last board says the lap is done in place of "Watch N kept." (H25).
+    const lap = own && slot.key ? lapFinished(slot.key.index, slot.key.curve) : null;
+    const text = !own ? WATCH.challengeResult : lap !== null ? WATCH.lapDone(stars, run, lap) : WATCH.result(stars, run, watchNumber(slot));
+    // The stars come one by one, with their bells (celebrate), unless the win is played out at once.
+    slot.result = { stars, text, stagger: winAnimated() };
   }
 
   // --- A friend's challenge ----------------------------------------------------------------------------
@@ -1524,14 +1700,10 @@ export function createApp(deps: AppDeps): App {
    */
   function followChallengeLink(): void {
     if (!readChallengeLink()) return;
-    // During the first night nothing but the board is shown: the sheet after it offers the friend's island.
+    // During the first night nothing but the board is shown: its end offers the friend's island,
+    // and says so at once if it is on screen already (firstNightEnd).
     if (!ready || bare) {
-      // That sheet may be open already. Its button will now open the friend's island, so it says so.
-      const top = sheets[sheets.length - 1];
-      if (top && top.sheet.kind === 'prologue') {
-        top.sheet = composePrologue();
-        publish();
-      }
+      publish();
       return;
     }
     if (tab === 'watch' && sheets.length === 0 && !inUse(watchSlot)) {
@@ -1591,7 +1763,7 @@ export function createApp(deps: AppDeps): App {
       (level) => {
         const kept = save.watch.challenge;
         const snapshot = kept && kept.code === challenge.code ? kept.progress : null;
-        const slot = newSlot('challenge', level, new LevelRun(level, snapshot), `challenge-${challenge.code}`);
+        const slot = newSlot('challenge', level, restoredRun(level, snapshot), `challenge-${challenge.code}`);
         slot.key = challenge.key;
         slot.code = challenge.code;
         slot.spotlight = undiscovered(save, mechanicsOf(level));
@@ -1619,6 +1791,7 @@ export function createApp(deps: AppDeps): App {
   function beginChallenge(entrance: Entrance, onShown?: () => void): void {
     const challenge = pendingChallenge;
     if (!challenge) return;
+    leaveWin();
     const read = lastChallengeCode;
     pendingChallenge = null;
     if (save.watch.challenge?.code === challenge.code) clearChallengeLink();
@@ -1696,13 +1869,41 @@ export function createApp(deps: AppDeps): App {
     }
   }
 
-  /** The line changed: a caption gives way to it, and the step-back mark's goes when the mark does (GameView.showHint). */
+  /**
+   * The line changed: a caption gives way to it, and the step-back mark's goes when the mark does
+   * (GameView.showHint). The words for tiles it has cut off may come on screen now, though the board
+   * counted them before this event, behind the caption that has just gone.
+   */
   function onLineChanged(slot: Slot, markGone: boolean): void {
     active();
     slot.caption = null;
     if (markGone) slot.stepBack = null;
     saveLine(slot);
+    noteStrandedWords(slot);
     publish();
+  }
+
+  /** The board counts the tiles its line has cut off, whenever that changes (H21). */
+  function onStranded(payload: GameViewEvents['stranded']): void {
+    const slot = shownSlot();
+    if (!slot || slot.phase !== 'playing') return;
+    slot.stranded = payload.count;
+    noteStrandedWords(slot);
+    publish();
+  }
+
+  /**
+   * The words for cut-off tiles are on screen for the first time (boardCaption): from now they are
+   * this board's, and the player has been told, which the save keeps at once: they are said once
+   * per player.
+   */
+  function noteStrandedWords(slot: Slot): void {
+    if (slot.strandedTold || slot.phase !== 'playing' || !boardCaption(slot).stranded) return;
+    slot.strandedTold = true;
+    saves.update((s) => {
+      s.ftue.strandedTold = true;
+    });
+    saves.flush();
   }
 
   function onStep(): void {
@@ -1774,23 +1975,125 @@ export function createApp(deps: AppDeps): App {
     publish();
   }
 
-  /** The win beat is over: now the sheets and the result may come. */
+  /**
+   * The win beat is over: now the next board, the island, the sheets and the result may come.
+   *
+   * What came with the win (a lamp glass's figure, the toasts of Slot.notes) waits until the win
+   * is over (H29): on Night Watch until the beam has passed, on tonight's puzzle until its done
+   * sheet's bells have rung (openDailyDone). Where the win is not played out in time it is said now.
+   * (Only those two kinds of board win anything.)
+   */
   function celebrate(slot: Slot): void {
     if (slot.phase !== 'lit') return;
     slot.phase = 'done';
-    if (slot.glassWon) sfx.ui('unlock');
-    for (const note of slot.notes.splice(0)) toast(note);
+    const animated = winAnimated();
+    if (!animated) sayNotes(slot);
     if (slot.mode === 'ftue') {
       if (slot.board < FTUE_BOARDS) startFtue(slot.board + 1, 'next');
-      else openPrologue();
+      else endFirstNight(slot);
     } else if (slot.mode === 'lesson') {
       afterLesson();
     } else if (slot.mode === 'daily') {
-      openDailyDone(slot);
-    } else if (slot.mode === 'challenge') {
-      openChallengeDone(slot);
+      // Tonight's house lights on the island before the sheet; a late night has its own sheet at once.
+      const house = slot.outcome?.house ?? null;
+      if (house !== null && slot.night >= currentNight && !slot.review) beginInterlude(slot, house);
+      else openDailyDone(slot, false);
+    } else {
+      if (animated) {
+        // The stars appear one by one (PlayVM.result.stagger), each with its bell (H15).
+        ringStars(slot.run.stars());
+        holdNotes(slot, WATCH_NOTES_AFTER_MS);
+      }
+      if (slot.mode === 'challenge') openChallengeDone(slot);
     }
     publish();
+  }
+
+  /** The win is played out in time: neither reduced motion nor the 'minimal' arm, where it is shown at once (design Appendix C). */
+  function winAnimated(): boolean {
+    return !effectiveReduceMotion(save, prefersReducedMotion()) && tunables.juice !== 'minimal';
+  }
+
+  /** The star bells of a lit board (H15): one per star, STAR_GAP_MS apart, the first now. */
+  function ringStars(stars: number): void {
+    stopBells?.();
+    sfx.star(1);
+    const pending: Array<() => void> = [];
+    for (let i = 2; i <= stars; i++) pending.push(timers.after(() => sfx.star(i), (i - 1) * STAR_GAP_MS));
+    stopBells = () => {
+      for (const stop of pending) stop();
+    };
+  }
+
+  /** Say what came with a win: the lamp glass's figure, then the notes as toasts. Each only once. */
+  function sayNotes(slot: Slot): void {
+    if (slot.glassWon) sfx.ui('unlock');
+    slot.glassWon = false;
+    for (const note of slot.notes.splice(0)) toast(note);
+  }
+
+  /** Keep what came with a win back for `ms` (H29). A board left sooner says it then (leaveWin): nothing is lost. */
+  function holdNotes(slot: Slot, ms: number): void {
+    releaseNotes();
+    if (slot.notes.length === 0 && !slot.glassWon) return;
+    heldNotes = { slot, cancel: timers.after(releaseNotes, ms) };
+  }
+
+  function releaseNotes(): void {
+    const held = heldNotes;
+    if (held === null) return;
+    heldNotes = null;
+    held.cancel();
+    sayNotes(held.slot);
+  }
+
+  /**
+   * The lit board is left (another board, another tab, its done sheet closed): its bells stop, and
+   * what it still had to say is said now. Its stars have appeared one by one; shown again, they are
+   * simply there.
+   */
+  function leaveWin(): void {
+    stopBells?.();
+    stopBells = null;
+    releaseNotes();
+    const lit = watchSlot;
+    if (lit !== null && lit.phase === 'done' && lit.result?.stagger) lit.result = { ...lit.result, stagger: false };
+  }
+
+  // --- Tonight's island after the daily's win (H16) -------------------------------------------------
+
+  /**
+   * The stage turns to the island, where tonight's house lights up; the done sheet rises over it a
+   * moment after the window is lit (house_lit), or at once on a tap (interlude_skip). The tab is
+   * still Tonight's, so no house card opens (islandSelected stays null). The player sees the house
+   * now: the island tab has nothing new to show for it.
+   */
+  function beginInterlude(slot: Slot, house: number): void {
+    houseJustLit = null;
+    islandJustLit = house;
+    badges = badges.filter((id) => id !== 'island');
+    islandStage = { slot, house, waiting: true, lit: false, cancel: timers.after(endInterlude, INTERLUDE_SAFETY_MS) };
+    pushIsland();
+    view?.show('island');
+  }
+
+  /** The island scene reports tonight's window lit: three bells, and the sheet a moment later. */
+  function onHouseLit(payload: GameViewEvents['house_lit']): void {
+    const stage = islandStage;
+    if (stage === null || !stage.waiting || stage.lit || payload.house !== stage.house) return;
+    stage.lit = true;
+    stage.cancel();
+    sfx.house();
+    stage.cancel = timers.after(endInterlude, INTERLUDE_HOLD_MS);
+  }
+
+  /** The interlude is over, by its timer or a tap: the done sheet rises over the island, which stays until it is closed. */
+  function endInterlude(): void {
+    const stage = islandStage;
+    if (stage === null || !stage.waiting) return;
+    stage.waiting = false;
+    stage.cancel();
+    openDailyDone(stage.slot, true);
   }
 
   function onCelebrated(): void {
@@ -1832,6 +2135,11 @@ export function createApp(deps: AppDeps): App {
       case 'go_watch':
         goTab('watch', 'done_screen');
         return;
+      case 'first_night_next':
+      case 'first_night_later':
+        // Offered only under the first night's last board, once it is lit (firstNightEnd).
+        finishFirstNight(id === 'first_night_next');
+        return;
       case 'go_tonight':
         goTab('tonight');
         return;
@@ -1865,7 +2173,7 @@ export function createApp(deps: AppDeps): App {
           sfx.ui('tap');
           abandon(slot, 'skipped');
           stopGameplay();
-          // Every lesson still to come is left as well: the sheets of tonight's puzzle explain what is new on it.
+          // Every lesson still to come is left as well: tonight's board teaches what is new on it.
           session.lessonsSkipped = true;
           afterLesson();
           publish();
@@ -2293,10 +2601,10 @@ export function createApp(deps: AppDeps): App {
    * Has the night changed? A line in progress is left alone and still counts for its own night; an
    * untouched or finished board gives way to the new night's puzzle.
    *
-   * An open sheet or tonight's board being lit holds the change back: nothing is replaced under
-   * them. Every tick asks again, and so do the last sheet's closing and a lesson's end (which then
-   * chooses tonight's board), so the new night comes at once when nothing holds it back, and at
-   * once, or within a tick, when what held it back is over.
+   * An open sheet, tonight's board being lit or the island after its win holds the change back:
+   * nothing is replaced under them. Every tick asks again, and so do the last sheet's closing and
+   * a lesson's end (which then chooses tonight's board), so the new night comes at once when
+   * nothing holds it back, and at once, or within a tick, when what held it back is over.
    *
    * A clock that went BACK (a device clock corrected, the debug panel) is not a new night: the
    * board of the night it now is comes without a word, the streak is not touched, and a line
@@ -2305,7 +2613,7 @@ export function createApp(deps: AppDeps): App {
   function checkNight(): void {
     const night = nightAt(clock.now());
     if (night === currentNight) return;
-    if (sheets.length > 0 || (tonightSlot !== null && tonightSlot.phase === 'lit')) return;
+    if (sheets.length > 0 || islandStage !== null || (tonightSlot !== null && tonightSlot.phase === 'lit')) return;
     const forwards = night > currentNight;
     currentNight = night;
 
@@ -2361,13 +2669,15 @@ export function createApp(deps: AppDeps): App {
       towerLit: save.chapter.houses >= GAME.chapterLength,
       selected: islandSelected,
       highContrast: currentLook.highContrast,
-      reduceMotion: currentLook.reduceMotion,
+      // In the 'minimal' arm tonight's house after its win is shown lit at once, as with reduced motion.
+      reduceMotion: currentLook.reduceMotion || (islandStage !== null && tunables.juice === 'minimal'),
     });
   }
 
   function goTab(next: TabId, source: NightWatchSource = 'tab'): void {
     if (bare || !ready) return;
     if (next === tab && !(next === 'watch' && pendingChallenge)) return;
+    leaveWin();
     stopGameplay();
     commitPlayTime();
     sfx.ui('tap');
@@ -2523,14 +2833,9 @@ export function createApp(deps: AppDeps): App {
     if (bare) {
       tab = 'tonight';
       playTab = 'tonight';
-      if (save.ftue.boardsDone < FTUE_BOARDS) {
-        startFtue(save.ftue.boardsDone + 1, entrance);
-        onShown();
-      } else {
-        resumePrologue(entrance);
-        onShown();
-        openPrologue();
-      }
+      if (save.ftue.boardsDone < FTUE_BOARDS) startFtue(save.ftue.boardsDone + 1, entrance);
+      else resumeFirstNightEnd(entrance);
+      onShown();
       return;
     }
     if (!save.ftue.done) {
@@ -2680,6 +2985,13 @@ export function createApp(deps: AppDeps): App {
     islandSelected = null;
     houseJustLit = null;
     islandJustLit = null;
+    islandStage?.cancel();
+    islandStage = null;
+    // The erased player's win says nothing more.
+    stopBells?.();
+    stopBells = null;
+    heldNotes?.cancel();
+    heldNotes = null;
     firstNightCaption = false;
     repairOfferDue = false;
     ftueFirstMoveSent = false;
@@ -2811,7 +3123,11 @@ export function createApp(deps: AppDeps): App {
     active();
     switch (intent.type) {
       case 'tab':
-        if (sheets.length === 0) goTab(intent.tab);
+        // Not under a sheet, nor while tonight's island has the stage.
+        if (sheets.length === 0 && islandStage === null) goTab(intent.tab);
+        break;
+      case 'interlude_skip':
+        endInterlude();
         break;
       case 'control':
         onControl(intent.id);
@@ -2955,7 +3271,7 @@ export function createApp(deps: AppDeps): App {
     }
 
     checkNight();
-    if (tab === 'island') {
+    if (tab === 'island' || islandStage !== null) {
       view?.show('island');
     } else if (shownSlot()) {
       view?.show('board');
@@ -2989,8 +3305,10 @@ export function createApp(deps: AppDeps): App {
       gameView.on('undo', onUndo),
       gameView.on('refused', onRefused),
       gameView.on('stuck', () => publish()),
+      gameView.on('stranded', onStranded),
       gameView.on('complete', onComplete),
       gameView.on('celebrated', onCelebrated),
+      gameView.on('house_lit', onHouseLit),
       gameView.on('house', (payload) => {
         active();
         selectHouse(payload.house);

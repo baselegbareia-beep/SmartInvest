@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GAME } from '../../../src/config/game';
+import { DISCOVERIES, DISCOVERY_ORDER } from '../../../src/content/discoveries';
 import { CHAPTER_ONE, journalPage, PAGES, PROLOGUE } from '../../../src/content/journal';
 
 /**
@@ -74,6 +75,29 @@ describe.each([PROLOGUE, ...PAGES].map((page) => [page.n, page] as const))('page
       expect(text).not.toContain('!');
       expect(text).toBe(text.trim());
       expect(text).not.toMatch(/\s{2,}/);
+    }
+  });
+});
+
+describe("the keeper's notes on the mechanics", () => {
+  it('come in the order the mechanics first appear in the nights: fog, mirrors, bridges', () => {
+    expect(DISCOVERY_ORDER).toEqual(['fog', 'mirror', 'bridge']);
+    const debuts = DISCOVERY_ORDER.map((mechanic) => GAME.mechanicDebutNight[mechanic]);
+    expect(debuts).toEqual([...debuts].sort((a, b) => a - b));
+  });
+
+  it('each says under its board what to do, in at most two plain sentences that fit one caption', () => {
+    expect(DISCOVERY_ORDER.map((mechanic) => DISCOVERIES[mechanic].teach)).toEqual([
+      'Fog: you cannot step into it. A lit lantern clears the fog around it.',
+      'A mirror turns your line: leave it by the side it reflects you to.',
+      'A bridge is crossed straight: on at one end, off at the other.',
+    ]);
+    for (const mechanic of DISCOVERY_ORDER) {
+      const { id, teach } = DISCOVERIES[mechanic];
+      expect(id).toBe(mechanic);
+      expect(sentences(teach).length, mechanic).toBeLessThanOrEqual(2);
+      expect(teach.length, mechanic).toBeLessThanOrEqual(80);
+      expect(teach, mechanic).not.toContain('!');
     }
   });
 });

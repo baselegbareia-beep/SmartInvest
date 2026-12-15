@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import type { EventName } from '../../src/contracts/events';
 import { DAILY_DONE } from '../../src/content/strings';
-import { formatCountdown } from '../../src/meta/calendar';
+import { clockTimeText, formatCountdown } from '../../src/meta/calendar';
 import { nextPuzzleText } from '../../src/ui/lib/time';
 import { expect, test } from './helpers/fixtures';
 import {
@@ -127,7 +127,7 @@ async function countdowns(page: Page): Promise<Countdowns> {
   return {
     closing: read.closing,
     note: read.note,
-    closingNow: DAILY_DONE.closing(formatCountdown(read.nextAt - read.now)),
+    closingNow: DAILY_DONE.closing(clockTimeText(read.nextAt, 'en-GB', 'UTC'), formatCountdown(read.nextAt - read.now)),
     noteNow: nextPuzzleText(read.nextAt, read.now),
     minutesLeft: Math.ceil((read.nextAt - read.now) / 60_000),
   };

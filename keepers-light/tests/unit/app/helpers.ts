@@ -789,6 +789,8 @@ function fakeReminders(): FakeReminders {
 export interface FakeSfx extends Sfx {
   ui: Sfx['ui'];
   sounds: string[];
+  /** The bells of a win, in order: `star:1`.. for the star bells (H15), `house` for tonight's house (H16). */
+  bells: string[];
   configured: Array<{ sound: boolean; ambience: boolean; muted: boolean }>;
   unlocked: number;
 }
@@ -797,6 +799,7 @@ function fakeSfx(): FakeSfx {
   const quiet = (): void => undefined;
   const sfx: FakeSfx = {
     sounds: [],
+    bells: [],
     configured: [],
     unlocked: 0,
     unlock: () => void (sfx.unlocked += 1),
@@ -810,8 +813,8 @@ function fakeSfx(): FakeSfx {
     fogReturn: quiet,
     echo: quiet,
     chord: quiet,
-    star: quiet,
-    house: quiet,
+    star: (index) => void sfx.bells.push(`star:${index}`),
+    house: () => void sfx.bells.push('house'),
     undo: quiet,
     bump: quiet,
     stranded: quiet,
@@ -1066,7 +1069,7 @@ export interface World extends Fakes {
 /** A player who has finished the first night. */
 export function veteran(save: SaveData): void {
   save.ftue.done = true;
-  save.ftue.boardsDone = 3;
+  save.ftue.boardsDone = 4;
 }
 
 /** A veteran with `count` dailies lit on the nights just before tonight, and a streak of as many. */
@@ -1221,12 +1224,21 @@ export function createWorld(options: WorldOptions = {}): World {
   return world;
 }
 
-/** Play the three first-night boards and stop at the prologue sheet. */
+/** Play the four first-night boards and stop at the first night's end: its words and two buttons on the lit board. */
 export function playFirstNight(world: World): void {
-  for (let boardNumber = 1; boardNumber <= 3; boardNumber++) world.view.light();
+  for (let boardNumber = 1; boardNumber <= 4; boardNumber++) world.view.light();
 }
 
-/** Light tonight's board and stop at the done sheet. */
+/**
+ * Light tonight's board and stop at the done sheet. A lit house first shows on the island
+ * (H16): the player taps through it, as one may at once, so no time passes.
+ */
 export function lightTonight(world: World): void {
   world.view.light();
+  skipInterlude(world);
+}
+
+/** A tap during the island interlude, if there is one: the done sheet opens at once. */
+export function skipInterlude(world: World): void {
+  if (world.state().interlude !== null) world.dispatch({ type: 'interlude_skip' });
 }

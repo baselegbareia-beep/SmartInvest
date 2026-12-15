@@ -4,7 +4,7 @@ import { SHARE, TOASTS } from '../../../src/content/strings';
 import type { EventProps, ShareType } from '../../../src/contracts/events';
 import { dailyShareText } from '../../../src/meta/share';
 import type { Sheet } from '../../../src/app/state';
-import { createWorld, mirrorBoard, TONIGHT, veteran, type Fakes, type World, type WorldOptions } from './helpers';
+import { createWorld, lightTonight, mirrorBoard, TONIGHT, veteran, type Fakes, type World, type WorldOptions } from './helpers';
 
 /**
  * plan-3: every share opens one sheet first, with the text exactly as it will go out.
@@ -19,10 +19,10 @@ const withSystemShare = (fakes: Fakes): void => {
   fakes.platform.capabilities.webShare = true;
 };
 
-/** Tonight's puzzle lit, the done sheet open. */
+/** Tonight's puzzle lit, the done sheet open (over the island, tapped through). */
 function lit(options: WorldOptions = {}): World {
   const world = createWorld({ seed: veteran, ...options });
-  world.view.light();
+  lightTonight(world);
   return world;
 }
 
