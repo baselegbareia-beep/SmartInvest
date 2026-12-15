@@ -7,6 +7,7 @@
  *   board=<sample>|review|restore   which board to open first (default: first)
  *   hc=1, rm=1, juice=minimal, glass=<name>   the look
  *   ghost=<ms>      give the first board a ghost finger that waits this long (the 'first' sample has one anyway)
+ *   celebration=brief|watch|daily   how a win plays out (default: brief)
  *   panel=0         hide the buttons and the log, so the stage fills the page
  *   renderer=canvas use Phaser's 2D canvas renderer instead of WebGL
  *
@@ -16,7 +17,7 @@
  */
 import { LevelRun } from '../../core/run';
 import type { Hint } from '../../core/types';
-import type { BoardLook, BoardOptions, GameView, GameViewEvents } from '../contract';
+import type { BoardLook, BoardOptions, Celebration, GameView, GameViewEvents } from '../contract';
 import { createGameView } from '../index';
 import { PALETTE } from '../palette';
 import type { SampleName } from './samples';
@@ -103,7 +104,7 @@ function recorder<T extends object>(prefix: string): T {
 const view = createGameView(stage, { sfx: recorder('sfx'), haptics: recorder('haptics') });
 window.__view = view;
 
-const EVENT_NAMES: (keyof GameViewEvents)[] = ['ready', 'first_move', 'step', 'undo', 'refused', 'stuck', 'complete', 'celebrated', 'house'];
+const EVENT_NAMES: (keyof GameViewEvents)[] = ['ready', 'first_move', 'step', 'undo', 'refused', 'stuck', 'stranded', 'complete', 'celebrated', 'house', 'house_lit'];
 for (const name of EVENT_NAMES) {
   view.on(name, (payload) => {
     events.push({ at: performance.now(), name, payload });
@@ -118,14 +119,17 @@ const look: BoardLook = {
   juice: params.get('juice') === 'minimal' ? 'minimal' : 'full',
 };
 
+const CELEBRATIONS: Celebration[] = ['brief', 'watch', 'daily'];
+
 let current: BoardName = 'first';
+let celebration: Celebration = CELEBRATIONS.find((mode) => mode === params.get('celebration')) ?? 'brief';
 let ghostMs: number | null = params.has('ghost') ? Number(params.get('ghost')) : null;
 let spotlightOn = true;
 let shown: 'board' | 'island' | 'none' = 'board';
 let inputOn = true;
 
 function optionsFor(name: BoardName, entrance: BoardOptions['entrance']): BoardOptions {
-  const base = { look: { ...look }, rare: null, ghost: ghostMs === null ? null : { afterIdleMs: ghostMs }, entrance, review: false, spotlight: [], celebration: 'brief' as const };
+  const base = { look: { ...look }, rare: null, ghost: ghostMs === null ? null : { afterIdleMs: ghostMs }, entrance, review: false, spotlight: [], celebration };
   if (name === 'review') {
     // A finished board, shown for looking back.
     return { ...base, run: LevelRun.finished(SAMPLES.big), ghost: null, review: true };
@@ -245,6 +249,15 @@ function renderPanel(): void {
       }),
       button('reload', null, () => load(current, 'first')),
     ]),
+    row(
+      'Win',
+      CELEBRATIONS.map((mode) =>
+        button(mode, celebration === mode, () => {
+          celebration = mode;
+          load(current, 'first');
+        }),
+      ),
+    ),
     row('View', [
       ...(['board', 'island', 'none'] as const).map((scene) =>
         button(scene, shown === scene, () => {

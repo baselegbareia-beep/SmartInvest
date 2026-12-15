@@ -3,7 +3,7 @@ import type { PopEffects, StepEffects, Verdict } from '../../core/rules';
 import type { UndoSource } from '../../core/run';
 import type { Dir, Hint } from '../../core/types';
 import type { BoardLook, BoardOptions, GameViewDeps, GameViewEvents } from '../contract';
-import { PALETTE, paletteFor } from '../palette';
+import { PALETTE } from '../palette';
 import type { Emitter } from '../shared/emitter';
 import { guard } from '../shared/guard';
 import { AtlasCache } from './atlas';
@@ -13,7 +13,7 @@ import { carriedHint, hintLifetime, hintStays } from './hintLife';
 import { cueTime } from './juice';
 import type { BoardLayout } from './layout';
 import { cellCentreX, cellCentreY, computeLayout, sameScale } from './layout';
-import { paintSeaVeil, paintSwell } from './paint';
+import { Lighthouse } from './lighthouse';
 import { diffStranded } from './stranded';
 import { StrokeController } from './stroke';
 
@@ -34,6 +34,10 @@ import { StrokeController } from './stroke';
  * Per-frame work: update() advances the line's tip while it is moving and the ghost while it is
  * out, and otherwise does nothing. All drawing is sprites from textures painted when a board is
  * loaded; see BoardLayer.
+ *
+ * Behind the board the night shows through the transparent canvas (backdrop.ts, a DOM canvas the
+ * game view paints). In the scene, in stage coordinates under the board: the far lighthouse's
+ * light, which answers the lanterns, and the twinkles and glints of the night (lighthouse.ts).
  */
 
 /** The canvas, in device pixels, and how many of them make a CSS pixel. */
@@ -62,15 +66,8 @@ const GLIDE_IN_MS = 340;
 const GLIDE_REACH = 0.42;
 const FADE_MS = 200;
 
-const SWELL_KEY = 'board:swell';
-const VEIL_KEY = 'board:veil';
-/** Width of the veil texture in pixels; it is always shown stretched. */
-const VEIL_PX = 32;
-/** How far in from each side of the stage the swell fades out: this share of the stage's width, and never less than VEIL_MIN_CSS. */
-const VEIL_WIDTH = 0.06;
-const VEIL_MIN_CSS = 16;
-
-const DEPTH = { swell: 0, veil: 1, leaving: 2, board: 3 } as const;
+/** Back to front: the night's twinkles and glints, the lighthouse's light, a board gliding out, the board. */
+const DEPTH = { sky: 0, light: 1, leaving: 2, board: 3 } as const;
 
 type Mechanic = BoardOptions['spotlight'][number];
 
@@ -127,8 +124,9 @@ export class BoardScene extends Phaser.Scene {
   private beat: Phaser.Time.TimerEvent | null = null;
   private celebration: number | null = null;
 
-  private swell: Phaser.GameObjects.Image[] = [];
-  private swellTweens: Phaser.Tweens.Tween[] = [];
+  private lighthouse: Lighthouse | null = null;
+  /** The night behind the canvas has been painted (kept here as well: the scene may be created after it). */
+  private nightShown = false;
 
   constructor(deps: GameViewDeps, emitter: Emitter<GameViewEvents>) {
     super(BoardScene.KEY);
@@ -138,7 +136,10 @@ export class BoardScene extends Phaser.Scene {
 
   create(): void {
     this.atlases = new AtlasCache(this.textures);
+    this.lighthouse = new Lighthouse(this, DEPTH);
+    this.lighthouse.setNightShown(this.nightShown);
     this.dress();
+    this.lighthouse.setStage(this.stage);
     if (this.options) this.open(this.options.entrance);
   }
 
@@ -154,8 +155,19 @@ export class BoardScene extends Phaser.Scene {
   setStage(stage: StageSize | null): void {
     this.stage = stage;
     if (!this.atlases) return;
-    this.placeSwell();
+    this.lighthouse?.setStage(stage);
     this.relayout();
+  }
+
+  /** The night behind the canvas has been painted: the twinkles may show over its stars. */
+  setNightShown(shown: boolean): void {
+    this.nightShown = shown;
+    this.lighthouse?.setNightShown(shown);
+  }
+
+  /** True while a board is on the stage, laid out and shown: it can take input. */
+  get boardOnStage(): boolean {
+    return this.layer !== null && this.placed && this.shown;
   }
 
   /** The scene is the one on show (true) or asleep (false). */
@@ -303,6 +315,8 @@ export class BoardScene extends Phaser.Scene {
       this.now,
     );
 
+    // The lamp follows the board even with no stage to lay it out on yet: it shows when the stage comes.
+    this.lightFor(options, entrance);
     const previous = this.layer;
     this.layer = null;
     this.layout = this.measure();
@@ -316,6 +330,20 @@ export class BoardScene extends Phaser.Scene {
     if (entrance === 'next' && previous && this.shown) this.glide(previous, this.layer);
     else previous?.destroy();
     if (options.ghost && this.ghostWait === 0 && this.accepting) this.showGhost();
+  }
+
+  /**
+   * The lighthouse for a board that opens: a board looked back on burns at once; a board that comes
+   * after another dims the lamp to its own lanterns once the last win's beam is over; any other
+   * (the first board, a restored one) shows its lanterns at once.
+   */
+  private lightFor(options: BoardOptions, entrance: BoardOptions['entrance']): void {
+    const lighthouse = this.lighthouse;
+    if (!lighthouse) return;
+    const run = options.run;
+    if (options.review && run.complete) lighthouse.burn();
+    else if (entrance === 'next') lighthouse.newBoard(run.lit, run.lanterns);
+    else lighthouse.jumpTo(run.lit, run.lanterns);
   }
 
   private measure(): BoardLayout | null {
@@ -427,7 +455,8 @@ export class BoardScene extends Phaser.Scene {
       this.layer?.setSpotlight([]);
     }
     const lanterns = run.lanterns;
-    this.cue(batch, () => this.playStep(effects, progress, lanterns, rareLit, cutOff));
+    const lit = run.lit;
+    this.cue(batch, () => this.playStep(effects, progress, lit, lanterns, rareLit, cutOff));
 
     if (!this.firstMove) {
       this.firstMove = true;
@@ -453,6 +482,7 @@ export class BoardScene extends Phaser.Scene {
     this.restGhost();
     // Sounds still waiting belong to tiles that may just have been taken off again.
     this.cues.length = 0;
+    this.lighthouse?.setLevel(run.lit, run.lanterns, true);
     // The island covered before the undo: the run's progress counts the line as it is now.
     const spaces = run.board.landCount - 1;
     const before = spaces <= 0 ? 1 : (run.line.length + removed.length - 1) / spaces;
@@ -498,13 +528,17 @@ export class BoardScene extends Phaser.Scene {
   // --- Sound and haptics -----------------------------------------------------------------------------------
 
   /**
-   * The sound and haptic of one step. `lanterns`: the board's lantern count, for the lantern's
-   * place in the scale. `cutOff`: the step cut tiles off, which is told once, here,
+   * The sound and haptic of one step, and the far lighthouse's answer. `lit`: lanterns lit after
+   * it; `lanterns`: the board's lantern count, for the lantern's place in the scale and the lamp.
+   * The lamp follows the board from its first step on (a new board's dimming that has not finished
+   * is dropped), and a lantern fills it with its bell: in the order the steps are heard.
+   * `cutOff`: the step cut tiles off, which is told once, here,
    * and not again while they stay cut off. Its double tap takes the place of the step's own tick:
    * a device plays one vibration at a time, and a second request would only cut the first short.
    */
-  private playStep(effects: StepEffects, progress: number, lanterns: number, rareLit: boolean, cutOff: boolean): void {
+  private playStep(effects: StepEffects, progress: number, lit: number, lanterns: number, rareLit: boolean, cutOff: boolean): void {
     const { sfx, haptics } = this.deps;
+    this.lighthouse?.setLevel(lit, lanterns, true);
     if (effects.lanternOrdinal !== null) {
       const ordinal = effects.lanternOrdinal;
       guard(() => (rareLit ? sfx.rareLantern() : sfx.lantern(ordinal, lanterns)));
@@ -644,76 +678,20 @@ export class BoardScene extends Phaser.Scene {
     this.ghostIdle = 0;
   }
 
-  // --- The sea ---------------------------------------------------------------------------------------------------------
+  // --- The look of the scene ------------------------------------------------------------------------------------------
 
   /**
-   * Brings the background in line with the look: the sea colour, and the swell. There is no swell
-   * with reduced motion, and none where the engine had to fall back to its 2D canvas renderer:
-   * that renderer rounds a translucent layer of the sea's own colour to one step darker than the
-   * sea, so the veils over the ends of a band (see placeSwell) show as faint boxes, and the bands
-   * themselves in visible steps. A plain sea is the better picture there, and costs nothing to draw.
+   * Brings the scene in line with the look. The scene paints no background of its own: the canvas
+   * is transparent over the night (backdrop.ts). The night moves (twinkles, glints, the breath of
+   * a burning lamp) only with motion on and where the engine draws with WebGL: its 2D canvas
+   * renderer shows one still picture, the same as WebGL's at rest.
    */
   private dress(): void {
-    const palette = paletteFor(this.look.highContrast);
-    this.cameras.main.setBackgroundColor(palette.sea);
-    this.clearSwell();
-    for (const key of [SWELL_KEY, VEIL_KEY]) {
-      if (this.textures.exists(key)) this.textures.remove(key);
-    }
-    if (!this.look.reduceMotion && this.renderer.type !== Phaser.CANVAS) {
-      const swell = this.textures.createCanvas(SWELL_KEY, 256, 64);
-      const veil = this.textures.createCanvas(VEIL_KEY, VEIL_PX, 2);
-      if (swell && veil) {
-        paintSwell(swell.getContext(), 256, 64, palette);
-        swell.refresh();
-        paintSeaVeil(veil.getContext(), VEIL_PX, 2, palette);
-        veil.refresh();
-      }
-    }
-    this.placeSwell();
-  }
-
-  private clearSwell(): void {
-    for (const tween of this.swellTweens) tween.stop();
-    for (const image of this.swell) image.destroy();
-    this.swellTweens = [];
-    this.swell = [];
-  }
-
-  /**
-   * Two long, faint bands of lighter water that drift slowly across the sea behind the island.
-   * They are wider than the stage, and the page beyond the canvas is plain sea: so that a band does
-   * not end in a straight line at the stage's sides, a veil of plain sea lies over each of its ends
-   * and thins out toward the middle.
-   */
-  private placeSwell(): void {
-    this.clearSwell();
-    const stage = this.stage;
-    if (!stage || !this.textures.exists(SWELL_KEY) || !this.textures.exists(VEIL_KEY)) return;
-    const bands = [
-      { y: 0.2, width: 1.5, height: 0.2, from: -0.2, to: 0.15, ms: 17000 },
-      { y: 0.62, width: 1.8, height: 0.26, from: 0.3, to: -0.1, ms: 23000 },
-    ];
-    const veilWidth = Math.max(VEIL_MIN_CSS * stage.dpr, VEIL_WIDTH * stage.width);
-    for (const band of bands) {
-      const image = this.add
-        .image(stage.width * (0.5 + band.from), stage.height * band.y, SWELL_KEY)
-        .setDisplaySize(stage.width * band.width, stage.height * band.height)
-        .setDepth(DEPTH.swell);
-      this.swell.push(image);
-      this.swellTweens.push(
-        this.tweens.add({ targets: image, x: stage.width * (0.5 + band.to), duration: band.ms, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' }),
-      );
-      for (const right of [false, true]) {
-        const veil = this.add
-          .image(right ? stage.width : 0, stage.height * band.y, VEIL_KEY)
-          .setOrigin(right ? 1 : 0, 0.5)
-          .setFlipX(right)
-          .setDisplaySize(veilWidth, stage.height * band.height)
-          .setDepth(DEPTH.veil);
-        this.swell.push(veil);
-      }
-    }
+    this.lighthouse?.setLook({
+      highContrast: this.look.highContrast,
+      reduceMotion: this.look.reduceMotion,
+      motion: !this.look.reduceMotion && this.renderer.type !== Phaser.CANVAS,
+    });
   }
 
   // --- The end of the scene -----------------------------------------------------------------------------------------------
@@ -722,7 +700,8 @@ export class BoardScene extends Phaser.Scene {
   dispose(): void {
     this.generation++;
     this.playable = false;
-    this.clearSwell();
+    this.lighthouse?.destroy();
+    this.lighthouse = null;
     if (this.celebration !== null) window.clearTimeout(this.celebration);
     this.celebration = null;
     this.beat?.remove();

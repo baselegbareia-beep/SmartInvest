@@ -1,9 +1,17 @@
+import { skyFrame } from './backdrop';
+import type { SkyFrame } from './backdrop';
+
 /**
  * Where the board sits in the stage, and which tile a point belongs to. Pure arithmetic with no
  * Phaser and no DOM, so it is unit-tested in plain Node.
  *
- * Units: everything here is in DEVICE pixels of the canvas (CSS pixels times `dpr`), because that
- * is what the scene draws in. Cells are numbered row-major like the level: cell = y * w + x.
+ * The board sits in the sea of the night (backdrop.ts): under a horizon and a lighthouse that are
+ * fixed per stage size, low in the stage, close to the thumb, centred in the column.
+ *
+ * Units: the layout is in DEVICE pixels of the canvas (CSS pixels times `dpr`), because that is
+ * what the scene draws in; the rule that picks the tile size (tileFor) works in CSS pixels, so a
+ * board is the same size on every screen density. Cells are numbered row-major like the level:
+ * cell = y * w + x.
  */
 
 /** The part of a level the layout needs. `Level` and `Board` both fit. */
@@ -28,15 +36,24 @@ export interface BoardLayout {
 }
 
 /** Small boards do not grow into giant tiles: the pitch is capped at this many CSS pixels. */
-export const MAX_TILE_CSS = 76;
+export const MAX_TILE_CSS = 96;
 /** The board sits low, near the thumb: this share of the stage height stays free under it. */
 export const BOTTOM_MARGIN = 0.04;
-/** Free space kept at each side: this share of the stage width, and never less than SIDE_MARGIN_MIN_CSS. */
+/** Free space kept at each side of the column: this share of its width, and never less than SIDE_MARGIN_MIN_CSS. */
 export const SIDE_MARGIN = 0.035;
 export const SIDE_MARGIN_MIN_CSS = 10;
-/** Free space kept above a board that fills the height: room for the glow of a lantern in the top row. */
-export const TOP_MARGIN = 0.02;
-export const TOP_MARGIN_MIN_CSS = 8;
+/** Room kept under the land for its cliff and foam, as a share of a tile. */
+export const CLIFF_ROOM = 0.42;
+/** Sky kept between the horizon and the top of the board, as a share of the stage height. */
+export const SKY_GAP = 0.04;
+/** Where the tower stands over the column, the board's top keeps this far under the lamp (CSS px). */
+export const LAMP_CLEAR_CSS = 14;
+/**
+ * Tiles give up sky to grow to these sizes (CSS px), and no further: 56 where the tower stands
+ * over the column (a phone), 76 where it stands beside it (a wide stage, today's cap there).
+ */
+export const COMFORT_OVER_CSS = 56;
+export const COMFORT_BESIDE_CSS = 76;
 /**
  * How far past a border the pointer has to travel before the tile under it changes, as a share of
  * a tile. A finger resting on a border therefore cannot flicker between a step and an undo.
@@ -70,10 +87,42 @@ export function landBounds(grid: GridShape): LandBounds | null {
   return maxX < 0 ? null : { minX, minY, maxX, maxY };
 }
 
+function floorEven(value: number): number {
+  return 2 * Math.floor(value / 2);
+}
+
 /**
- * Lays the island out in a stage of `stageW` x `stageH` device pixels: centred, sitting low, tiles
- * as large as fit up to the cap. The box that is fitted is the one around the LAND, so a level
- * with empty rows or columns is not pushed off centre by them.
+ * The tile size, in CSS pixels, for a land box of `cols` x `rows` tiles under the sky of `frame`.
+ * The whole sky is kept (the board's top under the horizon) unless tiles would then fall under
+ * the comfort size; then sky is given up until they reach it, but never past the floor: where the
+ * tower stands over the column the board stays under its lamp. A short stage (a phone held
+ * sideways) keeps no sky: the night sits behind the board there. An even number; 0 or less when
+ * nothing fits.
+ */
+export function tileFor(frame: SkyFrame, cols: number, rows: number): number {
+  const skyMin = frame.mode === 'short' ? 0 : frame.horizon + Math.round(SKY_GAP * frame.height);
+  const skyFloor = frame.mode === 'over' ? frame.lamp.y + LAMP_CLEAR_CSS : 0;
+  const comfort = frame.mode === 'beside' ? COMFORT_BESIDE_CSS : COMFORT_OVER_CSS;
+  return Math.max(fitTile(frame, cols, rows, skyMin), Math.min(fitTile(frame, cols, rows, skyFloor), comfort));
+}
+
+/**
+ * The largest even tile (CSS px, at most MAX_TILE_CSS) at which a land box of `cols` x `rows`
+ * fits the column between its side margins, and fits under `sky` pixels of sky with its cliff
+ * room and the bottom margin under it.
+ */
+export function fitTile(frame: SkyFrame, cols: number, rows: number, sky: number): number {
+  const columnWidth = frame.column.width;
+  const side = Math.max(SIDE_MARGIN_MIN_CSS, SIDE_MARGIN * columnWidth);
+  const bottom = BOTTOM_MARGIN * frame.height;
+  return floorEven(Math.min(MAX_TILE_CSS, (columnWidth - 2 * side) / cols, (frame.height - sky - bottom) / (rows + CLIFF_ROOM)));
+}
+
+/**
+ * Lays the island out in a stage of `stageW` x `stageH` device pixels: centred in the column,
+ * its land's south edge CLIFF_ROOM of a tile above the bottom margin, tiles as tileFor() says.
+ * The box that is fitted is the one around the LAND, so a level with empty rows or columns is not
+ * pushed off centre by them.
  * Returns null when the stage has no room at all (a hidden tab reports a size of zero).
  */
 export function computeLayout(stageW: number, stageH: number, dpr: number, grid: GridShape): BoardLayout | null {
@@ -82,17 +131,14 @@ export function computeLayout(stageW: number, stageH: number, dpr: number, grid:
   const cols = bounds.maxX - bounds.minX + 1;
   const rows = bounds.maxY - bounds.minY + 1;
 
-  const side = Math.max(SIDE_MARGIN_MIN_CSS * dpr, SIDE_MARGIN * stageW);
-  const bottom = Math.round(BOTTOM_MARGIN * stageH);
-  const top = Math.max(TOP_MARGIN_MIN_CSS * dpr, TOP_MARGIN * stageH);
-
-  const fit = Math.min(MAX_TILE_CSS * dpr, (stageW - 2 * side) / cols, (stageH - bottom - top) / rows);
-  const tile = 2 * Math.floor(fit / 2);
+  const tileCss = tileFor(skyFrame({ width: stageW / dpr, height: stageH / dpr }), cols, rows);
+  // Even in device pixels, so tile centres and line edges land on whole pixels.
+  const tile = floorEven(tileCss * dpr);
   if (tile < 2) return null;
 
   const left = Math.round((stageW - cols * tile) / 2);
-  const topEdge = Math.round(stageH) - bottom - rows * tile;
-  return { dpr, w: grid.w, h: grid.h, tile, x: left - bounds.minX * tile, y: topEdge - bounds.minY * tile };
+  const south = Math.round(stageH - BOTTOM_MARGIN * stageH - CLIFF_ROOM * tile);
+  return { dpr, w: grid.w, h: grid.h, tile, x: left - bounds.minX * tile, y: south - rows * tile - bounds.minY * tile };
 }
 
 /** True when two layouts draw the same tiles at the same size, so one is the other moved. */
@@ -179,10 +225,11 @@ export interface Metrics {
 }
 
 export function metricsFor(tile: number, dpr: number, highContrast: boolean): Metrics {
-  const gap = Math.max(2, 2 * Math.round(tile * 0.035));
+  // Narrow grooves (H3): the flagstones of one paved island, about 4 CSS px apart at full size.
+  const gap = Math.max(2, 2 * Math.round(tile * 0.0225));
   const face = tile - gap;
   const line = Math.max(2, 2 * Math.round(tile / 6));
   const core = Math.max(2, 2 * Math.round(line * 0.19));
   const stroke = Math.max(1, Math.round(tile * (highContrast ? 0.062 : 0.045)));
-  return { tile, dpr, gap, face, radius: Math.round(face * 0.17), line, core, stroke };
+  return { tile, dpr, gap, face, radius: Math.round(face * 0.12), line, core, stroke };
 }

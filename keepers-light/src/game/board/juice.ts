@@ -42,9 +42,12 @@ export function cueTime(now: number, batch: number, lastAt: number | null): numb
 /** The win's warm wash takes this long on one tile, and reaches each ring of tiles this much later than the one before. */
 export const WASH_MS = 460;
 export const WASH_RING_MS = 70;
-/** At its brightest a tile is this much warmer than it ends up, and never warmer than the cap. */
-const WASH_FLASH = 0.34;
-const WASH_CAP = 0.72;
+/**
+ * At its brightest a tile is this much warmer than it ends up, and never warmer than the cap: low
+ * enough that the stone's texture still shows through the flash (H3).
+ */
+const WASH_FLASH = 0.22;
+const WASH_CAP = 0.3;
 /** A tile swells to this many times its size as the wash passes. */
 const WASH_SWELL = 1.06;
 

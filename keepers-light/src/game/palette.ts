@@ -1,8 +1,12 @@
 /**
- * The colours of the canvas, shared by the board and the island map. Four colours on a dark sea:
+ * The colours of the canvas, shared by the board and the island map. Four hues on a dark sea:
  * slate for land, fog white for marks, the lamp-glass colour for light (it comes from BoardLook /
  * IslandModel, not from here), and sea-glass teal for water that matters. Numbers are 0xRRGGBB.
  * The same values are used by the DOM interface in src/ui (as CSS custom properties).
+ *
+ * The board's night, its stone and the far lighthouse use short ramps of the same hues (night,
+ * stone, moon and lamp, below the first block). Every colour is painted into a texture: the 2D
+ * renderer does not tint, so nothing may rely on a tint.
  */
 export const PALETTE = {
   /** Page and canvas background. */
@@ -25,6 +29,39 @@ export const PALETTE = {
   amber: 0xffbf5e,
   /** Destructive controls only. Never used on the board. */
   coral: 0xef7d6a,
+
+  // The night behind the board, from the top of the stage down.
+  zenith: 0x04080f,
+  sky: 0x0b1729,
+  /** The sky at the horizon, and the band of haze on it. */
+  haze: 0x1c3050,
+  seaTop: 0x13253d,
+  seaMid: 0x0a1626,
+  /** The sea at the foot of the stage, and the island's reflection. */
+  deep: 0x060d18,
+  swell: 0x2a4568,
+  shallows: 0x113150,
+
+  // The stone of the island.
+  /** Between the flagstones, the strata of the cliff, the dark rocks. */
+  groove: 0x15233a,
+  stoneLow: 0x28405f,
+  stoneHigh: 0x38557a,
+  /** Moonlight on the top and left edges of a stone. */
+  rim: 0x6d8bb3,
+  cliffTop: 0x1f3049,
+  cliffFoot: 0x0b1422,
+
+  // Moonlight.
+  /** The moon, the foam and the stars. */
+  moon: 0xe1e8ee,
+  /** A lantern's frame: 5:1 or more against every flagstone as painted (5.18 at the lightest; island.test.ts). */
+  frame: 0xc4d0dc,
+
+  // The lamp. The far lighthouse burns in these always; the board's light takes the player's glass.
+  hot: 0xfff4de,
+  light: 0xffd58f,
+  ember: 0xff9a48,
 } as const;
 
 /** High-contrast variants: darker ground, brighter and thicker marks. */
@@ -37,6 +74,14 @@ export const PALETTE_HIGH_CONTRAST = {
   slateDeep: 0x101a2b,
   fog: 0xffffff,
   fogDim: 0xc4d0dc,
+  zenith: 0x000000,
+  sky: 0x05090f,
+  haze: 0x0a121d,
+  seaTop: 0x05090f,
+  seaMid: 0x05090f,
+  deep: 0x000000,
+  rim: 0xe1e8ee,
+  frame: 0xe1e8ee,
 } as const;
 
 export type Palette = { readonly [K in keyof typeof PALETTE]: number };

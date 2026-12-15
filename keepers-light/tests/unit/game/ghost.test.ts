@@ -6,7 +6,30 @@ import { isSolution } from '../../../src/core/rules';
 import type { LevelRun } from '../../../src/core/run';
 import type { Hint, Level } from '../../../src/core/types';
 import packFile from '../../../src/data/first-nights.json';
-import { ghostRoute } from '../../../src/game/board/ghost';
+import {
+  GHOST_ALPHA,
+  GHOST_FADE_IN_MS,
+  GHOST_FADE_OUT_MS,
+  GHOST_HOLD_MS,
+  GHOST_REST_MS,
+  GHOST_TILE_MS,
+  PREVIEW_ALPHA,
+  PREVIEW_FADE_MS,
+  PREVIEW_HOLD_MS,
+  enteredAgo,
+  ghostLoopMs,
+  ghostPlace,
+  ghostRoute,
+  previewAlpha,
+  previewScale,
+  trailAlpha,
+} from '../../../src/game/board/ghost';
+import { metricsFor } from '../../../src/game/board/layout';
+import { GHOST_RADIUS, ghostPainter, lightTone, previewPainter, trailPainter } from '../../../src/game/board/paint';
+import type { PaintLook } from '../../../src/game/board/paint';
+import { paletteFor } from '../../../src/game/palette';
+import { rgba } from '../../../src/game/shared/color';
+import { recordingContext } from '../game-island/recordingContext';
 import { openLevel, runOf } from './helpers';
 import { bodyOf, codeOf, countOf, sourceOf } from './source';
 
@@ -202,5 +225,129 @@ describe('where the ghost is wired in (playtest-1)', () => {
     const down = codeOf(bodyOf(scene, /\n  pointerDown\(x: number, y: number\): void \{/));
     expect(down.indexOf('this.restGhost();')).toBeGreaterThan(-1);
     expect(down.indexOf('this.restGhost();')).toBeLessThan(down.indexOf('this.stroke.press('));
+  });
+});
+
+describe('the ghost is the keeper\'s lamp (H5)', () => {
+  const layer = sourceOf('src/game/board/BoardLayer.ts');
+  const advance = codeOf(bodyOf(layer, /\n  private advanceGhost\(dt: number\): void \{/));
+  const previews = codeOf(bodyOf(layer, /\n  private showPreviews\(route: number\[\], stepped: boolean\): void \{/));
+  const addPreview = codeOf(bodyOf(layer, /\n  private addPreview\(cell: number\): Image \{/));
+  const setGhost = codeOf(bodyOf(layer, /\n  setGhost\(route: number\[\] \| null\): void \{/));
+
+  it('keeps its pace and its loop: 250 ms a tile, then a hold, a fade and a rest', () => {
+    expect([GHOST_TILE_MS, GHOST_FADE_IN_MS, GHOST_HOLD_MS, GHOST_FADE_OUT_MS, GHOST_REST_MS]).toEqual([250, 220, 650, 320, 450]);
+    expect(ghostLoopMs(9)).toBe(8 * 250 + 650 + 320 + 450);
+    expect(ghostPlace(9, 0, false)).toEqual({ at: 0, alpha: 0 });
+    expect(ghostPlace(9, 110, false).alpha).toBeCloseTo(0.5, 9);
+    expect(ghostPlace(9, 1100, false)).toEqual({ at: 4.4, alpha: 1 });
+    // On the last tile it holds, then fades out, then rests unseen.
+    expect(ghostPlace(9, 2000 + 650, false)).toEqual({ at: 8, alpha: 1 });
+    expect(ghostPlace(9, 2000 + 650 + 160, false).alpha).toBeCloseTo(0.5, 9);
+    expect(ghostPlace(9, 2000 + 650 + 320 + 10, false).alpha).toBe(0);
+  });
+
+  it('with reduced motion it shows on one tile after another, without a trail', () => {
+    expect(ghostPlace(9, 1100, true).at).toBe(4);
+    expect(ghostPlace(9, 1249, true).at).toBe(4);
+    expect(ghostPlace(9, 1250, true).at).toBe(5);
+    expect(advance).toMatch(/const stepped = this\.look\.reduceMotion;/);
+    expect(advance).toMatch(/const show = !stepped && behind >= 0 && alpha > 0;/);
+  });
+
+  it('the orb shows at 0.9 at most; its trail fades from 0.30 at the newest dot to 0.05 at the oldest', () => {
+    expect(GHOST_ALPHA).toBe(0.9);
+    expect(advance).toMatch(/this\.ghost\.setVisible\(alpha > 0\)\.setAlpha\(GHOST_ALPHA \* alpha\);/);
+    expect(trailAlpha(0, 9)).toBeCloseTo(0.3, 9);
+    expect(trailAlpha(8, 9)).toBeCloseTo(0.05, 9);
+    for (let i = 1; i < 9; i++) expect(trailAlpha(i, 9)).toBeLessThan(trailAlpha(i - 1, 9));
+    expect(advance).toMatch(/dot\.setAlpha\(alpha \* trailAlpha\(i, this\.ghostTrail\.length\)\);/);
+  });
+
+  /** Every frame of `loops` loops of the ghost over `tiles` tiles, 16 ms apart, as the layer plays them. */
+  function frames(tiles: number, loops: number): number[] {
+    const whole = ghostLoopMs(tiles);
+    const times: number[] = [];
+    let time = 0;
+    for (let i = 0; i < Math.ceil((loops * whole) / 16); i++) {
+      times.push(time);
+      time = (time + 16) % whole;
+    }
+    return times;
+  }
+
+  it('raises a glow over a lantern once each loop, as the ghost enters its tile, and takes it away 550 ms later', () => {
+    for (const stepped of [false, true]) {
+      const shown = frames(9, 3).map((time) => previewAlpha(enteredAgo(3, time, stepped)));
+      const rises = shown.filter((alpha, i) => alpha > 0 && (i === 0 || shown[i - 1] === 0)).length;
+      expect(rises, stepped ? 'stepping' : 'gliding').toBe(3);
+      expect(Math.max(...shown)).toBe(PREVIEW_ALPHA);
+    }
+    // Gliding, it enters half way from the tile before; stepping, when it shows on the tile.
+    expect(enteredAgo(3, 2.5 * GHOST_TILE_MS, false)).toBe(0);
+    expect(enteredAgo(3, 3 * GHOST_TILE_MS, true)).toBe(0);
+    expect(previewAlpha(-1)).toBe(0);
+    expect(previewAlpha(60)).toBeCloseTo(PREVIEW_ALPHA / 2, 9);
+    expect(previewAlpha(PREVIEW_HOLD_MS)).toBe(PREVIEW_ALPHA);
+    expect(previewAlpha(PREVIEW_HOLD_MS + PREVIEW_FADE_MS / 2)).toBeCloseTo(PREVIEW_ALPHA / 2, 9);
+    expect(PREVIEW_HOLD_MS + PREVIEW_FADE_MS).toBe(550);
+    expect(previewAlpha(550)).toBe(0);
+    expect(PREVIEW_ALPHA).toBe(0.55);
+  });
+
+  it('the glow grows from 0.8 to its size as it rises, and does not grow with reduced motion', () => {
+    expect(previewScale(0, false)).toBeCloseTo(0.8, 9);
+    expect(previewScale(60, false)).toBeCloseTo(0.9, 9);
+    expect(previewScale(120, false)).toBe(1);
+    expect(previewScale(400, false)).toBe(1);
+    for (const age of [0, 60, 400]) expect(previewScale(age, true)).toBe(1);
+  });
+
+  it('a glow rises over unlit lanterns only, never over the head the ghost starts from', () => {
+    expect(previews).toMatch(/for \(let i = 1; i < route\.length; i\+\+\) \{/);
+    expect(previews).toMatch(/if \(lantern < 0\) continue;/);
+    expect(previews).toMatch(/const alpha = this\.litNow\[lantern\] \? 0 : previewAlpha\(age\);/);
+    expect(advance).toMatch(/this\.showPreviews\(route, stepped\);/);
+  });
+
+  it('never changes the run or the lantern: the glow is a sprite of its own over the pane, under the ghost', () => {
+    for (const body of [previews, addPreview]) {
+      expect(body).not.toMatch(/this\.lit\[|setFrame|setTexture|this\.litNow\[[^\]]*\] =|this\.run\.(?!board\.lanternIndex)|light\(|sfx|lighthouse/);
+    }
+    expect(addPreview).toMatch(/this\.cy\(cell\) - PANE_RISE \* this\.m\.tile, this\.atlas\.sheet, FRAME\.preview\)/);
+    expect(addPreview).toMatch(/glow\.setBlendMode\(Phaser\.BlendModes\.ADD\)\.setVisible\(false\);/);
+    expect(addPreview).toMatch(/this\.topBox\.addAt\(glow, 0\);/);
+  });
+
+  it('is painted warm, never tinted: the orb, its trail and the glow over a lantern go from #fff4de through the glass', () => {
+    const glass = 0xffc56b;
+    const look = (highContrast: boolean): PaintLook => ({ palette: paletteFor(highContrast), glass, highContrast, m: metricsFor(120, 2, highContrast) });
+    const painted = (paint: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, w: number) => {
+      const { ctx, ops } = recordingContext(w, w);
+      paint(ctx, w, w);
+      return ops;
+    };
+    const stopsOf = (ops: ReturnType<typeof painted>) =>
+      (ops.find((op) => op.op === 'set' && op.name === 'fillStyle') as { value: { args: number[]; stops: [number, string][] } }).value;
+    const hot = rgba(0xfff4de);
+    const tone = lightTone(glass);
+
+    const orb = stopsOf(painted(ghostPainter(look(false)), 68));
+    expect(orb.args[5]).toBeCloseTo(120 * GHOST_RADIUS, 9);
+    expect(orb.stops).toEqual([[0, hot], [0.45, rgba(tone, 0.8)], [1, rgba(tone, 0)]]);
+    // High contrast rings the orb, so that it reads without its glow.
+    expect(painted(ghostPainter(look(true)), 68).filter((op) => op.op === 'call' && op.name === 'stroke')).toHaveLength(1);
+
+    // A puff of the trail: mostly the light tone (a whiter puff reads grey on the stone), out to the glass.
+    expect(stopsOf(painted(trailPainter(look(false)), 36)).stops).toEqual([[0, hot], [0.25, rgba(tone)], [0.6, rgba(glass, 0.5)], [1, rgba(glass, 0)]]);
+    // The glow over a lantern: light and nothing more, no rays and no frame.
+    const glow = painted(previewPainter(look(false)), 66);
+    expect(stopsOf(glow).stops).toEqual([[0, hot], [0.4, rgba(tone, 0.6)], [1, rgba(glass, 0)]]);
+    expect(glow.filter((op) => op.op === 'call' && (op.name === 'stroke' || op.name === 'fill'))).toEqual([]);
+  });
+
+  it('puts every glow away with the ghost, and when the ghost takes a new route', () => {
+    expect(setGhost).toMatch(/for \(const dot of this\.ghostTrail\) dot\.setVisible\(false\);\s*this\.hidePreviews\(\);/);
+    expect(setGhost).toMatch(/this\.hidePreviews\(\);\s*this\.ghostRoute = route;\s*this\.ghostTime = 0;/);
   });
 });

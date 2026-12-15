@@ -2,8 +2,8 @@ import type { BoardLayout, GridShape } from './layout';
 import { landBounds } from './layout';
 
 /**
- * Light stops short of the stage. The canvas ends where the stage ends and the page carries on
- * around it in plain sea colour, so a glow that is still bright at the canvas edge is cut off in a
+ * Light stops short of the stage. The canvas ends where the stage ends, and the page around it
+ * has none of the canvas's light, so a glow that is still bright at the canvas edge is cut off in a
  * straight line. The board sits low and wide in the stage, close to three of its edges, and a
  * lantern's glow reaches almost two tiles: without help it always crosses them.
  *

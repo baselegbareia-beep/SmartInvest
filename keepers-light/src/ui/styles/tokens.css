@@ -14,6 +14,17 @@
   --teal: #7ec4b8;
   --amber: #ffbf5e;
   --coral: #ef7d6a;
+
+  /*
+   * The night behind the board, from the top of the stage down (palette.ts, the night ramp): the
+   * stage's gradient until the game has painted the night, and the page above and below the stage.
+   */
+  --zenith: #04080f;
+  --sky: #0b1729;
+  --haze: #1c3050;
+  --sea-top: #13253d;
+  --sea-mid: #0a1626;
+  --deep: #060d18;
 }
 
 /*
@@ -81,10 +92,17 @@ body.hc {
   --hairline: rgba(255, 255, 255, 0.5);
   --outline: rgba(255, 255, 255, 0.85);
   --scrim: rgba(0, 0, 0, 0.8);
+  --zenith: #000000;
+  --sky: #05090f;
+  --haze: #0a121d;
+  --sea-top: #05090f;
+  --sea-mid: #05090f;
+  --deep: #000000;
 }
 
+/* The page round the stage is the night's zenith and deep, both black in high contrast. */
 html:has(body.hc) {
-  background: #05090f;
+  background: #000000;
 }
 
 body.large-text {

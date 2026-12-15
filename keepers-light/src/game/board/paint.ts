@@ -1,20 +1,22 @@
-import type { Board } from '../../core/rules';
-import type { Dir } from '../../core/types';
 import type { Palette } from '../palette';
 import { mix, rgba } from '../shared/color';
 import type { FadeSpan } from './edge';
 import { EDGE_FADE_STOPS } from './edge';
 import type { Metrics } from './layout';
+import { TAU, WHITE, diamond, disc, oval, polygon, radial, roundedRect } from './shapes';
 
 /**
- * Every shape on the board, drawn with Canvas 2D. Nothing here runs per frame: the painters fill
- * textures (the sprite atlas, the picture of the island, the glow under the line) when a board is
- * loaded, the stage is resized or the look changes, and the scene then moves those textures around.
- * There are no image files; this is all of the game's board art.
+ * The marks of the board and the light on it, drawn with Canvas 2D. Nothing here runs per frame:
+ * the painters fill textures (the sprite atlas, the pools of light, the glow under the line) when
+ * a board is loaded, the stage is resized or the look changes, and the scene then moves those
+ * textures around. The still picture of the island itself is land.ts. There are no image files;
+ * this and land.ts are all of the game's board art.
  *
- * Shapes carry the meaning, colour only supports it: an unlit lantern is a hollow diamond and a
- * lit one a filled diamond with rays, the rare lantern is a four-point star, a mirror is a
- * diagonal bar, a bridge is planks between rails over water, fog is three wavy lines.
+ * Shapes carry the meaning, colour only supports it: the keeper is a cottage, a lantern a standing
+ * lantern whose diamond pane is hollow with cross bars when dark and filled with six rays when lit
+ * (the rare lantern's pane is a four-point star), a mirror is a diagonal bar of tin, a bridge is
+ * planks between rails over water, fog is three wavy lines, a cut-off tile has a dashed outline.
+ * Every colour is painted in: the 2D renderer does not tint.
  */
 
 export interface PaintLook {
@@ -25,12 +27,14 @@ export interface PaintLook {
   m: Metrics;
 }
 
-const WHITE = 0xffffff;
-const TAU = Math.PI * 2;
-
-/** The light colour at the heart of the line and of lit shapes. */
+/** The light colour at the heart of the line. */
 export function coreColor(glass: number): number {
   return mix(glass, WHITE, 0.6);
+}
+
+/** The light tone of a glass: the middle of a lit pane, the edge of the ghost's lamp (Appendix B). */
+export function lightTone(glass: number): number {
+  return mix(glass, WHITE, 0.35);
 }
 
 /** A dark companion for outlines around glass-coloured shapes, so they read on the line and on tiles alike. */
@@ -38,271 +42,172 @@ function inkFor(look: PaintLook): number {
   return look.highContrast ? 0x000000 : look.palette.sea;
 }
 
-function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.lineTo(x + w - radius, y);
-  ctx.arcTo(x + w, y, x + w, y + radius, radius);
-  ctx.lineTo(x + w, y + h - radius);
-  ctx.arcTo(x + w, y + h, x + w - radius, y + h, radius);
-  ctx.lineTo(x + radius, y + h);
-  ctx.arcTo(x, y + h, x, y + h - radius, radius);
-  ctx.lineTo(x, y + radius);
-  ctx.arcTo(x, y, x + radius, y, radius);
-  ctx.closePath();
-}
+/** Corner radius of the land's outer corners, in tiles: the coast, and the patch under a cut-off tile. */
+export const COAST_RADIUS = 0.2;
 
-function disc(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
-  ctx.beginPath();
-  ctx.arc(x, y, r, 0, TAU);
-  ctx.closePath();
-}
+// --- The standing lantern and the cottage -----------------------------------------------------------
 
-function diamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number): void {
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - r);
-  ctx.lineTo(cx + r, cy);
-  ctx.lineTo(cx, cy + r);
-  ctx.lineTo(cx - r, cy);
-  ctx.closePath();
-}
+/** The six rays of a lit lantern, as directions across and down from its pane (shares of the pane's half width and height). */
+const RAYS: readonly (readonly [number, number])[] = [
+  [1, -0.15],
+  [-1, -0.15],
+  [0.8, -0.85],
+  [-0.8, -0.85],
+  [0.8, 0.6],
+  [-0.8, 0.6],
+];
 
-/** A four-point star: points north, east, south and west, pinched in on the diagonals. */
-function star(ctx: CanvasRenderingContext2D, cx: number, cy: number, outer: number, inner: number): void {
-  ctx.beginPath();
-  for (let i = 0; i < 8; i++) {
-    const angle = (i * Math.PI) / 4 - Math.PI / 2;
-    const r = i % 2 === 0 ? outer : inner;
-    const x = cx + Math.cos(angle) * r;
-    const y = cy + Math.sin(angle) * r;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-}
+/** The lantern's pane is centred this far above its tile's centre, in tiles. */
+export const PANE_RISE = 0.02;
 
-function radial(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, stops: [number, string][]): CanvasGradient {
-  const gradient = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-  for (const [at, color] of stops) gradient.addColorStop(at, color);
-  return gradient;
-}
-
-// --- The picture of the island: tiles and everything on them that never changes ----------------
-
-/** Space kept around the grid in the island picture, as a share of a tile: room for the shoal's soft edge. */
-export const BASE_PAD = 0.3;
-
-/** How far the soft edge of the shoal reaches past a tile, as a share of the tile. */
-const SHOAL_GROW = 0.07;
-const SHOAL_BLUR = 0.16;
-
-/**
- * A small picture painted once and then set down as often as needed. `paint` draws around its own
- * (0, 0); the picture keeps `reach` pixels on every side of the box (0, 0) .. (size, size).
- *
- * A shape with a shadow, a gradient or a clip costs the browser a pass of its own every time it is
- * drawn, and an island has one such shoal and one such face for every tile: that was most of the
- * time a new board took to appear. Copying a picture costs next to nothing, and on whole pixels
- * (all the board ever uses) it gives the same picture as drawing the shape there.
- */
-function stamp(ctx: CanvasRenderingContext2D, size: number, reach: number, paint: (ctx: CanvasRenderingContext2D) => void): (x: number, y: number) => void {
-  const canvas = document.createElement('canvas');
-  canvas.width = size + 2 * reach;
-  canvas.height = size + 2 * reach;
-  const own = canvas.getContext('2d');
-  if (!own) {
-    // No second canvas to be had: draw the shape in place, as slowly as it takes.
-    return (x, y) => {
-      ctx.save();
-      ctx.translate(x, y);
-      paint(ctx);
-      ctx.restore();
-    };
-  }
-  own.translate(reach, reach);
-  paint(own);
-  return (x, y) => ctx.drawImage(canvas, x - reach, y - reach);
+/** A four-point star filling the pane's box: points on the axes, pinched in on the diagonals. */
+function starPane(ctx: CanvasRenderingContext2D, cx: number, cy: number, rx: number, ry: number): void {
+  const pinch = 0.34;
+  polygon(ctx, [cx, cy - ry, cx + rx * pinch, cy - ry * pinch, cx + rx, cy, cx + rx * pinch, cy + ry * pinch, cx, cy + ry, cx - rx * pinch, cy + ry * pinch, cx - rx, cy, cx - rx * pinch, cy - ry * pinch]);
 }
 
 /**
- * Paints the still picture of a level: the shoal, the tile faces, unlit lanterns and bridges.
- * `ctx` must be translated, by whole pixels, so that (0, 0) is the top-left corner of cell 0.
+ * A standing lantern on the tile centred on (cx, cy): its shadow on the stone, a foot and a small
+ * roof of dark iron with a pale edge, two frame bars, a ring on top, and its pane. Dark: the pane
+ * is hollow, crossed by two bars, in a pale frame (#c4d0dc: 4.9:1 or more on every shade of the
+ * stone). Lit: the pane is filled from white through the light tone to the glass, with six short
+ * rays, and the edges take a little of the light. `rare`: the colour of a rare lantern, whose pane
+ * is a four-point star. It stands 0.68 of a tile tall, its foot 0.28 of a tile below the centre.
  */
-export function paintIsland(ctx: CanvasRenderingContext2D, board: Board, look: PaintLook, rare: { cell: number; color: number } | null): void {
+export function paintStandingLantern(ctx: CanvasRenderingContext2D, cx: number, cy: number, look: PaintLook, lit: boolean, rare: number | null): void {
   const { m, palette } = look;
   const t = m.tile;
+  const px = m.dpr;
+  const hc = look.highContrast;
+  const base = cy + 0.28 * t;
+  const gy = cy - PANE_RISE * t;
+  const rx = 0.15 * t;
+  const ry = 0.22 * t;
+  const iron = mix(palette.groove, palette.deep, 0.5);
+  const glass = rare ?? look.glass;
+  // A lit lantern's edges are one pixel wider, so that it covers the dark one under it in the island picture.
+  const edge = Math.max(px, 0.016 * t) * (hc ? 1.4 : 1) + (lit ? 1 : 0);
+  const pane = (grow: number): void => (rare === null ? diamond(ctx, cx, gy, rx + grow, ry + grow) : starPane(ctx, cx, gy, rx + grow, ry + grow));
 
-  // The shoal: pale water close around the land, so the island sits IN the sea instead of on it.
-  const grow = t * SHOAL_GROW;
-  const blur = t * SHOAL_BLUR;
-  // A canvas shadow is a blur of half its `shadowBlur` as deviation: past three deviations there is nothing left of it.
-  const shoal = stamp(ctx, t, Math.ceil(grow + 1.5 * blur) + 1, (own) => {
-    own.fillStyle = rgba(palette.seaSoft, look.highContrast ? 0.9 : 1);
-    own.shadowColor = rgba(palette.seaSoft, 1);
-    own.shadowBlur = blur;
-    roundedRect(own, -grow, -grow, t + 2 * grow, t + 2 * grow, m.radius + grow);
-    own.fill();
-  });
-  for (let cell = 0; cell < board.size; cell++) {
-    if (board.land[cell]) shoal(board.x(cell) * t, board.y(cell) * t);
-  }
-
-  const face = stamp(ctx, t, 0, (own) => paintTileFace(own, 0, 0, look));
-  for (let cell = 0; cell < board.size; cell++) {
-    if (board.land[cell] && !board.bridgeAxis(cell)) face(board.x(cell) * t, board.y(cell) * t);
-  }
-
-  // Bridges go on last: their decks reach over the gap to the tiles at both ends.
-  for (let cell = 0; cell < board.size; cell++) {
-    const axis = board.bridgeAxis(cell);
-    if (!axis || !board.land[cell]) continue;
-    const ends: [Dir, Dir] = axis === 'h' ? [3, 1] : [0, 2];
-    paintBridge(ctx, board.x(cell) * t, board.y(cell) * t, look, axis === 'v', board.neighbour(cell, ends[0]) >= 0, board.neighbour(cell, ends[1]) >= 0);
-  }
-
-  for (const cell of board.level.lanterns) {
-    const cx = board.x(cell) * t + t / 2;
-    const cy = board.y(cell) * t + t / 2;
-    if (rare && rare.cell === cell) paintDarkStar(ctx, cx, cy, look, rare.color);
-    else paintDarkLantern(ctx, cx, cy, look);
-  }
-}
-
-function paintTileFace(ctx: CanvasRenderingContext2D, x: number, y: number, look: PaintLook): void {
-  const { m, palette } = look;
-  const fx = x + m.gap / 2;
-  const fy = y + m.gap / 2;
-
-  const fill = ctx.createLinearGradient(0, fy, 0, fy + m.face);
-  fill.addColorStop(0, rgba(mix(palette.slate, palette.slateLight, 0.42)));
-  fill.addColorStop(0.5, rgba(palette.slate));
-  fill.addColorStop(1, rgba(mix(palette.slate, palette.slateDeep, 0.5)));
-  roundedRect(ctx, fx, fy, m.face, m.face, m.radius);
-  ctx.fillStyle = fill;
+  // The shadow falls to the lower right: the moon is up to the left.
+  oval(ctx, cx + 0.05 * t, base + 0.02 * t, 0.2 * t, 0.055 * t);
+  ctx.fillStyle = rgba(0x050a12, 0.55);
   ctx.fill();
 
-  // A lit top edge: one soft stroke clipped to the face, so the tile reads as a raised stone.
-  ctx.save();
-  ctx.clip();
-  const edge = Math.max(1, Math.round(m.dpr));
-  roundedRect(ctx, fx + edge / 2, fy + edge / 2, m.face - edge, m.face * 1.6, m.radius);
-  ctx.strokeStyle = rgba(palette.slateLight, 0.9);
-  ctx.lineWidth = edge;
-  ctx.stroke();
-  ctx.restore();
-
-  if (look.highContrast) {
-    const w = Math.max(2, Math.round(m.dpr * 1.5));
-    roundedRect(ctx, fx + w / 2, fy + w / 2, m.face - w, m.face - w, m.radius - w / 2);
-    ctx.strokeStyle = rgba(palette.slateLight);
-    ctx.lineWidth = w;
-    ctx.stroke();
-  }
-}
-
-/**
- * A bridge tile: open water, a deck of planks across it, a rail along each side of the deck.
- * Drawn running west to east and turned for a north-south bridge. The deck reaches over the gap
- * to the neighbouring tiles at its open ends, and the water lies along its closed sides.
- */
-function paintBridge(ctx: CanvasRenderingContext2D, x: number, y: number, look: PaintLook, vertical: boolean, openStart: boolean, openEnd: boolean): void {
-  const { m, palette } = look;
-  const t = m.tile;
-  const water = mix(palette.sea, palette.teal, look.highContrast ? 0.5 : 0.36);
-  const half = m.face / 2;
-
-  ctx.save();
-  ctx.translate(x + t / 2, y + t / 2);
-  if (vertical) ctx.rotate(Math.PI / 2);
-
-  roundedRect(ctx, -half, -half, m.face, m.face, m.radius);
-  ctx.fillStyle = rgba(water);
-  ctx.fill();
-
-  // Ripples on the open water along both closed sides.
-  const deck = Math.round(t * 0.27);
-  ctx.strokeStyle = rgba(palette.teal, look.highContrast ? 0.95 : 0.7);
-  ctx.lineWidth = Math.max(1, Math.round(t * 0.022));
+  ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  const band = (half + deck) / 2;
+  ctx.fillStyle = rgba(iron);
+  ctx.strokeStyle = rgba(lit && !hc ? mix(palette.fogDim, glass, 0.3) : palette.frame);
+  ctx.lineWidth = edge;
+  polygon(ctx, [cx - rx * 1.05, base, cx - rx * 0.75, gy + ry * 0.92, cx + rx * 0.75, gy + ry * 0.92, cx + rx * 1.05, base]);
+  ctx.fill();
+  ctx.stroke();
+  polygon(ctx, [cx - rx * 1.15, gy - ry * 0.86, cx, gy - ry * 1.42, cx + rx * 1.15, gy - ry * 0.86]);
+  ctx.fill();
+  ctx.stroke();
+  disc(ctx, cx, gy - ry * 1.6, 0.03 * t);
+  ctx.stroke();
+
+  ctx.strokeStyle = rgba(iron);
+  ctx.lineWidth = Math.max(1.5 * px, 0.028 * t) + (lit ? 1 : 0);
+  ctx.beginPath();
   for (const side of [-1, 1]) {
-    for (const [at, span] of [[-0.2, 0.1], [0.14, 0.14]] as const) {
-      const wx = at * t;
-      const wy = side * band + (at < 0 ? -1 : 1) * t * 0.03;
-      ctx.beginPath();
-      ctx.moveTo(wx - span * t, wy);
-      ctx.quadraticCurveTo(wx, wy - t * 0.035, wx + span * t, wy);
-      ctx.stroke();
-    }
+    ctx.moveTo(cx + side * rx * 0.95, gy - ry * 0.86);
+    ctx.lineTo(cx + side * rx * 0.95, gy + ry * 0.92);
   }
+  ctx.stroke();
 
-  // The deck. It runs the whole pitch and, where there is land to reach, over the gap as well.
-  const from = -t / 2 - (openStart ? m.gap / 2 : -m.gap / 2);
-  const to = t / 2 + (openEnd ? m.gap / 2 : -m.gap / 2);
-  const wood = mix(palette.slateLight, palette.fogDim, look.highContrast ? 0.5 : 0.32);
-  ctx.fillStyle = rgba(wood);
-  ctx.fillRect(from, -deck, to - from, deck * 2);
-
-  // Gaps between planks, across the direction of travel.
-  const planks = 5;
-  ctx.strokeStyle = rgba(palette.slateDeep, 0.85);
-  ctx.lineWidth = Math.max(1, Math.round(t * 0.02));
-  ctx.lineCap = 'butt';
-  for (let i = 1; i < planks; i++) {
-    const px = Math.round(-t / 2 + (i * t) / planks);
+  if (lit) {
+    ctx.strokeStyle = rgba(glass);
+    ctx.lineWidth = Math.max(1.6 * px, 0.032 * t) * (hc ? 1.3 : 1);
     ctx.beginPath();
-    ctx.moveTo(px, -deck);
-    ctx.lineTo(px, deck);
-    ctx.stroke();
-  }
-
-  // Rails, with a post at each end.
-  const rail = Math.max(2, Math.round(t * (look.highContrast ? 0.06 : 0.048)));
-  ctx.fillStyle = rgba(palette.fog);
-  ctx.fillRect(from, -deck - rail / 2, to - from, rail);
-  ctx.fillRect(from, deck - rail / 2, to - from, rail);
-  const post = rail * 1.9;
-  for (const px of [-t / 2 + post, t / 2 - post]) {
-    for (const side of [-1, 1]) {
-      roundedRect(ctx, px - post / 2, side * deck - post / 2, post, post, post * 0.3);
-      ctx.fill();
+    for (const [dx, dy] of RAYS) {
+      ctx.moveTo(cx + dx * rx * 1.6, gy + dy * ry * 1.15);
+      ctx.lineTo(cx + dx * rx * 2.25, gy + dy * ry * 1.55);
     }
+    ctx.stroke();
+    // A dark rim round the glass, so that it reads on the line's light.
+    pane(1.5 * px + 1);
+    ctx.fillStyle = rgba(0x281606, hc ? 0.9 : 0.65);
+    ctx.fill();
+    pane(0);
+    ctx.fillStyle = radial(ctx, cx, gy, ry, [
+      [0, rgba(WHITE)],
+      [0.45, rgba(lightTone(glass))],
+      [1, rgba(glass)],
+    ]);
+    ctx.fill();
+    return;
   }
-  ctx.restore();
-}
 
-/** How much of the tile under an unlit lantern its dark inside hides. */
-const DARK_LANTERN_FILL = 0.55;
-
-/** The colour of an unlit lantern's outline: dim fog white, or the rare glass for the rare lantern's star. */
-function darkLanternLine(look: PaintLook, rare: number | null): number {
-  if (rare !== null) return rare;
-  return look.highContrast ? look.palette.fog : look.palette.fogDim;
-}
-
-function paintDarkLantern(ctx: CanvasRenderingContext2D, cx: number, cy: number, look: PaintLook): void {
-  const { m, palette } = look;
-  const t = m.tile;
-  diamond(ctx, cx, cy, t * 0.25);
-  ctx.fillStyle = rgba(palette.slateDeep, DARK_LANTERN_FILL);
+  pane(0);
+  ctx.fillStyle = rgba(palette.groove);
   ctx.fill();
-  ctx.strokeStyle = rgba(darkLanternLine(look, null));
-  ctx.lineWidth = m.stroke;
-  ctx.lineJoin = 'round';
+  ctx.strokeStyle = rgba(rare ?? palette.frame);
+  ctx.lineWidth = Math.max(2 * px, 0.032 * t) * (hc ? 1.25 : 1);
+  ctx.stroke();
+  // Cross bars in the hollow pane, and a glint of moonlight on the glass.
+  ctx.lineWidth = px;
+  ctx.strokeStyle = rgba(palette.fogDim, hc ? 0.9 : 0.55);
+  ctx.beginPath();
+  ctx.moveTo(cx, gy - ry);
+  ctx.lineTo(cx, gy + ry);
+  ctx.moveTo(cx - rx, gy);
+  ctx.lineTo(cx + rx, gy);
+  ctx.stroke();
+  ctx.strokeStyle = rgba(palette.moon, 0.6);
+  ctx.beginPath();
+  ctx.moveTo(cx - rx * 0.5, gy - ry * 0.12);
+  ctx.lineTo(cx - rx * 0.18, gy - ry * 0.5);
   ctx.stroke();
 }
 
-function paintDarkStar(ctx: CanvasRenderingContext2D, cx: number, cy: number, look: PaintLook, color: number): void {
+/**
+ * The keeper's cottage on the tile centred on (cx, cy): a dark house with a pale outline, a
+ * chimney, a door in the glass colour with its light spilling onto the stone, and two lit windows.
+ */
+function paintCottage(ctx: CanvasRenderingContext2D, cx: number, cy: number, look: PaintLook): void {
   const { m, palette } = look;
   const t = m.tile;
-  star(ctx, cx, cy, t * 0.34, t * 0.13);
-  ctx.fillStyle = rgba(palette.slateDeep, DARK_LANTERN_FILL);
+  const hc = look.highContrast;
+  const y = cy + 0.08 * t;
+  const w = 0.46 * t;
+  const h = 0.28 * t;
+  const roof = 0.22 * t;
+  const glass = look.glass;
+
+  oval(ctx, cx + 0.04 * t, y + h * 0.55, w * 0.62, 0.07 * t);
+  ctx.fillStyle = rgba(0x050a12, 0.5);
   ctx.fill();
-  ctx.strokeStyle = rgba(darkLanternLine(look, color));
-  ctx.lineWidth = m.stroke;
+  // The light from the door, on the stone in front of it.
+  ctx.fillStyle = radial(ctx, cx, y + h / 2, 0.16 * t, [
+    [0, rgba(lightTone(glass), 0.5)],
+    [1, rgba(lightTone(glass), 0)],
+  ]);
+  ctx.fillRect(cx - 0.16 * t, y + h / 2 - 0.16 * t, 0.32 * t, 0.32 * t);
+
   ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(1.2 * m.dpr, 0.018 * t) * (hc ? 1.4 : 1);
+  ctx.strokeStyle = hc ? rgba(palette.frame) : rgba(palette.fogDim, 0.85);
+  ctx.fillStyle = rgba(palette.groove);
+  ctx.beginPath();
+  ctx.rect(cx - w / 2, y - h / 2, w, h);
+  ctx.fill();
   ctx.stroke();
+  ctx.fillStyle = rgba(mix(palette.groove, palette.stoneLow, 0.5));
+  polygon(ctx, [cx - w * 0.62, y - h / 2 + m.dpr, cx, y - h / 2 - roof, cx + w * 0.62, y - h / 2 + m.dpr]);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.rect(cx + w * 0.22, y - h / 2 - roof * 0.85, w * 0.12, roof * 0.5);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = rgba(glass);
+  ctx.fillRect(cx - w * 0.09, y - h * 0.02, w * 0.18, h * 0.52);
+  ctx.fillStyle = rgba(lightTone(glass));
+  ctx.fillRect(cx + w * 0.2, y - h * 0.22, w * 0.16, w * 0.16);
+  ctx.fillRect(cx - w * 0.36, y - h * 0.22, w * 0.16, w * 0.16);
 }
 
 // --- Sprites: one painter per atlas frame, each drawing inside (0, 0) .. (w, h) -------------------
@@ -368,173 +273,82 @@ export function discPainter(color: number): Painter {
   };
 }
 
-/** The keeper: a filled disc with a dark centre. */
+/**
+ * The colour of the line's rim: the stone's grooves. It is opaque, so that where a segment and a
+ * joint overlap the rim is not darker (a translucent rim would show a dark knot at every turn).
+ */
+export function lineRimColor(palette: Palette): number {
+  return palette.groove;
+}
+
+/** The keeper: a cottage with lit windows and a glowing door. */
 export function keeperPainter(look: PaintLook): Painter {
-  return (ctx, w, h) => {
-    const { m } = look;
-    const cx = w / 2;
-    const cy = h / 2;
-    const r = m.tile * 0.265;
-    const ink = inkFor(look);
-    disc(ctx, cx, cy, r + Math.max(1, m.dpr));
-    ctx.fillStyle = rgba(ink, 0.6);
-    ctx.fill();
-    disc(ctx, cx, cy, r);
-    ctx.fillStyle = radial(ctx, cx, cy - r * 0.2, r * 1.2, [
-      [0, rgba(mix(look.glass, WHITE, 0.35))],
-      [1, rgba(look.glass)],
-    ]);
-    ctx.fill();
-    if (look.highContrast) {
-      disc(ctx, cx, cy, r - m.stroke / 2);
-      ctx.strokeStyle = rgba(WHITE);
-      ctx.lineWidth = m.stroke;
-      ctx.stroke();
-    }
-    disc(ctx, cx, cy, m.tile * 0.105);
-    ctx.fillStyle = rgba(ink);
-    ctx.fill();
-  };
+  return (ctx, w, h) => paintCottage(ctx, w / 2, h / 2, look);
 }
 
-/** A lit lantern: a filled diamond with four short rays between its points. */
+/** A lit lantern, standing, its pane filled and six rays round it. */
 export function lanternPainter(look: PaintLook): Painter {
-  return (ctx, w, h) => {
-    const { m } = look;
-    const t = m.tile;
-    const cx = w / 2;
-    const cy = h / 2;
-    const ink = inkFor(look);
-
-    ctx.lineCap = 'round';
-    for (let i = 0; i < 4; i++) {
-      const angle = Math.PI / 4 + (i * Math.PI) / 2;
-      const dx = Math.cos(angle);
-      const dy = Math.sin(angle);
-      for (const [color, width] of [[rgba(ink, 0.55), m.stroke + 2 * Math.max(1, m.dpr)], [rgba(coreColor(look.glass)), m.stroke]] as const) {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = width;
-        ctx.beginPath();
-        ctx.moveTo(cx + dx * t * 0.3, cy + dy * t * 0.3);
-        ctx.lineTo(cx + dx * t * 0.41, cy + dy * t * 0.41);
-        ctx.stroke();
-      }
-    }
-
-    const r = t * 0.3;
-    diamond(ctx, cx, cy, r + Math.max(1.5, m.dpr * 1.5));
-    ctx.fillStyle = rgba(ink, 0.75);
-    ctx.fill();
-    diamond(ctx, cx, cy, r);
-    ctx.fillStyle = radial(ctx, cx, cy, r, [
-      [0, rgba(WHITE)],
-      [0.45, rgba(coreColor(look.glass))],
-      [1, rgba(look.glass)],
-    ]);
-    ctx.fill();
-  };
+  return (ctx, w, h) => paintStandingLantern(ctx, w / 2, h / 2, look, true, null);
 }
 
-/** A lit rare lantern: a filled four-point star with a spark at each diagonal. */
+/** A lit rare lantern: the same, its pane a four-point star in the rare colour. */
 export function rarePainter(look: PaintLook, color: number): Painter {
-  return (ctx, w, h) => {
-    const { m } = look;
-    const t = m.tile;
-    const cx = w / 2;
-    const cy = h / 2;
-    const ink = inkFor(look);
-
-    for (let i = 0; i < 4; i++) {
-      const angle = Math.PI / 4 + (i * Math.PI) / 2;
-      const x = cx + Math.cos(angle) * t * 0.33;
-      const y = cy + Math.sin(angle) * t * 0.33;
-      disc(ctx, x, y, t * 0.045 + Math.max(1, m.dpr));
-      ctx.fillStyle = rgba(ink, 0.55);
-      ctx.fill();
-      disc(ctx, x, y, t * 0.045);
-      ctx.fillStyle = rgba(mix(color, WHITE, 0.5));
-      ctx.fill();
-    }
-
-    const edge = Math.max(1.5, m.dpr * 1.5);
-    star(ctx, cx, cy, t * 0.4 + edge * 1.6, t * 0.15 + edge);
-    ctx.fillStyle = rgba(ink, 0.75);
-    ctx.fill();
-    star(ctx, cx, cy, t * 0.4, t * 0.15);
-    ctx.fillStyle = radial(ctx, cx, cy, t * 0.4, [
-      [0, rgba(WHITE)],
-      [0.4, rgba(mix(color, WHITE, 0.5))],
-      [1, rgba(color)],
-    ]);
-    ctx.fill();
-  };
+  return (ctx, w, h) => paintStandingLantern(ctx, w / 2, h / 2, look, true, color);
 }
 
 /**
- * The mark of an unlit lantern that stands under fog: the hollow diamond of the island picture
- * (the star, for a rare lantern) once more, for a sprite that lies ABOVE the veil and the mist.
- * It is painted to look as it does on a clear tile, slate showing through it and all, so the
- * lantern is the same sign with or without fog; a dark rim sets it off from the pale mist around
- * it, as a mirror's rim does.
+ * The mark of an unlit lantern that stands under fog: the dark standing lantern of the island
+ * picture once more (the star, for a rare lantern), for a sprite that lies ABOVE the veil and the
+ * mist, so that the lantern is the same sign with or without fog.
  */
 export function fogLanternPainter(look: PaintLook, rare: number | null): Painter {
-  return (ctx, w, h) => {
-    const { m, palette } = look;
-    const t = m.tile;
-    const shape = (): void => (rare === null ? diamond(ctx, w / 2, h / 2, t * 0.25) : star(ctx, w / 2, h / 2, t * 0.34, t * 0.13));
-    ctx.lineJoin = 'round';
-    shape();
-    ctx.strokeStyle = rgba(inkFor(look), 0.8);
-    ctx.lineWidth = m.stroke + 2 * Math.max(1.5, m.dpr * 1.5);
-    ctx.stroke();
-    // What the inside of the mark looks like in the island picture: its fill over a tile's face.
-    ctx.fillStyle = rgba(mix(palette.slate, palette.slateDeep, DARK_LANTERN_FILL));
-    ctx.fill();
-    shape();
-    ctx.strokeStyle = rgba(darkLanternLine(look, rare));
-    ctx.lineWidth = m.stroke;
-    ctx.stroke();
-  };
+  return (ctx, w, h) => paintStandingLantern(ctx, w / 2, h / 2, look, false, rare);
 }
 
 /**
- * A '/' mirror: a thick bar from the south-west corner to the north-east corner, with a thin
- * highlight along its upper edge. The scene flips the sprite for a '\' mirror.
+ * A mirror: a thick bar of tin from corner to corner, brightest in its middle, with a dark edge
+ * and its shadow on the stone, down and to the right. `back`: a '\' mirror, from the north-west
+ * corner to the south-east one (its own frame: a flipped sprite would throw its shadow left).
  */
-export function mirrorPainter(look: PaintLook): Painter {
+export function mirrorPainter(look: PaintLook, back: boolean): Painter {
   return (ctx, w, h) => {
     const { m, palette } = look;
     const t = m.tile;
-    const a = t * 0.24;
-    const b = t * 0.76;
+    const reach = t * 0.25;
+    const turn = back ? -1 : 1;
+    const x1 = w / 2 - reach * turn;
+    const y1 = h / 2 + reach;
+    const x2 = w / 2 + reach * turn;
+    const y2 = h / 2 - reach;
     const width = Math.max(3, Math.round(t * 0.15));
-    const ink = inkFor(look);
-    const offX = (w - t) / 2;
-    const offY = (h - t) / 2;
+    const bar = (dx: number, dy: number): void => {
+      ctx.beginPath();
+      ctx.moveTo(x1 + dx, y1 + dy);
+      ctx.lineTo(x2 + dx, y2 + dy);
+    };
 
     ctx.lineCap = 'round';
-    ctx.strokeStyle = rgba(ink, 0.8);
-    ctx.lineWidth = width + 2 * Math.max(1.5, m.dpr * 1.5);
-    ctx.beginPath();
-    ctx.moveTo(offX + a, offY + b);
-    ctx.lineTo(offX + b, offY + a);
-    ctx.stroke();
-
-    ctx.strokeStyle = rgba(look.highContrast ? WHITE : palette.fog);
+    ctx.strokeStyle = rgba(palette.deep, 0.45);
     ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.moveTo(offX + a, offY + b);
-    ctx.lineTo(offX + b, offY + a);
+    bar(t * 0.06, t * 0.08);
     ctx.stroke();
 
-    // The glint: a thin line just inside the bar's upper-left edge.
-    const shift = width * 0.2;
-    const inset = t * 0.05;
-    ctx.strokeStyle = rgba(look.highContrast ? palette.slate : mix(palette.fogDim, palette.slate, 0.25));
-    ctx.lineWidth = Math.max(1, width * 0.2);
-    ctx.beginPath();
-    ctx.moveTo(offX + a + inset + shift, offY + b - inset + shift);
-    ctx.lineTo(offX + b - inset + shift, offY + a + inset + shift);
+    ctx.strokeStyle = rgba(inkFor(look), 0.85);
+    ctx.lineWidth = width + 2 * Math.max(1.5, m.dpr * 1.5);
+    bar(0, 0);
+    ctx.stroke();
+
+    if (look.highContrast) {
+      ctx.strokeStyle = rgba(WHITE);
+    } else {
+      const tin = ctx.createLinearGradient(x1, y1, x2, y2);
+      tin.addColorStop(0, rgba(mix(palette.fogDim, WHITE, 0.12)));
+      tin.addColorStop(0.5, rgba(mix(palette.fog, WHITE, 0.5)));
+      tin.addColorStop(1, rgba(mix(palette.fogDim, WHITE, 0.3)));
+      ctx.strokeStyle = tin;
+    }
+    ctx.lineWidth = width;
+    bar(0, 0);
     ctx.stroke();
   };
 }
@@ -579,7 +393,10 @@ export function chevronPainter(look: PaintLook): Painter {
     const width = Math.max(2, Math.round(m.tile * 0.065));
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const [color, lineWidth] of [[rgba(inkFor(look), 0.85), width + 2 * Math.max(1.5, m.dpr * 1.5)], [rgba(look.highContrast ? WHITE : palette.fog), width]] as const) {
+    for (const [color, lineWidth] of [
+      [rgba(inkFor(look), 0.85), width + 2 * Math.max(1.5, m.dpr * 1.5)],
+      [rgba(look.highContrast ? WHITE : palette.fog), width],
+    ] as const) {
       ctx.strokeStyle = color;
       ctx.lineWidth = lineWidth;
       ctx.beginPath();
@@ -591,21 +408,29 @@ export function chevronPainter(look: PaintLook): Painter {
   };
 }
 
+// --- The pools of light --------------------------------------------------------------------------
+
 /**
- * The glow of a lit lantern: light that is strongest on the lantern's own tile and still plain on
- * its eight neighbours (the tiles whose fog it clears), and gone just past them. Its picture stands
- * for an area GLOW_SPAN tiles wide, no wider than it has to be: the glow is drawn with additive
- * blending, and every pixel of it costs fill rate on a phone. Painted small and stretched: it has
- * no detail to lose. Every lantern has its own picture, because each stands somewhere else in the
- * stage and loses a different part of its glow to the stage's edges.
+ * The light a lit lantern throws: a pool on the stone, squashed as the stone is seen from above
+ * the sea, its middle a little below the lantern, plus the lamp's own light round its pane. The
+ * picture stands for an area GLOW_SPAN tiles wide, no wider than it has to be: it is drawn with
+ * additive blending, and every pixel of it costs fill rate on a phone. Painted small and
+ * stretched: it has no detail to lose. Every lantern has its own picture, because each stands
+ * somewhere else in the stage and loses a different part of its light to the stage's edges.
  */
 export const GLOW_SPAN = 3.8;
 export const GLOW_PX = 128;
 
-/** A lit lantern's glow breathes: it swells to this many times its size and back. */
+/** A lit lantern's pool breathes: it swells to this many times its size and back. */
 export const GLOW_BREATH = 1.05;
 
-/** For each side of the stage, where its fading band falls in a glow's picture (see edge.ts), or null where it does not. */
+/** The pool: 1.6 tiles round across and 1.15 down (a circle squashed to 0.72), 0.22 of a tile below the lantern's centre. */
+export const POOL = { radius: 1.6, squash: 0.72, drop: 0.22 } as const;
+/** The pool's strength at its middle; high contrast keeps it fainter, so rims and frames under it keep their contrast. */
+export const POOL_ALPHA = 0.42;
+export const POOL_ALPHA_HIGH_CONTRAST = 0.25;
+
+/** For each side of the stage, where its fading band falls in a pool's picture (see edge.ts), or null where it does not. */
 export interface GlowFades {
   left: FadeSpan | null;
   top: FadeSpan | null;
@@ -614,13 +439,15 @@ export interface GlowFades {
 }
 
 /**
- * Paints one lantern's glow into the square of GLOW_PX pixels at (x, y), replacing what was there:
- * the round glow, then the stage's edges taken out of it, so that the light is gone where the
- * canvas ends instead of being cut off there.
+ * Paints one lantern's pool into the square of GLOW_PX pixels at (x, y), replacing what was there:
+ * the pool and the lamp's light, then the stage's edges taken out of them, so that the light is
+ * gone where the canvas ends instead of being cut off there.
  */
-export function paintLanternGlow(ctx: CanvasRenderingContext2D, x: number, y: number, color: number, highContrast: boolean, fades: GlowFades): void {
+export function paintPool(ctx: CanvasRenderingContext2D, x: number, y: number, color: number, highContrast: boolean, fades: GlowFades): void {
   const size = GLOW_PX;
   const half = size / 2;
+  const tile = size / GLOW_SPAN;
+  const strength = (highContrast ? POOL_ALPHA_HIGH_CONTRAST : POOL_ALPHA) / POOL_ALPHA;
   ctx.save();
   ctx.translate(x, y);
   // Browsers disagree on how far 'destination-in' reaches outside the shape drawn; inside a clip they agree.
@@ -629,15 +456,22 @@ export function paintLanternGlow(ctx: CanvasRenderingContext2D, x: number, y: nu
   ctx.clip();
   ctx.clearRect(0, 0, size, size);
 
-  const strength = highContrast ? 0.6 : 1;
-  // Stops are in shares of the radius, which is GLOW_SPAN / 2 tiles: 0.53 is one tile out (the
-  // centre of a side neighbour) and 0.74 is the centre of a corner neighbour.
-  ctx.fillStyle = radial(ctx, half, half, half, [
-    [0, rgba(color, 0.52 * strength)],
-    [0.24, rgba(color, 0.3 * strength)],
-    [0.53, rgba(color, 0.15 * strength)],
-    [0.74, rgba(color, 0.075 * strength)],
-    [0.92, rgba(color, 0.015 * strength)],
+  const reach = POOL.radius * tile;
+  ctx.save();
+  ctx.translate(half, half + POOL.drop * tile);
+  ctx.scale(1, POOL.squash);
+  ctx.fillStyle = radial(ctx, 0, 0, reach, [
+    [0, rgba(color, POOL_ALPHA * strength)],
+    [0.3, rgba(color, 0.2 * strength)],
+    [0.65, rgba(color, 0.06 * strength)],
+    [1, rgba(color, 0)],
+  ]);
+  ctx.fillRect(-reach, -reach, 2 * reach, 2 * reach);
+  ctx.restore();
+
+  ctx.fillStyle = radial(ctx, half, half - 0.06 * tile, 0.6 * tile, [
+    [0, rgba(coreColor(color), 0.6 * strength)],
+    [0.4, rgba(color, 0.24 * strength)],
     [1, rgba(color, 0)],
   ]);
   ctx.fillRect(0, 0, size, size);
@@ -662,28 +496,28 @@ export function paintLanternGlow(ctx: CanvasRenderingContext2D, x: number, y: nu
 }
 
 /**
- * What lies under a tile: the shoal, as one flat patch over the tile's whole square (corners
- * rounded like the shoal's own, so it never shows past the island's outline). Laid over a tile in
- * the island picture it hides that tile, so that a copy of it can move and dim on top.
+ * What lies under a cut-off tile: the colour of the grooves over the tile's whole square, its
+ * corners rounded like the coast's (so it never shows past the island's outline). Laid over a
+ * tile in the island picture it hides that tile, so that a copy of it can move and dim on top.
  */
 export function bedPainter(look: PaintLook): Painter {
   return (ctx, w, h) => {
     const { m, palette } = look;
-    roundedRect(ctx, (w - m.tile) / 2, (h - m.tile) / 2, m.tile, m.tile, m.radius + m.gap / 2);
-    // The colour the island picture's shoal has on screen (paintIsland lets a little sea through in high contrast).
-    ctx.fillStyle = rgba(look.highContrast ? mix(palette.sea, palette.seaSoft, 0.9) : palette.seaSoft);
+    roundedRect(ctx, (w - m.tile) / 2, (h - m.tile) / 2, m.tile, m.tile, m.tile * COAST_RADIUS);
+    ctx.fillStyle = rgba(palette.groove);
     ctx.fill();
   };
 }
 
 /**
- * The still mark of a tile the line has cut off: a dashed outline of the tile. Dashes set it
- * apart from the solid outlines of hints and the spotlight, and it reads without colour or motion.
+ * The still mark of a tile the line has cut off: a dashed outline of the tile, 2 CSS px of moon
+ * white. Dashes set it apart from the solid outlines of hints and the spotlight, and it reads
+ * without colour or motion.
  */
 export function cutOffPainter(look: PaintLook): Painter {
   return (ctx, w, h) => {
     const { m, palette } = look;
-    const line = m.stroke;
+    const line = 2 * m.dpr;
     const inset = m.gap / 2 + line / 2 + Math.round(m.dpr * 2);
     const side = w - 2 * inset;
     const radius = Math.max(0, m.radius - line);
@@ -698,7 +532,7 @@ export function cutOffPainter(look: PaintLook): Painter {
       ctx.stroke();
     }
     roundedRect(ctx, inset, inset, side, h - 2 * inset, radius);
-    ctx.strokeStyle = rgba(palette.fog, look.highContrast ? 1 : 0.9);
+    ctx.strokeStyle = rgba(palette.moon, look.highContrast ? 1 : 0.7);
     ctx.lineWidth = line;
     ctx.stroke();
     ctx.setLineDash([]);
@@ -724,8 +558,14 @@ export function fogPainter(look: PaintLook): Painter {
       [0.7, 0.18, 0.6],
     ];
     const passes: [string, number][] = look.highContrast
-      ? [[rgba(0x000000, 0.8), Math.max(3, t * 0.1)], [rgba(WHITE), Math.max(2, t * 0.06)]]
-      : [[rgba(palette.sea, 0.35), Math.max(3, t * 0.085)], [rgba(palette.fog, 0.92), Math.max(2, t * 0.05)]];
+      ? [
+          [rgba(0x000000, 0.8), Math.max(3, t * 0.1)],
+          [rgba(WHITE), Math.max(2, t * 0.06)],
+        ]
+      : [
+          [rgba(palette.sea, 0.35), Math.max(3, t * 0.085)],
+          [rgba(palette.fog, 0.92), Math.max(2, t * 0.05)],
+        ];
     for (const [color, width] of passes) {
       ctx.strokeStyle = color;
       ctx.lineWidth = width;
@@ -744,7 +584,7 @@ export function fogPainter(look: PaintLook): Painter {
   };
 }
 
-/** A soft round blob: drifting mist, the ghost's trail. */
+/** A soft round blob of drifting mist. */
 export function puffPainter(color: number, alpha: number): Painter {
   return (ctx, w, h) => {
     ctx.fillStyle = radial(ctx, w / 2, h / 2, w / 2, [
@@ -772,8 +612,9 @@ export function sparkPainter(color: number): Painter {
 /** A particle for the rare lantern: a tiny four-point star. */
 export function glintPainter(color: number): Painter {
   return (ctx, w, h) => {
-    star(ctx, w / 2, h / 2, w / 2, w * 0.14);
-    ctx.fillStyle = radial(ctx, w / 2, h / 2, w / 2, [
+    const r = w / 2;
+    polygon(ctx, [w / 2, h / 2 - r, w / 2 + r * 0.14, h / 2 - r * 0.14, w / 2 + r, h / 2, w / 2 + r * 0.14, h / 2 + r * 0.14, w / 2, h / 2 + r, w / 2 - r * 0.14, h / 2 + r * 0.14, w / 2 - r, h / 2, w / 2 - r * 0.14, h / 2 - r * 0.14]);
+    ctx.fillStyle = radial(ctx, w / 2, h / 2, r, [
       [0, rgba(WHITE)],
       [0.5, rgba(mix(color, WHITE, 0.4))],
       [1, rgba(color)],
@@ -782,23 +623,59 @@ export function glintPainter(color: number): Painter {
   };
 }
 
-/** The ghost fingertip: a soft translucent circle. */
+/** The ghost's lamp is this many tiles round. */
+export const GHOST_RADIUS = 0.26;
+
+/**
+ * The ghost: the keeper's lamp, an orb from #fff4de through the glass's light tone to nothing,
+ * GHOST_RADIUS tiles round. High contrast rings it, so that it reads without its glow.
+ */
 export function ghostPainter(look: PaintLook): Painter {
   return (ctx, w, h) => {
     const { m, palette } = look;
-    const cx = w / 2;
-    const cy = h / 2;
-    const r = m.tile * 0.3;
-    disc(ctx, cx, cy, r);
-    ctx.fillStyle = radial(ctx, cx, cy - r * 0.25, r * 1.1, [
-      [0, rgba(palette.fog, 0.5)],
-      [1, rgba(palette.fog, 0.2)],
+    const r = m.tile * GHOST_RADIUS;
+    const tone = lightTone(look.glass);
+    ctx.fillStyle = radial(ctx, w / 2, h / 2, r, [
+      [0, rgba(palette.hot)],
+      [0.45, rgba(tone, 0.8)],
+      [1, rgba(tone, 0)],
     ]);
-    ctx.fill();
-    disc(ctx, cx, cy, r);
-    ctx.strokeStyle = rgba(palette.fog, 0.85);
-    ctx.lineWidth = Math.max(1.5, m.tile * 0.03);
-    ctx.stroke();
+    ctx.fillRect(0, 0, w, h);
+    if (look.highContrast) {
+      disc(ctx, w / 2, h / 2, r * 0.78);
+      ctx.strokeStyle = rgba(WHITE);
+      ctx.lineWidth = Math.max(1.5 * m.dpr, m.tile * 0.025);
+      ctx.stroke();
+    }
+  };
+}
+
+/**
+ * A puff of the ghost's warm trail: from #fff4de at its heart through the glass's light tone to
+ * nothing. Mostly light tone: faint as the trail is, a whiter puff would read grey on the stone.
+ */
+export function trailPainter(look: PaintLook): Painter {
+  return (ctx, w, h) => {
+    const tone = lightTone(look.glass);
+    ctx.fillStyle = radial(ctx, w / 2, h / 2, w / 2, [
+      [0, rgba(look.palette.hot)],
+      [0.25, rgba(tone)],
+      [0.6, rgba(look.glass, 0.5)],
+      [1, rgba(look.glass, 0)],
+    ]);
+    ctx.fillRect(0, 0, w, h);
+  };
+}
+
+/** The glow that rises over an unlit lantern's pane as the ghost passes it: light, and nothing more. */
+export function previewPainter(look: PaintLook): Painter {
+  return (ctx, w, h) => {
+    ctx.fillStyle = radial(ctx, w / 2, h / 2, w / 2, [
+      [0, rgba(look.palette.hot)],
+      [0.4, rgba(lightTone(look.glass), 0.6)],
+      [1, rgba(look.glass, 0)],
+    ]);
+    ctx.fillRect(0, 0, w, h);
   };
 }
 
@@ -824,36 +701,6 @@ export function circlePainter(look: PaintLook, color: number, radius: number, da
     ctx.stroke();
     ctx.setLineDash([]);
   };
-}
-
-// --- The sea ---------------------------------------------------------------------------------------
-
-/** One long, faint swell line for the sea behind the board. */
-export function paintSwell(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Palette): void {
-  ctx.clearRect(0, 0, w, h);
-  ctx.save();
-  // A wide ellipse made by squashing a circle.
-  ctx.translate(w / 2, h / 2);
-  ctx.scale(1, h / w);
-  ctx.fillStyle = radial(ctx, 0, 0, w / 2, [
-    [0, rgba(palette.seaSoft, 1)],
-    [0.6, rgba(palette.seaSoft, 0.5)],
-    [1, rgba(palette.seaSoft, 0)],
-  ]);
-  ctx.fillRect(-w / 2, -w / 2, w, w);
-  ctx.restore();
-}
-
-/**
- * Plain sea that thins out from left to right. Laid over one end of a swell band (and mirrored
- * over the other), it lets the band fade away before the side of the stage.
- */
-export function paintSeaVeil(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Palette): void {
-  ctx.clearRect(0, 0, w, h);
-  const fade = ctx.createLinearGradient(0, 0, w, 0);
-  for (const [at, keep] of EDGE_FADE_STOPS) fade.addColorStop(at, rgba(palette.sea, 1 - keep));
-  ctx.fillStyle = fade;
-  ctx.fillRect(0, 0, w, h);
 }
 
 // --- The glow under the line -----------------------------------------------------------------------

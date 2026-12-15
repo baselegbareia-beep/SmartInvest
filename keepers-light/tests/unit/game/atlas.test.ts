@@ -1,6 +1,7 @@
 import type Phaser from 'phaser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AtlasCache, AtlasLedger, FRAME, SPARE_ATLASES, rareKey, sheetKey } from '../../../src/game/board/atlas';
+import { AtlasCache, AtlasLedger, FRAME, PREVIEW_SIZE, SPARE_ATLASES, rareKey, rimWidth, sheetKey } from '../../../src/game/board/atlas';
+import { metricsFor } from '../../../src/game/board/layout';
 import type { AtlasSpec } from '../../../src/game/board/atlas';
 import { addPaintedCanvas, repainted } from '../../../src/game/shared/texture';
 import { bodyOf, codeOf, countOf, sourceOf } from './source';
@@ -118,7 +119,7 @@ describe('the keys of the two textures a board draws from', () => {
 
 /** A texture manager that writes down what it is asked, and a document whose canvases draw nothing. */
 function stage() {
-  const made: { key: string; width: number; height: number; frames: string[] }[] = [];
+  const made: { key: string; width: number; height: number; frames: string[]; sizes: Map<string, [number, number]> }[] = [];
   const live = new Map<string, { frames: string[] }>();
   const removed: string[] = [];
   const textures = {
@@ -130,10 +131,16 @@ function stage() {
     create: (key: string, canvas: { width: number; height: number }, width: number, height: number) => {
       if (live.has(key)) return null;
       const frames: string[] = [];
-      made.push({ key, width, height, frames });
+      const sizes = new Map<string, [number, number]>();
+      made.push({ key, width, height, frames, sizes });
       live.set(key, { frames });
       expect([canvas.width, canvas.height]).toEqual([width, height]);
-      return { add: (name: string) => frames.push(name) };
+      return {
+        add: (name: string, _source: number, _x: number, _y: number, w: number, h: number) => {
+          frames.push(name);
+          sizes.set(name, [w, h]);
+        },
+      };
     },
     addCanvas: () => {
       throw new Error('addCanvas copies every pixel of the canvas out again');
@@ -192,11 +199,38 @@ describe('AtlasCache: what a board change paints', () => {
     expect((rare?.width ?? 0) * (rare?.height ?? 0)).toBeLessThan(((sheet?.width ?? 0) * (sheet?.height ?? 0)) / 4);
   });
 
-  it('high contrast has its two rim frames on the sheet', () => {
+  it('high contrast has its two rim frames on the sheet, and no dark rim: its black edge is the stronger one', () => {
     const { cache, made } = stage();
     cache.acquire({ ...SPEC, highContrast: true });
     expect(made[0]?.frames).toContain(FRAME.segEdge);
     expect(made[0]?.frames).toContain(FRAME.jointEdge);
+    expect(made[0]?.frames).not.toContain(FRAME.segRim);
+    expect(made[0]?.frames).not.toContain(FRAME.jointRim);
+  });
+
+  it('the line has a dark rim 4 CSS px wider than itself, 2 on each side (H3)', () => {
+    const { cache, made } = stage();
+    cache.acquire(SPEC);
+    const sizes = made[0]!.sizes;
+    const m = metricsFor(SPEC.tile, SPEC.dpr, false);
+    expect(rimWidth(m)).toBe(m.line + 4 * SPEC.dpr);
+    expect(sizes.get(FRAME.segRim)).toEqual([16, m.line + 8]);
+    expect(sizes.get(FRAME.jointRim)).toEqual([m.line + 8, m.line + 8]);
+    expect(sizes.get(FRAME.seg)).toEqual([16, m.line]);
+  });
+
+  it('the standing marks and the frames of the ghost have the sizes they are painted for (H3, H5)', () => {
+    const { cache, made } = stage();
+    cache.acquire(SPEC);
+    const sizes = made[0]!.sizes;
+    const t = SPEC.tile;
+    // The cottage, the lantern (standing 0.68 of a tile tall inside its tile) and both mirrors fill a tile each.
+    for (const name of [FRAME.keeper, FRAME.lantern, FRAME.mirror, FRAME.mirrorBack]) expect(sizes.get(name), name).toEqual([t, t]);
+    // The lamp orb 0.26 of a tile round with room for its glow, the warm trail, and the preview glow 0.55 of a tile.
+    expect(sizes.get(FRAME.ghost)).toEqual([68, 68]);
+    expect(sizes.get(FRAME.trail)).toEqual([36, 36]);
+    expect(PREVIEW_SIZE).toBe(0.55);
+    expect(sizes.get(FRAME.preview)).toEqual([66, 66]);
   });
 
   it('a sheet whose last board has gone is kept: coming back to that board size paints nothing', () => {

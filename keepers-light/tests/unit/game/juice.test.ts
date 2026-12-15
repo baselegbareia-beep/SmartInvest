@@ -92,20 +92,21 @@ describe('washTween (board-2)', () => {
   const samples = Array.from({ length: 301 }, (_, i) => i / 300);
 
   it('names an interpolation, without which Phaser would skip the flash and the swell', () => {
-    const wash = washTween(0.17, 0.36);
+    const wash = washTween(0.05, 0.06);
     expect(wash.interpolation).toBe('linear');
     expect(interpolationFor(wash.interpolation)).not.toBeNull();
     // The trap itself: the same lists with no interpolation never rise above where they end.
-    expect(Math.max(...samples.map((p) => played(wash.alpha, null, p)))).toBeCloseTo(0.36, 6);
+    expect(Math.max(...samples.map((p) => played(wash.alpha, null, p)))).toBeCloseTo(0.06, 6);
     expect(Math.max(...samples.map((p) => played(wash.scale, null, p)))).toBe(1);
   });
 
   it('flashes to the peak and settles at the target, as Phaser plays it', () => {
-    const wash = washTween(0.17, 0.36);
+    // The warmth while drawing and when all is lit (H3): 0.05 and 0.06.
+    const wash = washTween(0.05, 0.06);
     const alphas = samples.map((p) => played(wash.alpha, wash.interpolation, p));
-    expect(alphas[0]).toBeCloseTo(0.17, 6);
-    expect(Math.max(...alphas)).toBeCloseTo(0.7, 3);
-    expect(alphas[alphas.length - 1]).toBeCloseTo(0.36, 6);
+    expect(alphas[0]).toBeCloseTo(0.05, 6);
+    expect(Math.max(...alphas)).toBeCloseTo(0.28, 3);
+    expect(alphas[alphas.length - 1]).toBeCloseTo(0.06, 6);
     const scales = samples.map((p) => played(wash.scale, wash.interpolation, p));
     expect(scales[0]).toBe(1);
     expect(Math.max(...scales)).toBeCloseTo(1.06, 3);
@@ -113,7 +114,7 @@ describe('washTween (board-2)', () => {
   });
 
   it('is one soft swell: up once, a third of the way in, then down once', () => {
-    for (const [from, target] of [[0.17, 0.36], [0, 0.36], [0.24, 0.4], [0.05, 0.4]] as const) {
+    for (const [from, target] of [[0.05, 0.06], [0, 0.06], [0.08, 0.1], [0.02, 0.1]] as const) {
       const wash = washTween(from, target);
       for (const values of [wash.alpha, wash.scale]) {
         const curve = samples.map((p) => played(values, wash.interpolation, p));
@@ -126,9 +127,10 @@ describe('washTween (board-2)', () => {
   });
 
   it('never flashes past the cap, in either look, and never dips under where it starts or ends', () => {
-    expect(washTween(0.24, 0.4).alpha).toEqual([0.24, 0.72, 0.4]);
-    expect(washTween(0.17, 0.36).alpha[1]).toBeCloseTo(0.7, 9);
-    expect(washTween(0.9, 0.36).alpha[1]).toBe(0.9);
+    // The cap keeps the stone's texture showing through the flash (H3: WASH_FLASH 0.22, WASH_CAP 0.30).
+    expect(washTween(0.08, 0.1).alpha).toEqual([0.08, 0.3, 0.1]);
+    expect(washTween(0.05, 0.06).alpha[1]).toBeCloseTo(0.28, 9);
+    expect(washTween(0.9, 0.06).alpha[1]).toBe(0.9);
     expect(washTween(0.1, 0.8).alpha[1]).toBe(0.8);
   });
 

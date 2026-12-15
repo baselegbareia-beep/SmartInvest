@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { bodyOf, codeOf, countOf, sourceOf } from './source';
 
 /**
- * Where three fixes of the board are wired in. Each fix has unit tests on the function it lives in
- * (touch.test.ts, juice.test.ts); these check the single statement that makes the scene use it,
- * which before had no guard at all: review finding fixcheck-engine-2
- * (results/review-fixcheck-engine.md) took each statement out and every unit test stayed green.
- * See ./source.ts for why these read text, and what to do when one fails after a rewrite.
+ * Where fixes and parts of the board are wired in. Each has unit tests on the functions it lives
+ * in (touch.test.ts, juice.test.ts, backdrop.test.ts, lighthouse.test.ts); these check the statements
+ * that make the scene use them, which before had no guard at all: review finding
+ * fixcheck-engine-2 (results/review-fixcheck-engine.md) took each statement out and every unit
+ * test stayed green. See ./source.ts for why these read text, and what to do when one fails after
+ * a rewrite.
  */
 describe('where the fixes of the board are wired in', () => {
   /**
@@ -66,32 +67,109 @@ describe('where the fixes of the board are wired in', () => {
   });
 
   /**
-   * Fault "2D fallback bands" (briefs/FIX-BOARD.md item 6; results/impl-fix-board.md, "2D
-   * fallback"): where the engine falls back to its 2D canvas renderer, a translucent layer of
-   * the sea's own colour is rounded one step darker, so the swell showed as faint boxes and
-   * steps. The repair leaves the swell out in that renderer: its two textures are made inside one
-   * `if`, and placeSwell() draws nothing without them. No pure function carries this fix, so the
-   * condition itself is what is read here; the picture is proven in a browser.
+   * The night behind the board (H1), which replaced the scene's own sea. Before it the scene
+   * painted a background (a camera colour) and a swell of translucent bands, which the 2D renderer
+   * rounded into faint boxes: fault "2D fallback bands" (briefs/FIX-BOARD.md item 6). Now the
+   * game's canvas clears to nothing over a DOM canvas with the night, painted by board/backdrop.ts
+   * (tested in backdrop.test.ts, with the timing of NightSchedule); nothing of the night moves on
+   * the 2D canvas. These read the statements that hold that together.
    */
-  describe('the sea swell (2D fallback)', () => {
+  describe('the night behind the board (H1)', () => {
+    const index = sourceOf('src/game/index.ts');
     const scene = sourceOf('src/game/board/BoardScene.ts');
     const dress = codeOf(bodyOf(scene, /\n  private dress\(\): void \{/));
+    const start = codeOf(bodyOf(index, /\n  function start\(\): void \{/));
 
-    it('is made only where the engine does not draw on the 2D canvas, and not with reduced motion', () => {
-      const guard = /if \(([^{}]*)\) \{\s*const swell = this\.textures\.createCanvas\(SWELL_KEY,/.exec(dress);
-      const conditions = (guard?.[1] ?? '').split('&&').map((part) => part.trim());
-      expect(conditions).toContain('this.renderer.type !== Phaser.CANVAS');
-      expect(conditions).toContain('!this.look.reduceMotion');
-      expect(guard?.[1] ?? '||').not.toContain('||');
+    it('clears the game canvas to nothing: no background colour in the game or the scene', () => {
+      const code = codeOf(index);
+      expect(code).toMatch(/new Phaser\.Game\(\{[^}]*\btransparent: true,/);
+      expect(code).not.toMatch(/backgroundColor/);
+      expect(codeOf(scene)).not.toMatch(/setBackgroundColor|createCanvas\(/);
     });
 
-    it('has its textures made in that one place only, and is not drawn without them', () => {
-      const code = codeOf(scene);
-      expect(countOf(code, /createCanvas\(SWELL_KEY\b/g)).toBe(1);
-      expect(countOf(code, /createCanvas\(VEIL_KEY\b/g)).toBe(1);
-      const place = codeOf(bodyOf(scene, /\n  private placeSwell\(\): void \{/));
-      expect(place).toMatch(/if \(!stage \|\| !this\.textures\.exists\(SWELL_KEY\) \|\| !this\.textures\.exists\(VEIL_KEY\)\) return;/);
-      expect(place.indexOf('this.textures.exists(SWELL_KEY)')).toBeLessThan(place.indexOf('this.add'));
+    it('lets the night move only with motion on and where the engine draws with WebGL', () => {
+      expect(dress).toMatch(/motion: !this\.look\.reduceMotion && this\.renderer\.type !== Phaser\.CANVAS,/);
+    });
+
+    it('paints the night in one place, from the schedule, allowed once a board is on the stage', () => {
+      const code = codeOf(index);
+      expect(countOf(code, /paintBackdrop\(/g)).toBe(1);
+      expect(codeOf(bodyOf(index, /\n  function paintNight\(key: NightKey\): void \{/))).toMatch(/paintBackdrop\(ctx, skyFrame\(key\),/);
+      expect(code).toMatch(/new NightSchedule\(\(run\) => window\.requestAnimationFrame\(run\), paintNight\)/);
+      expect(countOf(code, /night\.allow\(\)/g)).toBe(1);
+      expect(code).toMatch(/POST_RENDER, \(\) => \{\s*if \(shown === 'board' && board\.boardOnStage\) night\.allow\(\);/);
+    });
+
+    it('adds light as is over the see-through canvas: ADD is made plain addition before anything is drawn', () => {
+      expect(countOf(start, /^\s*addLightAsIs\(game\.renderer, Phaser\.BlendModes\.ADD\);$/gm)).toBe(1);
+      expect(start.indexOf('addLightAsIs(')).toBeLessThan(start.indexOf('game.events.on('));
+    });
+
+    it('marks both canvases, and keeps the game canvas first in the stage', () => {
+      expect(start).toMatch(/canvas\.setAttribute\('data-layer', 'game'\);/);
+      expect(start).toMatch(/canvas\.after\(backdrop\);/);
+      expect(codeOf(index)).toMatch(/backdrop\.setAttribute\('data-layer', 'night'\);/);
+    });
+
+    it('asks for nothing new on a restart: the view passes it to the scene, which repaints neither the island nor the night', () => {
+      expect(codeOf(index)).toMatch(/restart: \(\) => !destroyed && board\.restart\(\),/);
+      const restart = codeOf(bodyOf(scene, /\n  restart\(\): boolean \{/));
+      const undone = codeOf(bodyOf(scene, /\n  private undone\([^)]*\): void \{/));
+      expect(restart).toMatch(/this\.undone\(removed, 'restart'\);/);
+      for (const body of [restart, undone]) {
+        expect(body).not.toBe('');
+        expect(body).not.toMatch(/\b(open|build|rebuild|relayout|dress|setStage)\(|new BoardLayer|paintIsland/);
+      }
+    });
+  });
+
+  /**
+   * The far lighthouse answers the board (H4). Its rules are LampState's (lighthouse.test.ts); these are
+   * the calls that feed it: without them the lamp would stay as the board opened.
+   */
+  describe('the lighthouse follows the board (H4)', () => {
+    const scene = sourceOf('src/game/board/BoardScene.ts');
+
+    it('takes every step as it is heard: a lantern fills the lamp with its bell', () => {
+      const play = codeOf(bodyOf(scene, /\n  private playStep\([^)]*\): void \{/));
+      expect(play.indexOf('this.lighthouse?.setLevel(lit, lanterns, true);')).toBeGreaterThan(-1);
+      expect(play.indexOf('this.lighthouse?.setLevel(lit, lanterns, true);')).toBeLessThan(play.indexOf('sfx.lantern('));
+      const stepped = codeOf(bodyOf(scene, /\n  private stepped\([^)]*\): void \{/));
+      expect(stepped).toMatch(/this\.cue\(batch, \(\) => this\.playStep\(effects, progress, lit, lanterns, rareLit, cutOff\)\);/);
+    });
+
+    it('dims at once on an undo or a restart', () => {
+      const undone = codeOf(bodyOf(scene, /\n  private undone\([^)]*\): void \{/));
+      expect(undone).toMatch(/this\.cues\.length = 0;\s*this\.lighthouse\?\.setLevel\(run\.lit, run\.lanterns, true\);/);
+    });
+
+    it('opens a lit board looked back on burning, a board after another dimming, any other at its own level', () => {
+      const open = codeOf(bodyOf(scene, /\n  private open\([^)]*\): void \{/));
+      expect(open).toMatch(/this\.lightFor\(options, entrance\);/);
+      // Before the board is laid out: a board opened while the stage has no size still sets the lamp.
+      expect(open.indexOf('this.lightFor(options, entrance);')).toBeLessThan(open.indexOf('if (!this.layout) {'));
+      const light = codeOf(bodyOf(scene, /\n  private lightFor\([^)]*\): void \{/));
+      expect(light).toMatch(/if \(options\.review && run\.complete\) lighthouse\.burn\(\);\s*else if \(entrance === 'next'\) lighthouse\.newBoard\(run\.lit, run\.lanterns\);\s*else lighthouse\.jumpTo\(run\.lit, run\.lanterns\);/);
+    });
+  });
+
+  /**
+   * The cottage shows where the line starts (H3): while the line is only the keeper's tile the head
+   * rests there unseen, and it comes out of the door with the first step. A refused press still
+   * answers on the keeper's tile, then the head goes back to resting.
+   */
+  describe('the head rests unseen on the keeper (H3)', () => {
+    const layer = sourceOf('src/game/board/BoardLayer.ts');
+
+    it('shows the head once the line has left the keeper, or while it leans toward a refused tile', () => {
+      const place = codeOf(bodyOf(layer, /\n  private placeHead\(\): void \{/));
+      expect(countOf(place, /\.setVisible\(/g)).toBe(1);
+      expect(place).toMatch(/this\.head\.setPosition\(x, y\)\.setVisible\(this\.tip > 0 \|\| this\.nudge\.v > 0\);/);
+    });
+
+    it('shows it for the answer to a refused press, and lets placeHead decide again once that is over', () => {
+      const bump = codeOf(bodyOf(layer, /\n  bump\(toCell: number, flashWayOut: boolean\): void \{/));
+      expect(bump).toMatch(/this\.head\.setScale\(1\.22\)\.setVisible\(true\);\s*this\.slot\('head', \{ targets: this\.head, scale: 1, duration: 200, ease: 'Sine\.easeOut', onComplete: \(\) => this\.placeHead\(\) \}\);/);
     });
   });
 });

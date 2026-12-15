@@ -1,9 +1,11 @@
 import Phaser from 'phaser';
+import { NightSchedule, paintBackdrop, skyFrame } from './board/backdrop';
+import type { NightKey } from './board/backdrop';
 import { BoardScene } from './board/BoardScene';
 import { attachBoardInput } from './board/input';
 import type { CreateGameView, GameView, GameViewEvents } from './contract';
 import { IslandScene } from './island/IslandScene';
-import { PALETTE, cssColor, paletteFor } from './palette';
+import { addLightAsIs } from './shared/blend';
 import { Emitter } from './shared/emitter';
 import { guard } from './shared/guard';
 import { withoutVainCancel } from './shared/touch';
@@ -18,12 +20,22 @@ import { withoutVainCancel } from './shared/touch';
  *
  * Rendering work. The loop runs only while a scene is on show AND the parent has a size. With
  * show('none') there is no animation frame request at all, once the stage has been wiped: both
- * scenes are put to sleep, one more frame is drawn (it holds nothing but the sea colour of the
- * look in use, as the page around the canvas does), and then the loop sleeps.
+ * scenes are put to sleep, one more frame is drawn (an empty one: the canvas is transparent), and
+ * then the loop sleeps.
+ *
+ * The night. The game's canvas is transparent; under it, in the same stage, lies a second canvas
+ * with the night (board/backdrop.ts): `data-layer="game"` and `data-layer="night"`. The night is
+ * painted on the first animation frame after the first board is on the stage (never before, so it
+ * costs the first board nothing), then again only for a new stage size, pixel ratio or contrast,
+ * at most once per animation frame. Until it is painted, the stage's own CSS gradient of the same
+ * colours shows through both canvases; the night fades in over it. The island scene paints an
+ * opaque sea of its own over everything.
  */
 
 /** Phones report 3 and more; past 2 the extra pixels cost frame time and battery and show nothing. */
 const MAX_DPR = 2;
+/** The night fades in over the stage's CSS gradient. */
+const NIGHT_FADE_MS = 200;
 
 type Shown = 'board' | 'island' | 'none';
 
@@ -62,6 +74,9 @@ export const createGameView: CreateGameView = (parent, deps) => {
   const island = new IslandScene();
   island.onHouse = (house) => emitter.emit('house', { house });
   island.onHouseLit = (house) => emitter.emit('house_lit', { house });
+  /** The look the night is painted in: the board's or the island's, whichever came last. */
+  let highContrast = false;
+  let reduceMotion = false;
 
   let shown: Shown = 'board';
   /** The game has started its loop: scenes exist and can be switched. */
@@ -79,14 +94,18 @@ export const createGameView: CreateGameView = (parent, deps) => {
 
   const pixelRatio = (): number => Math.min(MAX_DPR, Math.max(1, window.devicePixelRatio || 1));
 
-  // The canvas is taken out of the flow, so the parent must be what it is positioned against.
+  // The canvas is taken out of the flow, so the parent must be what it is positioned against. The
+  // night lies under the game's canvas at z-index -1: the parent's own stacking context keeps it
+  // over the parent's background and under nothing else.
   if (window.getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+  parent.style.isolation = 'isolate';
 
   dpr = pixelRatio();
   const game = new Phaser.Game({
     type: Phaser.AUTO,
     parent,
-    backgroundColor: cssColor(PALETTE.sea),
+    // Clear to nothing, so the night under the canvas shows through (both renderers support it).
+    transparent: true,
     banner: false,
     // The engine would call window.focus() at boot: a framed page may not take focus before the
     // player has touched it, and the browser logs the refusal as an error. A tap focuses the frame anyway.
@@ -140,19 +159,54 @@ export const createGameView: CreateGameView = (parent, deps) => {
     syncLoop();
   }
 
-  /**
-   * The colour an empty stage is cleared to: the sea of the look in use, which is also the colour
-   * of the page around the canvas. (The scenes paint their own sea; this is what shows without one.)
-   */
-  function setGround(highContrast: boolean): void {
-    const sea = paletteFor(highContrast).sea;
-    const ground = game.config.backgroundColor;
-    if (ground.color === sea) return;
-    ground.setTo((sea >> 16) & 0xff, (sea >> 8) & 0xff, sea & 0xff);
-    if (shown === 'none') {
-      wipe = 'owed';
-      syncLoop();
+  /** The night's canvas: a DOM canvas under the game's, never a texture of the game. */
+  const backdrop = document.createElement('canvas');
+  backdrop.className = 'kl-backdrop';
+  backdrop.setAttribute('aria-hidden', 'true');
+  backdrop.setAttribute('data-layer', 'night');
+  Object.assign(backdrop.style, {
+    position: 'absolute',
+    inset: '0',
+    width: '100%',
+    height: '100%',
+    zIndex: '-1',
+    pointerEvents: 'none',
+    opacity: '0',
+  });
+
+  /** Paints the night for `key` and, the first time, fades it in over the stage's gradient. */
+  function paintNight(key: NightKey): void {
+    if (destroyed) return;
+    const width = Math.max(1, Math.round(key.width * key.dpr));
+    const height = Math.max(1, Math.round(key.height * key.dpr));
+    if (backdrop.width !== width) backdrop.width = width;
+    if (backdrop.height !== height) backdrop.height = height;
+    const ctx = backdrop.getContext('2d');
+    if (!ctx) return;
+    guard(() => paintBackdrop(ctx, skyFrame(key), { highContrast: key.highContrast, dpr: key.dpr }));
+    if (backdrop.style.opacity !== '1') {
+      backdrop.style.transition = reduceMotion ? 'none' : `opacity ${NIGHT_FADE_MS}ms ease-out`;
+      backdrop.style.opacity = '1';
+      board.setNightShown(true);
     }
+  }
+
+  const night = new NightSchedule((run) => window.requestAnimationFrame(run), paintNight);
+
+  /** Asks for the night of the stage as it is now; painted on the next animation frame if it is new. */
+  function wantNight(): void {
+    const width = parent.clientWidth;
+    const height = parent.clientHeight;
+    if (width < 1 || height < 1) return;
+    night.want({ width, height, dpr: pixelRatio(), highContrast });
+  }
+
+  /** The look in use has changed: the night follows a change of contrast. */
+  function setNightLook(look: { highContrast: boolean; reduceMotion: boolean }): void {
+    reduceMotion = look.reduceMotion;
+    if (look.highContrast === highContrast) return;
+    highContrast = look.highContrast;
+    wantNight();
   }
 
   /** Reads the parent's size and makes the canvas match. Safe to call at any time, any number of times. */
@@ -178,6 +232,7 @@ export const createGameView: CreateGameView = (parent, deps) => {
     game.scale.resize(canvasWidth, canvasHeight);
     sized = true;
     board.setStage({ width: canvasWidth, height: canvasHeight, dpr: ratio });
+    wantNight();
     // Resizing a canvas clears it (to black): an empty stage has to be drawn again as well.
     if (shown === 'none') wipe = 'owed';
     const asleep = !game.loop.running;
@@ -192,10 +247,13 @@ export const createGameView: CreateGameView = (parent, deps) => {
   function start(): void {
     if (destroyed) return;
     live = true;
+    addLightAsIs(game.renderer, Phaser.BlendModes.ADD);
     game.events.on(Phaser.Core.Events.PRE_RENDER, () => {
       if (wipe === 'owed' && shown === 'none') wipe = 'drawing';
     });
     game.events.on(Phaser.Core.Events.POST_RENDER, () => {
+      // The first board is on the stage and can take input: the night may now be painted, from the next frame.
+      if (shown === 'board' && board.boardOnStage) night.allow();
       if (wipe !== 'drawing') return;
       wipe = 'no';
       syncLoop();
@@ -211,6 +269,9 @@ export const createGameView: CreateGameView = (parent, deps) => {
     canvas.style.setProperty('-webkit-touch-callout', 'none');
     canvas.style.setProperty('-webkit-tap-highlight-color', 'transparent');
     canvas.setAttribute('aria-hidden', 'true');
+    canvas.setAttribute('data-layer', 'game');
+    // After the game's canvas, so that the first canvas in the stage stays the game's.
+    canvas.after(backdrop);
     quietTouchCancel(game);
     detachInput = attachBoardInput(canvas, board);
 
@@ -233,7 +294,7 @@ export const createGameView: CreateGameView = (parent, deps) => {
 
     loadBoard(options) {
       if (destroyed) return;
-      setGround(options.look.highContrast);
+      setNightLook(options.look);
       board.loadBoard(options);
     },
 
@@ -246,7 +307,7 @@ export const createGameView: CreateGameView = (parent, deps) => {
 
     setLook(look) {
       if (destroyed) return;
-      setGround(look.highContrast);
+      setNightLook(look);
       board.setLook(look);
     },
 
@@ -256,7 +317,7 @@ export const createGameView: CreateGameView = (parent, deps) => {
 
     setIsland(model) {
       if (destroyed) return;
-      setGround(model.highContrast);
+      setNightLook(model);
       island.setModel(model);
     },
 
@@ -283,6 +344,9 @@ export const createGameView: CreateGameView = (parent, deps) => {
       detachInput?.();
       detachInput = null;
       island.onHouse = null;
+      island.onHouseLit = null;
+      night.stop();
+      backdrop.remove();
       emitter.clear();
       if (live) guard(() => board.dispose());
       game.canvas?.remove();

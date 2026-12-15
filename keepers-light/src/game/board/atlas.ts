@@ -6,6 +6,7 @@ import type { Metrics } from './layout';
 import { metricsFor } from './layout';
 import type { PaintLook, Painter } from './paint';
 import {
+  GHOST_RADIUS,
   bedPainter,
   chevronPainter,
   circlePainter,
@@ -21,12 +22,15 @@ import {
   hintPainter,
   keeperPainter,
   lanternPainter,
+  lineRimColor,
   mirrorPainter,
+  previewPainter,
   puffPainter,
   rarePainter,
   ringPainter,
   sparkPainter,
   stripPainter,
+  trailPainter,
   warmPainter,
 } from './paint';
 
@@ -54,12 +58,17 @@ export const FRAME = {
   /** The line again in a dull colour: the tail a hint says to give up. */
   segDim: 'segDim',
   jointDim: 'jointDim',
-  /** High contrast only: a dark rim under the line. */
+  /** The line's dark rim, under it (not in high contrast, whose black edge is a stronger rim). */
+  segRim: 'segRim',
+  jointRim: 'jointRim',
+  /** High contrast only: a black edge under the line. */
   segEdge: 'segEdge',
   jointEdge: 'jointEdge',
   keeper: 'keeper',
   lantern: 'lantern',
+  /** A '/' mirror, and a '\' one (not a flipped '/': its shadow falls the same way). */
   mirror: 'mirror',
+  mirrorBack: 'mirrorBack',
   head: 'head',
   chevron: 'chevron',
   /** A tile the line has cut off: the patch that hides it in the island picture, and its dashed mark. */
@@ -72,6 +81,8 @@ export const FRAME = {
   spark: 'spark',
   ghost: 'ghost',
   trail: 'trail',
+  /** The glow that rises over an unlit lantern as the ghost passes it. */
+  preview: 'preview',
   backRing: 'backRing',
   ripple: 'ripple',
   /** Only when the board carries a rare lantern. */
@@ -86,6 +97,8 @@ export const RIPPLE_RADIUS = 0.44;
 export const STRIP_LENGTH = 16;
 /** Size in pixels of the mist frame; it is always shown stretched. */
 export const PUFF_PX = 96;
+/** Side of the glow that rises over a lantern the ghost passes, in tiles. */
+export const PREVIEW_SIZE = 0.55;
 
 export interface AtlasSpec {
   tile: number;
@@ -115,6 +128,11 @@ export function rareKey(spec: AtlasSpec, rare: number): string {
 /** Width of the dark rim drawn around the line in high contrast. */
 export function edgeWidth(m: Metrics): number {
   return Math.max(2, Math.round(m.tile * 0.035));
+}
+
+/** Width of the line's rim: 4 CSS px wider than the line, 2 on each side. */
+export function rimWidth(m: Metrics): number {
+  return m.line + 4 * m.dpr;
 }
 
 interface FramePlan {
@@ -149,9 +167,10 @@ function sheetFrames(spec: AtlasSpec): FramePlan[] {
     { name: FRAME.jointCore, w: m.core, h: m.core, paint: discPainter(core) },
     { name: FRAME.segDim, w: STRIP_LENGTH, h: m.line, paint: stripPainter(dim) },
     { name: FRAME.jointDim, w: m.line, h: m.line, paint: discPainter(dim) },
-    { name: FRAME.keeper, w: even(t * 0.53 + 2 * spec.dpr + 4), h: even(t * 0.53 + 2 * spec.dpr + 4), paint: keeperPainter(look) },
+    { name: FRAME.keeper, w: t, h: t, paint: keeperPainter(look) },
     { name: FRAME.lantern, w: t, h: t, paint: lanternPainter(look) },
-    { name: FRAME.mirror, w: t, h: t, paint: mirrorPainter(look) },
+    { name: FRAME.mirror, w: t, h: t, paint: mirrorPainter(look, false) },
+    { name: FRAME.mirrorBack, w: t, h: t, paint: mirrorPainter(look, true) },
     { name: FRAME.head, w: headSize(m), h: headSize(m), paint: headPainter(look) },
     { name: FRAME.chevron, w: even(t * 0.4), h: even(t * 0.4), paint: chevronPainter(look) },
     { name: FRAME.bed, w: t, h: t, paint: bedPainter(look) },
@@ -160,16 +179,23 @@ function sheetFrames(spec: AtlasSpec): FramePlan[] {
     { name: FRAME.puff, w: PUFF_PX, h: PUFF_PX, paint: puffPainter(palette.fog, spec.highContrast ? 0.3 : 0.55) },
     { name: FRAME.fogLantern, w: t, h: t, paint: fogLanternPainter(look, null) },
     { name: FRAME.spark, w: even(Math.max(8, t * 0.2)), h: even(Math.max(8, t * 0.2)), paint: sparkPainter(spec.glass) },
-    { name: FRAME.ghost, w: even(t * 0.66 + 6), h: even(t * 0.66 + 6), paint: ghostPainter(look) },
-    { name: FRAME.trail, w: 32, h: 32, paint: puffPainter(palette.fog, 0.9) },
+    { name: FRAME.ghost, w: even(2 * GHOST_RADIUS * t + 4), h: even(2 * GHOST_RADIUS * t + 4), paint: ghostPainter(look) },
+    { name: FRAME.trail, w: even(Math.max(16, t * 0.3)), h: even(Math.max(16, t * 0.3)), paint: trailPainter(look) },
+    { name: FRAME.preview, w: even(PREVIEW_SIZE * t), h: even(PREVIEW_SIZE * t), paint: previewPainter(look) },
     { name: FRAME.backRing, w: t, h: t, paint: circlePainter(look, palette.fog, 0.4, true) },
     { name: FRAME.ripple, w: t, h: t, paint: circlePainter(look, spec.glass, RIPPLE_RADIUS, false) },
   ];
   if (spec.highContrast) {
-    const rim = m.line + 2 * edgeWidth(m);
+    const edge = m.line + 2 * edgeWidth(m);
     frames.push(
-      { name: FRAME.segEdge, w: STRIP_LENGTH, h: rim, paint: stripPainter(0x000000) },
-      { name: FRAME.jointEdge, w: rim, h: rim, paint: discPainter(0x000000) },
+      { name: FRAME.segEdge, w: STRIP_LENGTH, h: edge, paint: stripPainter(0x000000) },
+      { name: FRAME.jointEdge, w: edge, h: edge, paint: discPainter(0x000000) },
+    );
+  } else {
+    const rim = rimWidth(m);
+    frames.push(
+      { name: FRAME.segRim, w: STRIP_LENGTH, h: rim, paint: stripPainter(lineRimColor(palette)) },
+      { name: FRAME.jointRim, w: rim, h: rim, paint: discPainter(lineRimColor(palette)) },
     );
   }
   return frames;

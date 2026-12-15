@@ -8,11 +8,13 @@ import { addPaintedCanvas, repainted } from '../shared/texture';
 import type { AtlasCache, BoardAtlas } from './atlas';
 import { FRAME, PUFF_PX, RIPPLE_RADIUS, STRIP_LENGTH } from './atlas';
 import { edgeBands, fadeSpan } from './edge';
+import { GHOST_ALPHA, enteredAgo, ghostLoopMs, ghostPlace, previewAlpha, previewScale, trailAlpha } from './ghost';
 import { MAX_PARTICLES, WASH_RING_MS, burstShare, washTween } from './juice';
+import { BASE_PAD, paintIsland } from './land';
 import type { BoardLayout, Metrics } from './layout';
 import { metricsFor } from './layout';
 import type { PaintLook } from './paint';
-import { BASE_PAD, GLOW_BREATH, GLOW_PX, GLOW_SPAN, LINE_GLOW_REACH, paintIsland, paintLanternGlow, paintLineGlow } from './paint';
+import { GLOW_BREATH, GLOW_PX, GLOW_SPAN, LINE_GLOW_REACH, PANE_RISE, paintLineGlow, paintPool } from './paint';
 import { STRANDED_DIM_MS, shiverDelay, shiverOffset, shiverReach } from './stranded';
 
 /**
@@ -43,15 +45,10 @@ import { STRANDED_DIM_MS, shiverDelay, shiverOffset, shiverReach } from './stran
 const GROW_MS = 90;
 /** Time for the line to draw back by one tile, milliseconds. */
 const RETRACT_MS = 55;
-/** The ghost finger's pace: milliseconds per tile (four tiles a second). */
-const GHOST_TILE_MS = 250;
-const GHOST_FADE_IN_MS = 220;
-const GHOST_HOLD_MS = 650;
-const GHOST_FADE_OUT_MS = 320;
-const GHOST_REST_MS = 450;
+/** The ghost's trail: this many dots (its pace and loop are in ghost.ts). */
 const GHOST_TRAIL = 9;
-/** Spacing of the ghost's trail dots, in tiles. */
-const GHOST_TRAIL_GAP = 0.3;
+/** Spacing of the ghost's trail dots, in tiles: close enough that they run together into one tail. */
+const GHOST_TRAIL_GAP = 0.15;
 /** Glints thrown by the rare lantern as it lights. */
 const RARE_SPARKLE = 12;
 /** A lantern's ripple starts at this scale of its frame and spreads to at most the second, room allowing. */
@@ -60,7 +57,7 @@ const RIPPLE_TO = 2.3;
 /** The pictures of the lanterns' glows sit in rows of this many in their sheet, this many clear pixels apart. */
 const LIGHTS_PER_ROW = 8;
 const LIGHT_GAP = 2;
-/** A cut-off tile keeps this share of its own colour; the rest is the shoal under it. */
+/** A cut-off tile keeps this share of its own colour; the rest is the groove colour under it. */
 const STRANDED_FACE = 0.58;
 /** A mirror on a cut-off tile dims with it, less, so that it stays plain to read. */
 const STRANDED_MIRROR = 0.7;
@@ -157,6 +154,8 @@ export class BoardLayer {
   private readonly jointCore: Image[] = [];
   private readonly segEdge: Image[] = [];
   private readonly jointEdge: Image[] = [];
+  private readonly segRim: Image[] = [];
+  private readonly jointRim: Image[] = [];
   private readonly glowCanvas: HTMLCanvasElement;
   private readonly glowCtx: CanvasRenderingContext2D;
   private readonly glowTexture: Phaser.Textures.Texture;
@@ -164,7 +163,7 @@ export class BoardLayer {
   private readonly glowScale: number;
   private readonly glowPad: number;
   private readonly glowPoints: number[] = [];
-  /** One picture per lantern of its glow, shaped to where the lantern stands in the stage. */
+  /** One picture per lantern of its pool of light, shaped to where the lantern stands in the stage. */
   private readonly lightCanvas: HTMLCanvasElement;
   private readonly lightCtx: CanvasRenderingContext2D;
   private readonly lightTexture: Phaser.Textures.Texture;
@@ -214,6 +213,8 @@ export class BoardLayer {
   private readonly bob = { v: 0 };
   private ghostRoute: number[] | null = null;
   private ghostTime = 0;
+  /** Per lantern cell, the glow that rises over it as the ghost passes; made the first time it is needed. */
+  private readonly previews = new Map<number, Image>();
 
   // Tiles the line has cut off. Their sprites are grouped by texture, so they cost three batches however many there are.
   private readonly strandBeds: Container;
@@ -293,7 +294,7 @@ export class BoardLayer {
     this.root.add(this.hintBox);
     this.flash = this.sprite(this.hintBox, FRAME.ring);
 
-    // 5. The glow of lit lanterns, each from its own picture, and the glow under the line.
+    // 5. The pools of light of lit lanterns, each from its own picture, and the glow under the line.
     const lanterns = board.level.lanterns;
     const pitch = GLOW_PX + LIGHT_GAP;
     this.lightCanvas = document.createElement('canvas');
@@ -331,10 +332,13 @@ export class BoardLayer {
         .setBlendMode(Phaser.BlendModes.ADD),
     );
 
-    // 6. The line: a dark rim (high contrast only), the line itself, then its bright core.
+    // 6. The line: a dark rim (in high contrast a black edge), the line itself, then its bright core.
     if (config.look.highContrast) {
       for (let i = 0; i < count; i++) this.segEdge.push(this.sprite(this.root, FRAME.segEdge).setOrigin(0, 0.5));
       for (let i = 0; i < count; i++) this.jointEdge.push(this.sprite(this.root, FRAME.jointEdge));
+    } else {
+      for (let i = 0; i < count; i++) this.segRim.push(this.sprite(this.root, FRAME.segRim).setOrigin(0, 0.5));
+      for (let i = 0; i < count; i++) this.jointRim.push(this.sprite(this.root, FRAME.jointRim));
     }
     for (let i = 0; i < count; i++) this.seg.push(this.sprite(this.root, FRAME.seg).setOrigin(0, 0.5));
     for (let i = 0; i < count; i++) this.joint.push(this.sprite(this.root, FRAME.joint));
@@ -343,9 +347,8 @@ export class BoardLayer {
 
     // 7. Marks that stay readable on top of the line: mirrors, the keeper, lit lanterns.
     for (const mirror of board.level.mirrors) {
-      const bar = this.sprite(this.root, FRAME.mirror)
+      const bar = this.sprite(this.root, mirror.kind === '\\' ? FRAME.mirrorBack : FRAME.mirror)
         .setPosition(this.cx(mirror.cell), this.cy(mirror.cell))
-        .setFlipX(mirror.kind === '\\')
         .setVisible(true);
       this.mirrors.set(mirror.cell, bar);
     }
@@ -438,7 +441,7 @@ export class BoardLayer {
       const on = line.isLit(cell);
       this.litNow[li] = on ? 1 : 0;
       this.lit[li].setVisible(on);
-      this.glow[li].setVisible(on).setAlpha(this.glowAlpha()).setScale(this.glowSize());
+      this.glow[li].setVisible(on).setAlpha(1).setScale(this.glowSize());
       if (on) {
         for (const reached of board.glow[li]) this.lightNow[reached]++;
         this.breathe(li);
@@ -514,8 +517,9 @@ export class BoardLayer {
     const { board, line } = this.run;
     const dir = board.dirBetween(line.head, toCell);
     if (this.look.reduceMotion || dir === -1) {
-      this.head.setScale(1.22);
-      this.slot('head', { targets: this.head, scale: 1, duration: 200, ease: 'Sine.easeOut' });
+      // Shown for the answer even on the keeper's tile, where it rests unseen (see placeHead).
+      this.head.setScale(1.22).setVisible(true);
+      this.slot('head', { targets: this.head, scale: 1, duration: 200, ease: 'Sine.easeOut', onComplete: () => this.placeHead() });
     } else {
       this.nudge.dx = DIR_DX[dir];
       this.nudge.dy = DIR_DY[dir];
@@ -625,9 +629,12 @@ export class BoardLayer {
         this.ghostRoute = null;
         this.ghost.setVisible(false);
         for (const dot of this.ghostTrail) dot.setVisible(false);
+        this.hidePreviews();
       }
       return;
     }
+    // A new route starts a new loop: a glow from the old one must not linger over a lantern it leaves out.
+    this.hidePreviews();
     this.ghostRoute = route;
     this.ghostTime = 0;
     this.advanceGhost(0);
@@ -786,13 +793,13 @@ export class BoardLayer {
     return Math.floor(cell / this.layout.w) * this.m.tile + this.m.tile / 2;
   }
 
+  /**
+   * The warm wash of a covered tile: a breath of the glass, so that the lit island stays blue-grey
+   * stone with pools of light on it instead of turning tan. A little more once the board is lit.
+   */
   private warmAlpha(): number {
-    if (this.allLit) return this.look.highContrast ? 0.4 : 0.36;
-    return this.look.highContrast ? 0.24 : 0.17;
-  }
-
-  private glowAlpha(): number {
-    return this.look.highContrast ? 0.75 : 1;
+    if (this.allLit) return this.look.highContrast ? 0.1 : 0.06;
+    return this.look.highContrast ? 0.08 : 0.05;
   }
 
   private glowSize(): number {
@@ -817,6 +824,10 @@ export class BoardLayer {
         this.segEdge[i].setVisible(on);
         this.jointEdge[i].setVisible(whole);
       }
+      if (this.segRim.length) {
+        this.segRim[i].setVisible(on);
+        this.jointRim[i].setVisible(whole);
+      }
       if (!on) continue;
       const a = this.cells[i - 1];
       const b = this.cells[i];
@@ -831,6 +842,10 @@ export class BoardLayer {
       if (this.segEdge.length) {
         this.segEdge[i].setPosition(ax, ay).setRotation(rotation).setScale(stretch, 1);
         this.jointEdge[i].setPosition(this.cx(b), this.cy(b));
+      }
+      if (this.segRim.length) {
+        this.segRim[i].setPosition(ax, ay).setRotation(rotation).setScale(stretch, 1);
+        this.jointRim[i].setPosition(this.cx(b), this.cy(b));
       }
     }
   }
@@ -941,7 +956,9 @@ export class BoardLayer {
     const lean = this.nudge.v * t * 0.17;
     const x = this.cx(a) + (this.cx(b) - this.cx(a)) * part + this.nudge.dx * lean;
     const y = this.cy(a) + (this.cy(b) - this.cy(a)) * part + this.nudge.dy * lean;
-    this.head.setPosition(x, y);
+    // While the line is only the keeper's tile the cottage, its door lit, shows where it starts, and
+    // the head would hide it: the head comes out of the door with the line's first step.
+    this.head.setPosition(x, y).setVisible(this.tip > 0 || this.nudge.v > 0);
     if (this.chevron.visible) {
       const out = this.run.line.requiredExit();
       if (out !== null) this.placeChevron(out, x, y);
@@ -991,7 +1008,7 @@ export class BoardLayer {
       glow.setAlpha(0).setScale(size * 0.3);
       this.slot(`glow${lantern}`, {
         targets: glow,
-        alpha: this.glowAlpha(),
+        alpha: 1,
         scale: size,
         duration: 460,
         ease: 'Cubic.easeOut',
@@ -1015,10 +1032,10 @@ export class BoardLayer {
       lit.setScale(1).setAlpha(0);
       glow.setScale(size).setAlpha(0);
       this.slot(`lit${lantern}`, { targets: lit, alpha: 1, duration: 200 });
-      this.slot(`glow${lantern}`, { targets: glow, alpha: this.glowAlpha(), duration: 240 });
+      this.slot(`glow${lantern}`, { targets: glow, alpha: 1, duration: 240 });
     } else {
       lit.setScale(1).setAlpha(1);
-      glow.setScale(size).setAlpha(this.glowAlpha());
+      glow.setScale(size).setAlpha(1);
       this.breathe(lantern);
     }
     for (const reached of board.glow[lantern]) {
@@ -1073,7 +1090,7 @@ export class BoardLayer {
       const x = layout.x + this.cx(cell);
       const y = layout.y + this.cy(cell);
       const color = this.rare !== null && this.rare.cell === cell ? this.rare.color : this.look.glass;
-      paintLanternGlow(this.lightCtx, (li % LIGHTS_PER_ROW) * pitch, Math.floor(li / LIGHTS_PER_ROW) * pitch, color & 0xffffff, this.look.highContrast, {
+      paintPool(this.lightCtx, (li % LIGHTS_PER_ROW) * pitch, Math.floor(li / LIGHTS_PER_ROW) * pitch, color & 0xffffff, this.look.highContrast, {
         left: fadeSpan(x, bands.left, largest, GLOW_PX),
         top: fadeSpan(y, bands.top, largest, GLOW_PX),
         right: fadeSpan(stage.width - x, bands.right, largest, GLOW_PX),
@@ -1087,11 +1104,11 @@ export class BoardLayer {
     if (this.look.reduceMotion || !this.litNow[lantern]) return;
     const glow = this.glow[lantern];
     const size = this.glowSize();
-    glow.setScale(size).setAlpha(this.glowAlpha());
+    glow.setScale(size).setAlpha(1);
     this.slot(`glow${lantern}`, {
       targets: glow,
       scale: size * GLOW_BREATH,
-      alpha: this.glowAlpha() * 0.86,
+      alpha: 0.86,
       duration: 1900 + (lantern % 3) * 260,
       yoyo: true,
       repeat: -1,
@@ -1272,28 +1289,51 @@ export class BoardLayer {
   private advanceGhost(dt: number): void {
     const route = this.ghostRoute;
     if (!route) return;
-    const travel = (route.length - 1) * GHOST_TILE_MS;
-    const whole = travel + GHOST_HOLD_MS + GHOST_FADE_OUT_MS + GHOST_REST_MS;
-    this.ghostTime = (this.ghostTime + dt) % whole;
-    const time = this.ghostTime;
-
-    let alpha = Math.min(1, time / GHOST_FADE_IN_MS);
-    if (time > travel + GHOST_HOLD_MS) alpha = Math.max(0, 1 - (time - travel - GHOST_HOLD_MS) / GHOST_FADE_OUT_MS);
-    let at = Math.min(route.length - 1, time / GHOST_TILE_MS);
-    // With reduced motion the finger does not glide: it shows on one tile after another.
-    if (this.look.reduceMotion) at = Math.floor(at);
-
-    this.ghost.setVisible(alpha > 0).setAlpha(alpha);
+    // With reduced motion the ghost does not glide: it shows on one tile after another, without a trail.
+    const stepped = this.look.reduceMotion;
+    this.ghostTime = (this.ghostTime + dt) % ghostLoopMs(route.length);
+    const { at, alpha } = ghostPlace(route.length, this.ghostTime, stepped);
+    this.ghost.setVisible(alpha > 0).setAlpha(GHOST_ALPHA * alpha);
     this.placeOnRoute(this.ghost, route, at);
     for (let i = 0; i < this.ghostTrail.length; i++) {
       const dot = this.ghostTrail[i];
-      const behind = at - (i + 1) * (this.look.reduceMotion ? 1 : GHOST_TRAIL_GAP);
-      const show = behind >= 0 && alpha > 0;
+      const behind = at - (i + 1) * GHOST_TRAIL_GAP;
+      const show = !stepped && behind >= 0 && alpha > 0;
       dot.setVisible(show);
       if (!show) continue;
-      dot.setAlpha(alpha * 0.6 * (1 - (i + 1) / (this.ghostTrail.length + 1)));
+      dot.setAlpha(alpha * trailAlpha(i, this.ghostTrail.length));
       this.placeOnRoute(dot, route, behind);
     }
+    this.showPreviews(route, stepped);
+  }
+
+  /**
+   * A soft glow rises over each dark lantern the ghost has just entered, once a loop (H5). It is
+   * a glow only: the lantern keeps its hollow pane, and nothing else on the board changes.
+   */
+  private showPreviews(route: number[], stepped: boolean): void {
+    for (let i = 1; i < route.length; i++) {
+      const cell = route[i];
+      const lantern = this.run.board.lanternIndex[cell];
+      if (lantern < 0) continue;
+      const age = enteredAgo(i, this.ghostTime, stepped);
+      const alpha = this.litNow[lantern] ? 0 : previewAlpha(age);
+      const glow = this.previews.get(cell) ?? (alpha > 0 ? this.addPreview(cell) : null);
+      glow?.setVisible(alpha > 0).setAlpha(alpha).setScale(previewScale(age, stepped));
+    }
+  }
+
+  /** The preview glow over a lantern's pane, under the ghost and its trail. */
+  private addPreview(cell: number): Image {
+    const glow = new Phaser.GameObjects.Image(this.scene, this.cx(cell), this.cy(cell) - PANE_RISE * this.m.tile, this.atlas.sheet, FRAME.preview);
+    glow.setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
+    this.topBox.addAt(glow, 0);
+    this.previews.set(cell, glow);
+    return glow;
+  }
+
+  private hidePreviews(): void {
+    for (const glow of this.previews.values()) glow.setVisible(false);
   }
 
   private placeOnRoute(sprite: Image, route: number[], at: number): void {
